@@ -13,5 +13,6 @@
     "CustomerAppAddon": true,
     "CustomerPortalApi": true,
     "Rates": true,
-    "Billing": true
+    "Billing": true,
+    "Fcp": true
 }

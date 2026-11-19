@@ -1,0 +1,1 @@
+{"name":"Fcp","alias":"fcp","description":"Supplier payment tracking and handling fees","priority":0,"providers":["Modules\\Fcp\\Providers\\FcpServiceProvider"],"aliases":{},"files":[],"requires":[]}

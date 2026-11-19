@@ -1,0 +1,46 @@
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const assert = require('node:assert/strict');
+(async()=>{
+ const base='http://127.0.0.1:8947';
+ const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH,args:['--no-sandbox']});
+ try { for(const width of [1440,390]) {
+  const page=await browser.newPage({viewport:{width,height:1000}});
+  await page.route('**/*',r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
+  const open=async path=>{const response=await page.goto(base+path);assert.equal(response.status(),200);await page.locator('.preloader').waitFor({state:'hidden',timeout:15000});};
+  await open('/fcp/create');
+  await page.getByLabel('Name of client',{exact:true}).fill('FCP UAT '+width);
+  await page.getByLabel('Receiver / supplier name').fill('Supplier UAT');
+  await page.getByLabel('Payment route',{exact:true}).selectOption('China');
+  await page.getByLabel('Client payment currency',{exact:true}).selectOption('USD');
+  await page.getByLabel('Supplier receiving currency',{exact:true}).selectOption('USD');
+  await page.getByLabel('Amount being transacted (client currency)',{exact:true}).fill('1000');
+  assert.equal(await page.locator('#total-funds').innerText(),'USD 1,020.00');
+  await page.getByLabel('Amount being transacted (client currency)',{exact:true}).fill('2500');
+  assert.equal(await page.locator('#total-funds').innerText(),'USD 2,550.00');
+  assert.equal(await page.locator('#supplier-amount').innerText(),'USD 2,500.00');
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
+  await page.screenshot({path:`/tmp/fcp-create-${width}.png`,fullPage:true});
+  await page.getByRole('button',{name:'Save transaction',exact:true}).click();
+  await page.waitForURL(/\/fcp\/\d+$/);
+  await page.locator('.preloader').waitFor({state:'hidden'});
+  await page.getByText('Supervisor · Adjust handling fee',{exact:true}).click();
+  await page.getByLabel('Handling fee (%)',{exact:true}).fill('1.5');
+  await page.getByLabel('Reason',{exact:true}).fill('Approved for this test transaction');
+  await page.getByRole('button',{name:'Update handling fee',exact:true}).click();
+  await page.waitForLoadState();await page.locator('.preloader').waitFor({state:'hidden'});
+  assert((await page.locator('.fcp-total').innerText()).includes('2,537.50'));
+  await page.getByLabel('Payment / confirmation reference').fill('TEST-'+width);
+  await page.getByLabel('I confirm the receiver / supplier received the full amount.').check();
+  await page.getByRole('button',{name:'✓ Mark Paid',exact:true}).click();
+  await page.waitForLoadState();await page.locator('.preloader').waitFor({state:'hidden'});
+  assert((await page.locator('.fcp').innerText()).includes('Full supplier receipt confirmed'));
+  await page.screenshot({path:`/tmp/fcp-paid-${width}.png`,fullPage:true});
+  await open('/fcp?route=China');
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
+  const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('link',{name:'Download Excel'}).click()]);
+  assert(download.suggestedFilename().endsWith('.xlsx'));
+  await page.screenshot({path:`/tmp/fcp-list-${width}.png`,fullPage:true});
+  console.log(`PASS ${width}px live totals, supplier amount, save, supervisor fee, confirm receipt, export and layout`);
+  await page.close();
+ }}finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exit(1)});
