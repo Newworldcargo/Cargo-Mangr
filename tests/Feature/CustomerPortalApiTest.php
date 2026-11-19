@@ -79,6 +79,43 @@ class CustomerPortalApiTest extends TestCase
             ->assertJsonPath('data.filename', 'new-worldcargo-receipt-inv-uat-1.html');
     }
 
+    public function test_google_sign_in_verifies_nonce_and_creates_the_existing_customer_session()
+    {
+        $clientId = 'portal-test.apps.googleusercontent.com';
+        config(['customerportalapi.google_web_client_id' => $clientId]);
+        [$user] = $this->createCustomer('google-portal-test@gmail.com');
+        $key = openssl_pkey_new(['private_key_bits' => 2048]);
+        openssl_pkey_export($key, $privateKey);
+        $publicKey = openssl_pkey_get_details($key)['key'];
+        \Illuminate\Support\Facades\Http::fake([
+            'https://www.googleapis.com/oauth2/v1/certs' => \Illuminate\Support\Facades\Http::response(['test-key' => $publicKey]),
+        ]);
+        $url = '/api/v1/auth/google';
+        $challenge = $this->getJson($url)->assertOk();
+        $nonce = $challenge->json('data.nonce');
+        $csrf = $challenge->headers->get('X-CSRF-Token');
+        $credential = fn ($overrides = []) => \Firebase\JWT\JWT::encode(array_replace([
+            'iss' => 'https://accounts.google.com', 'aud' => $clientId,
+            'iat' => time() - 2, 'exp' => time() + 600, 'nonce' => $nonce,
+            'sub' => 'google-test-subject', 'email' => $user->email, 'email_verified' => true,
+        ], $overrides), $privateKey, 'RS256', 'test-key');
+
+        $this->postJson($url, ['credential' => $credential()])->assertStatus(419);
+        $this->withHeader('X-CSRF-Token', $csrf);
+        $this->postJson($url, ['credential' => $credential(['aud' => 'other-client'])])->assertUnauthorized();
+        $this->postJson($url, ['credential' => $credential(['nonce' => 'other-browser'])])->assertUnauthorized();
+        $valid = $credential();
+        $this->postJson($url, ['credential' => $valid])->assertOk()
+            ->assertJsonPath('data.id', (string) $user->id)
+            ->assertJsonPath('data.provider', 'google');
+        $this->getJson('/api/v1/session')->assertOk()->assertJsonPath('data.id', (string) $user->id);
+        $this->assertSame('google-test-subject', $user->fresh()->provider_id);
+        $challenge = $this->getJson($url)->assertOk();
+        $this->withHeader('X-CSRF-Token', $challenge->headers->get('X-CSRF-Token'))
+            ->postJson($url, ['credential' => $valid])->assertUnauthorized();
+        $this->assertDatabaseCount('users', 1);
+    }
+
     public function test_customer_can_login_and_receive_the_portal_user_contract()
     {
         list($user) = $this->createCustomer('one@example.test');

@@ -2,6 +2,7 @@
 
 return [
     'prefix' => 'api/v1',
+    'google_web_client_id' => env('CUSTOMER_PORTAL_GOOGLE_WEB_CLIENT_ID', ''),
 
     'allowed_origins' => array_values(array_filter(array_map('trim', explode(',', env('CUSTOMER_PORTAL_API_ALLOWED_ORIGINS', ''))))),
 

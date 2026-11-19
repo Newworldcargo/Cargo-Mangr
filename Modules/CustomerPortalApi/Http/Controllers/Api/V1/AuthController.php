@@ -6,13 +6,16 @@ use App\Models\User;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Modules\Cargo\Entities\Client;
 use Modules\CustomerPortalApi\Http\Resources\AuthUserResource;
+use Modules\CustomerPortalApi\Services\Portal\GoogleIdentity;
 use Modules\CustomerPortalApi\Services\Portal\PortalBffService;
+use Modules\CustomerPortalApi\Services\Portal\PortalCustomerAccess;
 use Modules\CustomerPortalApi\Services\Portal\PortalOtpNotifier;
 
 class AuthController extends PortalController
@@ -24,6 +27,77 @@ class AuthController extends PortalController
         }
 
         return $this->success($request, null);
+    }
+
+    public function googleChallenge(Request $request)
+    {
+        $clientId = (string) config('customerportalapi.google_web_client_id');
+        if ($clientId === '') {
+            return $this->problem($request, 'GOOGLE_UNAVAILABLE', 'Google sign-in is currently unavailable.', 503);
+        }
+
+        $nonce = Str::random(64);
+        $request->session()->put('portal.google.challenge', ['nonce' => $nonce, 'expires' => time() + 600]);
+
+        return $this->success($request, ['clientId' => $clientId, 'nonce' => $nonce])
+            ->withHeaders(['Cache-Control' => 'no-store']);
+    }
+
+    public function googleLogin(Request $request, GoogleIdentity $identity, PortalCustomerAccess $access)
+    {
+        $clientId = (string) config('customerportalapi.google_web_client_id');
+        $credential = $request->input('credential');
+        $challenge = $request->session()->get('portal.google.challenge');
+        if ($clientId === '' || !is_string($credential) || strlen($credential) > 8192
+            || !is_array($challenge) || $challenge['expires'] <= time()) {
+            return $this->problem($request, 'GOOGLE_CHALLENGE_EXPIRED', 'Restart Google sign-in and try again.', 401);
+        }
+
+        try {
+            $claims = $identity->verify($credential, $challenge['nonce'], $clientId);
+        } catch (\UnexpectedValueException $error) {
+            return $this->problem($request, 'GOOGLE_CREDENTIAL_REJECTED', 'Google sign-in could not be verified. Please try again.', 401);
+        } catch (\RuntimeException $error) {
+            return $this->problem($request, 'GOOGLE_UNAVAILABLE', 'Google sign-in is temporarily unavailable. Try again or use your password.', 503, [], true);
+        }
+
+        $request->session()->forget('portal.google.challenge');
+        if (!Cache::add('portal.google.used.'.hash('sha256', $challenge['nonce']), true, 600)) {
+            return $this->problem($request, 'GOOGLE_CHALLENGE_EXPIRED', 'Restart Google sign-in and try again.', 401);
+        }
+
+        $email = strtolower($claims['email']);
+        $domain = substr(strrchr($email, '@'), 1);
+        $googleOwnsEmail = $domain === 'gmail.com'
+            || (is_string($claims['hd'] ?? null) && strcasecmp($claims['hd'], $domain) === 0);
+        if (!$googleOwnsEmail) {
+            return $this->problem($request, 'GOOGLE_PASSWORD_REQUIRED', 'Use your password to sign in with this email address.', 403);
+        }
+
+        $account = DB::transaction(function () use ($email, $claims, $access) {
+            $matches = User::whereRaw('LOWER(email) = ?', [$email])->limit(2)->lockForUpdate()->get();
+            $user = $matches->count() === 1 ? $matches->first() : null;
+            if (!$user || (int) $user->role !== 4 || !$user->verified
+                || ($user->provider && $user->provider !== 'google' && $user->provider !== 'password')
+                || ($user->provider_id && $user->provider_id !== $claims['sub'])) {
+                return null;
+            }
+            $client = $access->clientFor($user);
+            if (!$client || User::where('provider', 'google')->where('provider_id', $claims['sub'])->where('id', '!=', $user->id)->exists()) {
+                return null;
+            }
+            $user->provider = 'google';
+            $user->provider_id = $claims['sub'];
+            if ($user->isDirty()) $user->save();
+            return [$user, $client];
+        });
+
+        if (!$account) {
+            return $this->problem($request, 'GOOGLE_CUSTOMER_REQUIRED', 'Use the Google email on your verified customer account, or sign in or create an account with your password.', 403);
+        }
+
+        [$user, $client] = $account;
+        return $this->startCustomerSession($request, $user, $client);
     }
 
     public function login(Request $request)
@@ -54,6 +128,11 @@ class AuthController extends PortalController
             return $this->problem($request, 'FORBIDDEN', 'This account is not enabled for the customer portal.', 403);
         }
 
+        return $this->startCustomerSession($request, $user, $client);
+    }
+
+    private function startCustomerSession(Request $request, User $user, Client $client)
+    {
         Auth::guard('web')->login($user, false);
         $request->session()->regenerate();
         $request->session()->regenerateToken();

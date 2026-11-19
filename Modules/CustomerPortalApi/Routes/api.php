@@ -40,6 +40,9 @@ Route::get('auth/csrf', [AuthController::class, 'csrf'])
 Route::post('telemetry/events', [TelemetryController::class, 'store'])
     ->middleware('throttle:customer-portal');
 
+Route::get('auth/google', [AuthController::class, 'googleChallenge'])->middleware('throttle:customer-portal');
+Route::post('auth/google', [AuthController::class, 'googleLogin'])->middleware('throttle:10,1');
+
 Route::post('auth/login', [AuthController::class, 'login'])
     ->middleware('throttle:customer-portal');
 Route::post('auth/account-recovery', [\Modules\CustomerPortalApi\Http\Controllers\Api\V1\AccountRecoveryController::class, 'start'])
