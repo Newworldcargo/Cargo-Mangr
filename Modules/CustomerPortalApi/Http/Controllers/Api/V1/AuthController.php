@@ -77,7 +77,7 @@ class AuthController extends PortalController
         $account = DB::transaction(function () use ($email, $claims, $access) {
             $matches = User::whereRaw('LOWER(email) = ?', [$email])->limit(2)->lockForUpdate()->get();
             $user = $matches->count() === 1 ? $matches->first() : null;
-            if (!$user || (int) $user->role !== 4 || !$user->verified
+            if (!$user || (int) $user->role !== 4
                 || ($user->provider && $user->provider !== 'google' && $user->provider !== 'password')
                 || ($user->provider_id && $user->provider_id !== $claims['sub'])) {
                 return null;
@@ -93,11 +93,11 @@ class AuthController extends PortalController
         });
 
         if (!$account) {
-            return $this->problem($request, 'GOOGLE_CUSTOMER_REQUIRED', 'Use the Google email on your verified customer account, or sign in or create an account with your password.', 403);
+            return $this->problem($request, 'GOOGLE_CUSTOMER_REQUIRED', 'No customer account is available for this Google email. Try another Google account or use your password.', 403);
         }
 
         [$user, $client] = $account;
-        return $this->startCustomerSession($request, $user, $client);
+        return $this->startCustomerSession($request, $user, $client, true);
     }
 
     public function login(Request $request)
@@ -131,12 +131,18 @@ class AuthController extends PortalController
         return $this->startCustomerSession($request, $user, $client);
     }
 
-    private function startCustomerSession(Request $request, User $user, Client $client)
+    private function startCustomerSession(Request $request, User $user, Client $client, bool $googleVerified = false)
     {
         Auth::guard('web')->login($user, false);
         $request->session()->regenerate();
         $request->session()->regenerateToken();
         $user->setRelation('portalClient', $client);
+        $request->session()->forget('portal.google_verified_customer');
+        if ($googleVerified) {
+            // Trust Google for this sign-in without unlocking older password sessions.
+            $request->session()->put('portal.google_verified_customer', (string) $user->id);
+            $request->attributes->set('portal_google_verified', true);
+        }
 
         return $this->withClientSession($request, (new AuthUserResource($user))->resolve($request), $user);
     }

@@ -84,6 +84,7 @@ class CustomerPortalApiTest extends TestCase
         $clientId = 'portal-test.apps.googleusercontent.com';
         config(['customerportalapi.google_web_client_id' => $clientId]);
         [$user] = $this->createCustomer('google-portal-test@gmail.com');
+        $user->update(['verified' => false]);
         $key = openssl_pkey_new(['private_key_bits' => 2048]);
         openssl_pkey_export($key, $privateKey);
         $publicKey = openssl_pkey_get_details($key)['key'];
@@ -107,9 +108,15 @@ class CustomerPortalApiTest extends TestCase
         $valid = $credential();
         $this->postJson($url, ['credential' => $valid])->assertOk()
             ->assertJsonPath('data.id', (string) $user->id)
-            ->assertJsonPath('data.provider', 'google');
-        $this->getJson('/api/v1/session')->assertOk()->assertJsonPath('data.id', (string) $user->id);
+            ->assertJsonPath('data.provider', 'google')
+            ->assertJsonPath('data.verified', true);
+        $this->getJson('/api/v1/session')->assertOk()->assertJsonPath('data.verified', true);
+        $this->getJson('/api/v1/shipments')->assertOk();
         $this->assertSame('google-test-subject', $user->fresh()->provider_id);
+        $this->assertFalse((bool) $user->fresh()->verified);
+        $this->postJson('/api/v1/auth/login', ['identifier' => $user->email, 'password' => 'password'])
+            ->assertOk()->assertJsonPath('data.verified', false);
+        $this->getJson('/api/v1/shipments')->assertForbidden()->assertJsonPath('error.code', 'CONTACT_UNVERIFIED');
         $challenge = $this->getJson($url)->assertOk();
         $this->withHeader('X-CSRF-Token', $challenge->headers->get('X-CSRF-Token'))
             ->postJson($url, ['credential' => $valid])->assertUnauthorized();

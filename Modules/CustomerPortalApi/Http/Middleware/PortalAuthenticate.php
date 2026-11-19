@@ -45,7 +45,14 @@ class PortalAuthenticate
             return $this->problem($request, 'FORBIDDEN', 'This account is not enabled for the customer portal.', 403);
         }
 
-        if (!Auth::guard('web')->user()->verified && !$request->is('api/v1/session', 'api/v1/auth/logout')) {
+        $user = Auth::guard('web')->user();
+        $googleVerified = !$mobileUser && !$bffUser && $request->hasSession()
+            && $request->session()->get('portal.google_verified_customer') === (string) $user->id;
+        if ($googleVerified) {
+            $request->attributes->set('portal_google_verified', true);
+        }
+
+        if (!$user->verified && !$googleVerified && !$request->is('api/v1/session', 'api/v1/auth/logout')) {
             return $this->problem($request, 'CONTACT_UNVERIFIED', 'Verify your account before continuing.', 403);
         }
 

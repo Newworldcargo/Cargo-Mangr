@@ -21,7 +21,7 @@ class AuthUserResource extends JsonResource
             'phone' => $this->responsible_mobile ?: optional($client)->responsible_mobile,
             'avatar' => $this->avatarUrl($client),
             'provider' => $this->provider ?: 'password',
-            'verified' => (bool) $this->verified,
+            'verified' => (bool) $this->verified || $request->attributes->get('portal_google_verified') === true,
         ];
     }
 
