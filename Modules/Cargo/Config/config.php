@@ -28,6 +28,8 @@ return [
             'view-dispatch',
             'manage-dispatch',
             'view-shipments',
+            'view-cross-branch-shipment-details',
+            'access-cross-branch-shipments',
             'view-online-bookings',
             'manage-online-bookings',
             'create-shipments',

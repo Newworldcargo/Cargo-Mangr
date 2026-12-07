@@ -276,8 +276,10 @@ class StaffController extends Controller
 
     private function syncOnlineBookingPermission(Staff $staff, User $user): void
     {
-        if (!Permission::where('name', 'view-online-bookings')->where('guard_name', 'web')->exists()) {
-            return;
+        foreach (['view-online-bookings', 'view-consignments'] as $permission) {
+            if (Permission::where('name', $permission)->where('guard_name', 'web')->exists()) {
+                $user->givePermissionTo($permission);
+            }
         }
 
         $isLusakaStaff = Branch::whereKey($staff->branch_id)
@@ -285,13 +287,11 @@ class StaffController extends Controller
             ->exists();
 
         if ($isLusakaStaff) {
-            $user->givePermissionTo('view-online-bookings');
             if (Permission::where('name', 'manage-online-bookings')->where('guard_name', 'web')->exists()
                 && $user->can('edit-shipments')) {
                 $user->givePermissionTo('manage-online-bookings');
             }
         } else {
-            $user->revokePermissionTo('view-online-bookings');
             if ($user->hasDirectPermission('manage-online-bookings')) {
                 $user->revokePermissionTo('manage-online-bookings');
             }

@@ -72,10 +72,10 @@
             <div class="flex items-center gap-3">
                 <label for="booking-status" class="text-sm font-medium text-gray-600">Status</label>
                 <select id="booking-status" class="h-11 px-3 border border-gray-300 bg-white text-sm rounded focus:ring-2 focus:ring-green-500">
+                    <option value="all">All statuses</option>
                     <option value="pending">Pending review</option>
                     <option value="accepted">Accepted</option>
                     <option value="rejected">Rejected</option>
-                    <option value="all">All statuses</option>
                 </select>
             </div>
         </div>
@@ -89,7 +89,7 @@
                         <th class="px-4 py-3">Category</th>
                         <th class="px-4 py-3">Route</th>
                         <th class="px-4 py-3">Quote</th>
-                        <th class="px-4 py-3">Submitted</th>
+                        <th class="px-4 py-3" aria-sort="descending">Submitted</th>
                         <th class="px-5 py-3 text-right">Actions</th>
                     </tr>
                 </thead>
@@ -228,7 +228,7 @@ document.addEventListener('DOMContentLoaded', function () {
             const shipment = booking.shipment ? `<div class="mt-1 text-xs text-green-700">Shipment ${escapeHtml(booking.shipment.code)}</div>` : '';
             return `<tr class="hover:bg-gray-50">
                 <td class="px-5 py-4"><span class="inline-flex w-8 h-8 items-center justify-center bg-gray-100 font-bold text-gray-700 rounded">${(page - 1) * 100 + index + 1}</span></td>
-                <td class="px-4 py-4"><button type="button" data-view="${booking.id}" class="font-bold text-green-700 hover:underline">${escapeHtml(booking.reference)}</button><div class="mt-1 text-sm text-gray-600">${escapeHtml(booking.customer || 'Customer')}</div>${shipment}</td>
+                <td class="px-4 py-4"><button type="button" data-view="${booking.id}" class="font-bold text-green-700 hover:underline">${escapeHtml(booking.reference)}</button><div class="mt-1 text-sm text-gray-600">${escapeHtml(booking.customer || 'Customer')}</div><div class="text-xs text-gray-500">${escapeHtml(booking.customerEmail || '')}</div>${shipment}</td>
                 <td class="px-4 py-4"><div class="font-semibold text-gray-900">${escapeHtml(booking.serviceLabel)}${escapeHtml(mode)}</div><div class="mt-1">${badge(booking.status)}</div></td>
                 <td class="px-4 py-4 max-w-xs"><div class="text-sm text-gray-800 truncate" title="${escapeHtml(booking.pickupAddress)}">${escapeHtml(booking.pickupAddress)}</div><div class="text-xs text-gray-400 my-1"><i class="fas fa-arrow-down"></i></div><div class="text-sm text-gray-800 truncate" title="${escapeHtml(booking.destinationAddress)}">${escapeHtml(booking.destinationAddress)}</div></td>
                 <td class="px-4 py-4"><div class="font-bold text-gray-900">${escapeHtml(booking.currency)} ${Number(booking.quotedAmount).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}</div><div class="text-xs text-gray-500">${Number(booking.weight).toFixed(2)} kg</div></td>

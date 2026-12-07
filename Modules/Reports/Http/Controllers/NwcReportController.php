@@ -1,9 +1,11 @@
 <?php
 
-namespace App\Http\Controllers;
+namespace Modules\Reports\Http\Controllers;
+
+use App\Http\Controllers\Controller;
 
 use App\Mail\NwcReportMail;
-use App\Services\Reports\NwcReportService;
+use Modules\Reports\Services\NwcReportService;
 use App\Services\OperationalScopeFilterService;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -98,7 +100,7 @@ class NwcReportController extends Controller
             ['path' => $request->url(), 'pageName' => 'page'],
         );
 
-        return view('adminLte.pages.reports.nwc.index', [
+        return view('reports::payments', [
             'reportRows' => $reportRows,
             'summary' => $summary,
             'filters' => $filters,

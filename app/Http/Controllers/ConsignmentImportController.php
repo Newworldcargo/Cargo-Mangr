@@ -66,8 +66,7 @@ class ConsignmentImportController extends Controller
             $firstSheet = null;
             foreach ($book->getWorksheetIterator() as $sheet) {
                 $firstSheet ??= $sheet->getTitle();
-                $rows = $sheet->toArray('', true, true, true);
-                if (count($rows) > 5000) throw new \RuntimeException('A sheet may contain at most 5,000 rows.');
+                $rows = app(\App\Services\ConsignmentWorksheetReader::class)->rows($sheet);
                 $insert = [];
                 foreach ($rows as $number => $values) {
                     $insert[] = ['batch_id' => $batch->id, 'sheet_name' => $sheet->getTitle(), 'spreadsheet_row' => $number,

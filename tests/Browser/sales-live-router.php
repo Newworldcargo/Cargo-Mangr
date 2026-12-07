@@ -19,10 +19,14 @@ if (str_starts_with($path, '/assets/')) {
     }
     exit;
 }
-if (!str_contains($path, '/admin/sales') && $path !== '/livewire/livewire.js') {
+if (!str_contains($path, '/admin/sales') && !str_starts_with($path, '/reports') && $path !== '/livewire/livewire.js') {
     http_response_code(404);
     exit;
 }
+$_SERVER['DB_CONNECTION'] = $_ENV['DB_CONNECTION'] = 'sqlite';
+$_SERVER['DB_DATABASE'] = $_ENV['DB_DATABASE'] = $database;
+$_SERVER['CACHE_DRIVER'] = $_ENV['CACHE_DRIVER'] = 'array';
+$_SERVER['APP_CONFIG_CACHE'] = $_ENV['APP_CONFIG_CACHE'] = dirname($database).'/config.testing.php';
 require __DIR__.'/../../vendor/autoload.php';
 $app = require __DIR__.'/../../bootstrap/app.php';
 $request = Illuminate\Http\Request::capture();
@@ -30,13 +34,11 @@ $app->instance('request', $request);
 $kernel = $app->make(Illuminate\Contracts\Http\Kernel::class);
 $kernel->bootstrap();
 config([
-    'database.default'=>'sqlite', 'database.connections.sqlite.database'=>$database,
     'session.driver'=>'file', 'session.files'=>dirname($database).'/sessions',
     'session.secure'=>false, 'session.domain'=>null, 'session.cookie'=>'sales_uat',
-    'cache.default'=>'array', 'mail.default'=>'array',
+    'mail.default'=>'array',
     'app.url'=>'http://'.$_SERVER['HTTP_HOST'],
 ]);
-Illuminate\Support\Facades\DB::purge('sqlite');
 Illuminate\Support\Facades\Queue::fake();
 Illuminate\Support\Facades\Mail::fake();
 Illuminate\Support\Facades\Auth::guard()->setUser(App\Models\User::where('email', 'sales@test.example')->firstOrFail());

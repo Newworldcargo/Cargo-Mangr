@@ -97,6 +97,10 @@
                 $user_role = auth()->user()->role;
 
                 $defcurrency = \Modules\Currency\Entities\Currency::where('default', 1)->first();
+                $fcpLedger = \Illuminate\Support\Facades\Route::has('fcp.settings.exchange-rates')
+                    ? app(\Modules\Fcp\Services\FcpLedger::class)
+                    : null;
+                $canViewFcpRates = $fcpLedger?->allowed(auth()->user()) ?? false;
         
                 // dd($defcurrency->code)
             @endphp

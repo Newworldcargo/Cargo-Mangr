@@ -5,6 +5,8 @@ namespace App\Services;
 use App\Models\ConsignmentImportBatch;
 use App\Models\ConsignmentImportRow;
 use App\Models\User;
+use App\Models\AuditLog;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -52,6 +54,39 @@ class ImportCustomerSelection
     public function create(array $data, ConsignmentImportBatch $batch): Client
     {
         return $this->createForBranch($data, (int) $batch->pickup_branch_id, $batch->from_country_id, $batch->from_state_id);
+    }
+
+    public function createStaffCustomer(array $data, int $branchId, User $actor, string $event, string $description): Client
+    {
+        $numbers = array_values(array_unique(array_filter(array_map(
+            fn ($field) => ConsignmentCustomerMatcher::phone($data[$field] ?? ''),
+            ['phone', 'phone_2']
+        ))));
+        sort($numbers);
+        $keys = array_map(fn ($number) => 'portal-register-phone:' . hash('sha256', $number), $numbers);
+        $keys[] = 'sales-customer-email:' . hash('sha256', strtolower(trim($data['email'])));
+        $locks = [];
+
+        try {
+            foreach ($keys as $key) {
+                $lock = Cache::lock($key, 300);
+                abort_unless($lock->get(), 409, 'This contact is being saved. Please try again shortly.');
+                $locks[] = $lock;
+            }
+
+            return DB::transaction(function () use ($data, $branchId, $actor, $event, $description) {
+                $client = $this->createForBranch($data + ['contact_name' => ''], $branchId);
+                AuditLog::create([
+                    'user_id' => $actor->id, 'event' => $event, 'auditable_type' => Client::class, 'auditable_id' => $client->id,
+                    'description' => $description, 'new_values' => ['customer_id' => $client->id, 'branch_id' => $branchId],
+                ]);
+                return $client;
+            });
+        } finally {
+            foreach ($locks as $lock) {
+                $lock->release();
+            }
+        }
     }
 
     public function createForBranch(array $data, int $branchId, ?int $countryId = null, ?int $stateId = null): Client

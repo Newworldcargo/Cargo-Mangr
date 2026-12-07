@@ -14,7 +14,7 @@ if($user_role == $auth_branch){
     $driver  = Modules\Cargo\Entities\Driver::where('branch_id', $userBranch->id )->get();
 }elseif(auth()->user()->can('manage-drivers') && $user_role == $auth_staff){
 
-    $branchIds = app(Modules\Cargo\Services\BranchAccessService::class)->branchIdsFor(auth()->user());
+    $branchIds = app(Modules\Cargo\Services\BranchAccessService::class)->shipmentBranchIdsFor(auth()->user());
     $driver  = Modules\Cargo\Entities\Driver::whereIn('branch_id', $branchIds)->get();
 }
 

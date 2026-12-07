@@ -28,6 +28,7 @@ class Kernel extends ConsoleKernel
         $schedule->command('media-library:delete-old-temporary-uploads')->daily();
         $schedule->command('messaging:recover')->everyFiveMinutes()->withoutOverlapping();
         $schedule->command('payments:reconcile-lipila')->everyMinute()->withoutOverlapping();
+        $schedule->command('payments:reconcile-lipila --supplier')->everyMinute()->withoutOverlapping();
         // Refresh exchange rates daily (floatrates, fallback open.er-api) so rates never need manual updating
         // Temporarily disabled: generic market feed must not overwrite the bank-aligned operational rate.
         // $schedule->command('rates:sync')->dailyAt('02:00');

@@ -1,7 +1,7 @@
 @extends('cargo::adminLte.layouts.master')
 
 @section('pageTitle')
-    NWC Reports
+    Transactions Report
 @endsection
 
 @section('content')
@@ -41,6 +41,7 @@
         ], fn ($value) => $value !== null && $value !== '');
     @endphp
     <div class="container-fluid">
+        <a href="{{ route('reports.index') }}" class="d-inline-block mb-3"><i class="fas fa-arrow-left mr-1" aria-hidden="true"></i>All Reports</a>
         
 
         @if (session('status'))

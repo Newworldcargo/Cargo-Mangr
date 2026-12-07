@@ -1,0 +1,48 @@
+[Unit]
+Description=NWC ZRA VSDC sandbox (private)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/home/newworldcargo/web/vsdc.newworldcargo.com/current/vsdc.jar
+ConditionPathExists=/home/newworldcargo/web/vsdc.newworldcargo.com/config/sandbox.properties
+ConditionPathExists=/home/newworldcargo/web/vsdc.newworldcargo.com/config/SANDBOX_VERIFIED
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=nwc-vsdc
+Group=nwc-vsdc
+WorkingDirectory=/var/lib/nwc-vsdc-sandbox
+StateDirectory=nwc-vsdc-sandbox
+StateDirectoryMode=0700
+RuntimeDirectory=nwc-vsdc-sandbox
+RuntimeDirectoryMode=0700
+# Confirm this executable Spring Boot interface against the supplied ZRA package.
+ExecStart=/usr/bin/java -Xms128m -Xmx512m -Djava.io.tmpdir=/run/nwc-vsdc-sandbox -jar /home/newworldcargo/web/vsdc.newworldcargo.com/current/vsdc.jar --spring.config.location=file:/home/newworldcargo/web/vsdc.newworldcargo.com/config/sandbox.properties --server.address=127.0.0.1 --server.port=8099
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=60
+SuccessExitStatus=143
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+MemoryMax=768M
+CPUQuota=100%
+TasksMax=128
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=nwc-vsdc-sandbox
+
+[Install]
+WantedBy=multi-user.target

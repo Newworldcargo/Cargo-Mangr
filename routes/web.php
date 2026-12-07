@@ -14,7 +14,6 @@ use Modules\Cargo\Http\Controllers\ShipmentController;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Response;
 use App\Http\Controllers\TrackingStageController;
-use App\Http\Controllers\NwcReportController;
 use App\Http\Controllers\AuditLogController;
 use App\Http\Controllers\ConsignmentImportController;
 /*
@@ -101,30 +100,16 @@ Route::middleware(['auth'])->group(function () {
     Route::get('/consignment/{id}/tracker', 'ConsignmentController@editTracker')->name('consignment.tracker.edit');
     Route::patch('/consignment/tracker/update/{id}', 'ConsignmentController@updateTracker')->name('consignment.tracker.update');
     Route::post('/consignment/bulk-delete', 'ConsignmentController@bulkDelete')->name('consignment.bulkDelete');
-    Route::post('/currency/update-rates', 'CurrencyExchangeController@updateRates')->name('currency.update_rates');
+    Route::post('/currency/update-rates', 'CurrencyExchangeController@updateRates')->middleware('can:edit-exchange-rates')->name('currency.update_rates');
     Route::get('/twilio-settings', 'TwilioSettingController@index')->name('twilio.settings');
     Route::post('/twilio-setting', 'TwilioSettingController@store')->name('twilio.settings.store');
     Route::get('/messaging', 'MessagingController@index')->name('messaging.index');
     Route::post('/messaging/settings', 'MessagingController@store')->name('messaging.settings');
     Route::post('/messaging/campaigns', 'MessagingController@campaign')->name('messaging.campaign');
-    Route::post('/currency/delete', 'CurrencyExchangeController@reset')->name('currency-reset');
+    Route::post('/currency/delete', 'CurrencyExchangeController@reset')->middleware('can:reset-exchange-rates')->name('currency-reset');
 
     Route::get('/transactions', 'TransxnController@index')->name('transxn.index');
 
-    Route::prefix('reports/nwc')->name('reports.nwc.')->group(function () {
-        Route::get('/', [NwcReportController::class, 'index'])
-            ->name('index')
-            ->middleware('permission:view-nwc-reports');
-        Route::get('/export', [NwcReportController::class, 'export'])
-            ->name('export')
-            ->middleware('permission:export-nwc-reports');
-        Route::post('/share/email', [NwcReportController::class, 'shareEmail'])
-            ->name('share-email')
-            ->middleware('permission:share-nwc-reports-email');
-        Route::post('/share/whatsapp', [NwcReportController::class, 'shareWhatsapp'])
-            ->name('share-whatsapp')
-            ->middleware('permission:share-nwc-reports-whatsapp');
-    });
 
     // Tracking Stages Routes
     Route::get('/tracking-stages', [TrackingStageController::class, 'index'])->name('tracking-stages.index');

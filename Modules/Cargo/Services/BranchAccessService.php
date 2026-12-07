@@ -23,6 +23,13 @@ class BranchAccessService
         return $user && (int) $user->role === User::ADMIN;
     }
 
+    public function isCashier(?User $user): bool
+    {
+        return $user && $user->roles()
+            ->whereRaw('LOWER(name) IN (?, ?)', ['cashier', 'cashiers'])
+            ->exists();
+    }
+
     public function branchIdFor(?User $user): ?int
     {
         if (!$user || $this->isTopAdmin($user)) {
@@ -81,6 +88,16 @@ class BranchAccessService
         }
 
         return $branchIds->filter()->map(fn ($id) => (int) $id)->unique()->values();
+    }
+
+    /** Return branches visible specifically within shipment workflows. */
+    public function shipmentBranchIdsFor(?User $user): Collection
+    {
+        if ($user && ($this->isTopAdmin($user) || $user->can('access-cross-branch-shipments'))) {
+            return Branch::where('is_archived', 0)->pluck('id')->map(fn ($id) => (int) $id);
+        }
+
+        return $this->branchIdsFor($user);
     }
 
     public function canAccessBranch(?User $user, int $branchId): bool

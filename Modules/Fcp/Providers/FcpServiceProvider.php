@@ -16,4 +16,9 @@ class FcpServiceProvider extends ServiceProvider
         $menu['order'] = 11.6;
         app('hook')->set('aside_menu', $menu, 'array');
     }
+
+    public function register(): void
+    {
+        $this->mergeConfigFrom(__DIR__.'/../Config/fcp.php', 'fcp');
+    }
 }

@@ -14,6 +14,21 @@
 @endphp
 
 <div class="row">
+    @if (!empty($fcpRates['settings']))
+        <div class="col-12">
+            <section class="card mb-4" id="currency-fcp-rates" aria-labelledby="currency-fcp-rate-title">
+                @if (session('fcp_currency_rates_saved'))
+                    <p class="alert alert-success mx-3 mt-3 mb-0" role="status">{{ session('fcp_currency_rates_saved') }}</p>
+                @endif
+                @include('fcp::partials.exchange-rates', $fcpRates + [
+                    'inDialog' => false,
+                    'onCurrenciesPage' => true,
+                    'formClass' => 'card-body',
+                    'formId' => 'currency-fcp-rate',
+                ])
+            </section>
+        </div>
+    @endif
     @if(auth()->user()->can('set-default-currency') || $user_role == $admin )
         <div class="col-lg-12">
             <div class="side-form">
@@ -187,6 +202,14 @@
     {{ $dataTable->scripts() }}
 
     <script>
+        document.getElementById('currency-fcp-rates')?.addEventListener('click', event => {
+            const button = event.target.closest('[data-clear-fcp-rate]');
+            if (!button) return;
+            const input = document.getElementById(button.dataset.clearFcpRate);
+            input.value = '';
+            input.focus();
+        });
+
         function update_currency_status(el){
             var id = $(el).data('row-id');
             if(el.checked){

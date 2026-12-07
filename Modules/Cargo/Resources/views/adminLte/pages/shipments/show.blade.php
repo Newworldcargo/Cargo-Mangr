@@ -15,7 +15,7 @@
     $canDirectRefund = $refundEnabled && $canApproveRefundRequests;
     $canRequestRefund = $refundEnabled && (
         ($user_role == 4 && $allowClientRefunds)
-        || ($user_role != 4 && app(\Modules\Cargo\Services\ShipmentOperationAccessService::class)->canCollectPayments(auth()->user()))
+        || ($user_role != 4 && app(\Modules\Cargo\Services\ShipmentOperationAccessService::class)->canOperate(auth()->user(), $shipment, 'confirm-shipment-payment'))
     );
     $pendingRefundRequest = $pendingRefundRequest ?? null;
     $viewerCurrencyContext = app(\Modules\Cargo\Services\BranchAccessService::class)->currencyContextFor(auth()->user(), $shipment->branch);
@@ -221,7 +221,7 @@
                                 @php
                                     $user = auth()->user();
                                     $hasCashierRole = $user->hasRole(['cashier', 'cashiers']);
-                                    $hasPermission = app(\Modules\Cargo\Services\ShipmentOperationAccessService::class)->canCollectPayments($user);
+                                    $hasPermission = app(\Modules\Cargo\Services\ShipmentOperationAccessService::class)->canOperate($user, $shipment, 'confirm-shipment-payment');
                                 @endphp
 
                                 @if($hasPermission)

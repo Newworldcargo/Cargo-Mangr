@@ -1,6 +1,6 @@
 <?php
 
-namespace App\Services\Reports;
+namespace Modules\Reports\Services;
 
 use App\Models\Transxn;
 use App\Models\User;

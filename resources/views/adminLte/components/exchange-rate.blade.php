@@ -1,3 +1,4 @@
+@php($errors = $errors ?? new \Illuminate\Support\ViewErrorBag)
 <div class="content" style="margin-left: 20%; width:80%">
 @if(session('success'))
     <div class="alert alert-sm alert-success alert-dismissible fade show shadow-sm border-left-success text-white" role="alert">
@@ -20,10 +21,18 @@
                     <span aria-hidden="true">&times;</span>
                 </button>
             </div>
+            @if ($canViewFcpRates)
+                <ul class="nav nav-tabs px-3 pt-2" role="tablist" aria-label="Exchange rate settings">
+                    <li class="nav-item"><a class="nav-link active" id="parcel-rates-tab" data-toggle="tab" href="#parcel-rates" role="tab" aria-controls="parcel-rates" aria-selected="true">System &amp; Parcels</a></li>
+                    <li class="nav-item"><a class="nav-link" id="fcp-rates-tab" data-toggle="tab" href="#fcp-rates-panel" role="tab" aria-controls="fcp-rates-panel" aria-selected="false">FCP Transfers</a></li>
+                </ul>
+            @endif
+            <div class="tab-content">
+            <div class="tab-pane fade show active" id="parcel-rates" role="tabpanel" aria-labelledby="{{ $canViewFcpRates ? 'parcel-rates-tab' : 'currencyModalLabel' }}">
             <form id="currencyRatesForm" action="{{ route('currency.update_rates') }}" method="POST">
                 @csrf
                 <div class="modal-body">
-                    <!-- Real-time Exchange Rate Display -->
+                    <p class="text-muted">This saved USD/ZMW rate is used for parcel collections and system conversions.</p>
                     <div class="card shadow-sm mb-4">
                         <div class="card-body">
                             <div class="row align-items-center">
@@ -35,7 +44,7 @@
                                         <div class="ml-3">
                                             <div class="d-flex align-items-baseline">
                                                 <span class="h3 mb-0" id="realTimeRate">Loading...</span>
-                                                <small class="text-muted ml-2" id="rateStatus"></small>
+                                                <small class="text-muted ml-2" id="rateStatus">Market reference</small>
                                             </div>
                                             <div class="rate-info mt-1">
                                                 <small class="text-muted d-block" id="lastUpdated">Last updated: -</small>
@@ -50,9 +59,11 @@
                                         <i class="fas fa-sync-alt mr-1"></i>Refresh Rate
                                         <span class="badge badge-light ml-1" id="refreshCount">3</span>
                                     </button>
+                                    @can('edit-exchange-rates')
                                     <button type="button" class="btn btn-sm btn-outline-success ml-2" id="serverSyncBtn">
                                         <i class="fas fa-cloud-download-alt mr-1"></i>Sync Now
                                     </button>
+                                    @endcan
                                 </div>
                             </div>
                         </div>
@@ -75,8 +86,9 @@
 
                         <div class="col-md-3">
                             <div class="form-group">
-                                <label for="exchangeRate" class="small font-weight-bold text-primary mb-1">Exchange Rate</label>
-                                <input type="number" class="form-control form-control-sm" value="{{ current_x_rate() }}" id="exchangeRate" name="exchange_rate" placeholder="e.g. 27.4" step="0.0001" min="0" style="height: calc(1.5em + 0.55rem);">
+                                <label for="exchangeRate" class="small font-weight-bold text-primary mb-1">Saved parcel rate</label>
+                                <input type="number" class="form-control form-control-sm" value="{{ old('exchange_rate', \App\Models\CurrencyExchangeRate::where('from_currency', 'USD')->where('to_currency', 'ZMW')->value('exchange_rate')) }}" id="exchangeRate" name="exchange_rate" placeholder="e.g. 27.4" step="0.000001" min="0.000001" required @cannot('edit-exchange-rates') readonly @endcannot style="height: calc(1.5em + 0.55rem);">
+                                @error('exchange_rate') <p class="text-danger mt-1 mb-0">{{ $message }}</p> @enderror
                             </div>
                         </div>
                     </div>
@@ -84,7 +96,7 @@
                 <div class="modal-footer bg-light">
                     @can('reset-exchange-rates')
                     <button id="deleteItemBtn" type="button" class="btn btn-outline-danger btn-sm">
-                        <i class="fas fa-times mr-1"></i>Reset
+                        <i class="fas fa-times mr-1"></i>Reset parcel rate
                     </button>
                     @endcan
 
@@ -93,11 +105,26 @@
                     </button>
                     @can('edit-exchange-rates')
                     <button type="submit" class="btn btn-primary btn-sm" data-show-loader="true">
-                        <i class="fas fa-save mr-1"></i>Save Changes
+                        <i class="fas fa-save mr-1"></i>Save parcel rate
                     </button>
                     @endcan
                 </div>
             </form>
+            </div>
+            @if ($canViewFcpRates)
+                @php($fcpExchangeSettings = \Illuminate\Support\Facades\DB::table('fcp_settings')->find(1))
+                <div class="tab-pane fade" id="fcp-rates-panel" role="tabpanel" aria-labelledby="fcp-rates-tab">
+                    @if ($fcpExchangeSettings)
+                        @include('fcp::partials.exchange-rates', [
+                            'ledger' => $fcpLedger, 'settings' => $fcpExchangeSettings,
+                            'exchangeCurrencies' => $fcpLedger->exchangeCurrencies(),
+                            'inDialog' => true, 'formClass' => 'modal-body', 'formId' => 'dialog-fcp-rate',
+                            'canEditFcpRates' => $fcpLedger->canEditExchangeRates(auth()->user()),
+                        ])
+                    @endif
+                </div>
+            @endif
+            </div>
         </div>
     </div>
 </div>
@@ -222,10 +249,7 @@
         rateElement.textContent = rate.toFixed(4);
         lastUpdatedElement.textContent = `Last updated: ${updateTime.toLocaleString()}`;
         timeZoneElement.textContent = `Time Zone: ${data.time_update.time_zone}`;
-        rateStatusElement.textContent = 'Live Rate';
-
-        // Update the exchange rate input with the real-time rate
-        document.getElementById('exchangeRate').value = rate.toFixed(4);
+        rateStatusElement.textContent = 'Market reference';
     }
 
     // Fetch rate when modal opens
@@ -233,6 +257,15 @@
         checkAndResetRefreshCount();
         fetchRealTimeRate();
     });
+
+    @if ($canViewFcpRates && (session('show_fcp_exchange_rates') || (old('from_exchange_dialog') && $errors->any())))
+    $(function () {
+        $('#fcp-rates-tab').tab('show');
+        $('#currencyModal').modal('show');
+    });
+    @elseif (old('exchange_rate') !== null && $errors->has('exchange_rate'))
+    $(function () { $('#currencyModal').modal('show'); });
+    @endif
 
     // Check refresh count every minute
     setInterval(checkAndResetRefreshCount, 60000);
@@ -243,9 +276,10 @@
 
         fetch(deleteUrl, {
             method: 'POST',
+            headers: { 'X-CSRF-TOKEN': document.querySelector('#currencyRatesForm [name="_token"]').value, 'Accept': 'application/json' },
         })
-        .then(response => response.json())
-        .then(data => {
+        .then(response => {
+            if (!response.ok) throw new Error('The parcel rate could not be reset.');
             window.location.reload();
         })
         .catch(error => {
@@ -287,7 +321,7 @@
                 .then(function (res) { return res.json(); })
                 .then(function (data) {
                     if (data.success) {
-                        document.getElementById('exchangeRate').value = parseFloat('{{ current_x_rate() }}').toFixed(4);
+                        document.getElementById('exchangeRate').value = data.parcel_rate ?? '';
                         statusEl.textContent = 'Synced from ' + data.source + ' — ' + data.updated + ' rate(s) updated.';
                         fetchRealTimeRate(); // also refresh the live preview
                     } else {

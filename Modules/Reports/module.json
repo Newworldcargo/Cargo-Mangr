@@ -1,0 +1,11 @@
+{
+    "name": "Reports",
+    "alias": "reports",
+    "description": "Operational reporting, registers and exports.",
+    "keywords": [],
+    "priority": 0,
+    "providers": ["Modules\\Reports\\Providers\\ReportsServiceProvider"],
+    "aliases": {},
+    "files": [],
+    "requires": []
+}

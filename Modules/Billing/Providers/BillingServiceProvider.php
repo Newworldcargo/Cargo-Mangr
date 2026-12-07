@@ -23,5 +23,6 @@ class BillingServiceProvider extends ServiceProvider
         $menu = view('billing::components.aside_menu');
         $menu['order'] = 11.5;
         app('hook')->set('aside_menu', $menu, 'array');
+        app('hook')->set('aside_menu_settings', view('billing::components.settings_menu'), 'array');
     }
 }

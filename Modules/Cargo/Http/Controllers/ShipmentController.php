@@ -519,17 +519,7 @@ class ShipmentController extends Controller
 
     private function canViewShipmentEvidence(?User $user, Shipment $shipment): bool
     {
-        if (!$user) return false;
-
-        $branchAccess = app(BranchAccessService::class);
-        if ($branchAccess->isTopAdmin($user)) return true;
-
-        if ((int) $user->role === 4) {
-            return (int) Client::where('user_id', $user->id)->value('id') === (int) $shipment->client_id;
-        }
-
-        return $branchAccess->canAccessBranch($user, (int) $shipment->branch_id)
-            && ((int) $user->role === 3 || $user->can('view-shipments') || $user->can('manage-shipments'));
+        return app(ShipmentOperationAccessService::class)->canView($user, $shipment);
     }
 
     public function edit($id)
@@ -555,7 +545,7 @@ class ShipmentController extends Controller
         if ($item->consignment_id) {
             $branchAccess = app(BranchAccessService::class);
             $user = auth()->user();
-            $branchIds = $branchAccess->branchIdsFor($user);
+            $branchIds = $branchAccess->shipmentBranchIdsFor($user);
             $oldShipment = session()->getOldInput('Shipment', []);
             $fromCountryId = $oldShipment['from_country_id'] ?? $item->from_country_id;
             $toCountryId = $oldShipment['to_country_id'] ?? $item->to_country_id;
@@ -603,7 +593,7 @@ class ShipmentController extends Controller
         }
 
         $branchAccess = app(BranchAccessService::class);
-        $branchIds = $branchAccess->branchIdsFor($user);
+        $branchIds = $branchAccess->shipmentBranchIdsFor($user);
         if (!$branchAccess->isTopAdmin($user) && $branchIds->isEmpty()) {
             return response()->json(['results' => []]);
         }
@@ -766,7 +756,7 @@ class ShipmentController extends Controller
                     $branchAccess = app(BranchAccessService::class);
                     $user = auth()->user();
                     if (!$branchAccess->isTopAdmin($user)) {
-                        $query->whereIn('branch_id', $branchAccess->branchIdsFor($user));
+                        $query->whereIn('branch_id', $branchAccess->shipmentBranchIdsFor($user));
                     }
                 }),
             ],

@@ -60,23 +60,17 @@ class PaymentController extends PortalController
             if (!app(LipilaGateway::class)->ready()) {
                 return $this->problem($request, 'PAYMENTS_UNAVAILABLE', 'Online payments are currently unavailable. Please contact your branch.', 503);
             }
-            if (!is_string($request->input('phone')) || !preg_match('/^[+0-9 ()-]{8,30}$/D', $request->input('phone'))) {
+            $phone = LipilaGateway::normalizePhone($request->input('phone'));
+            if ($phone === null) {
                 return $this->problem($request, 'VALIDATION_FAILED', 'Please enter a valid payment phone number.', 422);
             }
-            $phone = preg_replace('/[^0-9]/', '', $request->input('phone'));
-            if (preg_match('/^0[79][0-9]{8}$/', $phone)) $phone = '260' . substr($phone, 1);
             $input = $request->all();
             $input['phone'] = $phone;
             $input['idempotencyKey'] = $request->header('Idempotency-Key', $request->input('idempotencyKey'));
-            $rules = ['phone' => ['required', 'regex:/^260[79][0-9]{8}$/'], 'idempotencyKey' => ['nullable', 'uuid']];
+            $rules = ['idempotencyKey' => ['nullable', 'uuid']]
+                + LipilaGateway::collectionInputRules($request->input('method') === 'card' ? 'card' : 'mobile-money');
             $rules['restartIntentId'] = ['sometimes', 'required', 'uuid'];
             $rules['restartAcknowledged'] = [$request->has('restartIntentId') ? 'required' : 'sometimes', 'accepted'];
-            if ($request->input('method') === 'card') {
-                $rules['phone'] = ['required', 'regex:/^[1-9][0-9]{7,14}$/'];
-                foreach (['firstName', 'lastName', 'city', 'address', 'zip'] as $field) $rules['billing.' . $field] = ['required', 'string', 'max:150'];
-                $rules['billing.email'] = ['required', 'email', 'max:150'];
-                $rules['billing.country'] = ['required', 'regex:/^[A-Z]{2}$/'];
-            }
             $validation = Validator::make($input, $rules);
             if ($validation->fails()) return $this->problem($request, 'VALIDATION_FAILED', 'Please check your payment details.', 422, $validation->errors()->toArray());
             try {

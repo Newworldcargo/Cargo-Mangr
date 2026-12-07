@@ -9,6 +9,9 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use Modules\Cargo\Entities\Branch;
 use Modules\Cargo\Entities\Client;
 use Modules\Cargo\Entities\Country;
@@ -25,6 +28,374 @@ use Tests\TestCase;
 class CustomerPortalApiTest extends TestCase
 {
     use RefreshDatabase;
+
+    /** @dataProvider supplierOnlineMethods */
+    public function test_supplier_online_payments_use_the_quote_and_convert_after_signed_confirmation(string $preference, string $method, bool $amountMatches, bool $staffPrompt = false)
+    {
+        [$customer, $client] = $this->createCustomer('fund-supplier@example.test');
+        [$other] = $this->createCustomer('other-funding-customer@example.test');
+        $branch = Branch::create(['name' => 'FCP payment branch', 'code' => 22, 'email' => 'fund-branch@example.test', 'user_id' => $customer->id, 'is_archived' => 0]);
+        config(['fcp.unassigned_branch_id' => $branch->id, 'lipila.enabled' => true, 'lipila.base_url' => 'https://api.lipila.dev',
+            'lipila.secret_key' => 'fixture-key', 'lipila.webhook_secret' => base64_encode(str_repeat('p', 32))]);
+        DB::table('fcp_settings')->where('id', 1)->update(['fx_rates' => json_encode(['ZMW' => '21.15', 'CNY' => '6.55'])]);
+        $payload = [
+            'submission_key' => (string) Str::uuid(), 'amount' => '120.00', 'currency' => 'ZMW', 'supplier_currency' => 'CNY',
+            'route' => 'China', 'supplier_name' => 'Invoice Supplier', 'supplier_phone' => '+86 138 0013 8000',
+            'supplier_email' => 'orders@invoice-supplier.example',
+            'invoice_reference' => 'FUND-1', 'payment_method' => $preference,
+        ];
+        $url = '/api/v1/supplier-payment-requests';
+        $this->actingAs($customer, 'web')->withSession(['_token' => 'supplier-csrf'])->withHeader('X-CSRF-Token', 'supplier-csrf');
+        $reference = $this->postJson($url, $payload)->assertCreated()->json('data.reference');
+        $quote = $this->getJson("$url/$reference")->assertOk()->assertJsonPath('data.paymentMethods.0', $method)
+            ->assertJsonPath('data.quote.total', '122.40')->assertJsonPath('data.quote.receivingAmount', '37.16')->json('data.quote');
+        $admin = User::create(['name' => 'Funding reviewer', 'email' => 'funding-reviewer@example.test', 'password' => Hash::make('password'), 'role' => User::ADMIN]);
+        DB::table('currencies')->where('code', 'USD')->update(['default' => 1, 'status' => 1]);
+        $this->actingAs($admin, 'web')->get('/fcp/customer-requests/'.substr($reference, 6))->assertOk()
+            ->assertSee('Awaiting customer payment')->assertSee('Open customer payment page')->assertDontSee('Approve deposit');
+        $path = "$url/$reference/payment";
+        $input = ['method' => $method, 'phone' => '0970000000', 'idempotencyKey' => (string) Str::uuid(), 'quoteToken' => $quote['token'], 'amount' => 1];
+        if ($method === 'card') {
+            $input['billing'] = ['firstName' => 'Test', 'lastName' => 'Customer', 'email' => 'fund-supplier@example.test',
+                'address' => 'Test street', 'city' => 'Lusaka', 'country' => 'ZM', 'zip' => '10101'];
+        }
+        $providerStatus = 'Pending';
+        Http::fake(function ($request) use ($method, $amountMatches, &$providerStatus) {
+            if ($request->method() === 'POST') {
+                $order = $method === 'card' ? $request['collectionRequest'] : $request->data();
+                $this->assertEquals(122.40, $order['amount']);
+                $this->assertSame('ZMW', $order['currency']);
+                $this->assertSame('260970000000', $order['accountNumber']);
+                $this->assertStringEndsWith('/collections/'.$method, $request->url());
+                return Http::response(['referenceId' => $order['referenceId'], 'identifier' => 'PROVIDER-FCP-1',
+                    'cardRedirectionUrl' => $method === 'card' ? 'https://checkout.primenetpay.com/payment-checkout/test' : null]);
+            }
+            return Http::response(['referenceId' => $request['referenceId'], 'type' => 'Collection',
+                'status' => $providerStatus, 'amount' => $amountMatches ? '122.4000' : '122.4100',
+                'currency' => 'ZMW', 'identifier' => 'PROVIDER-FCP-1']);
+        });
+
+        $this->actingAs($other, 'web')->postJson($path, $input)->assertNotFound();
+        $this->actingAs($customer, 'web')->postJson($path, array_replace($input, ['quoteToken' => str_repeat('f', 64)]))->assertUnprocessable();
+        Http::assertNothingSent();
+        if ($staffPrompt) {
+            $staffPath = '/fcp/customer-requests/'.substr($reference, 6).'/mobile-money';
+            $staffInput = array_replace($input, ['network' => 'airtel', 'idempotencyKey' => (string) Str::uuid()]);
+            $this->postJson($staffPath, $staffInput)->assertForbidden();
+            $this->getJson($staffPath)->assertForbidden();
+            $staff = User::create(['name' => 'Other branch cashier', 'email' => 'other-cashier@example.test',
+                'password' => Hash::make('password'), 'role' => User::STAFF]);
+            Branch::create(['name' => 'Other FCP branch', 'code' => 23, 'email' => 'other-fcp-branch@example.test',
+                'user_id' => $staff->id, 'is_archived' => 0]);
+            $staff->givePermissionTo('view-fcp', 'confirm-paid-fcp');
+            $this->actingAs($staff, 'web')->postJson($staffPath, $staffInput)->assertNotFound();
+            $this->getJson($staffPath)->assertNotFound();
+            $this->actingAs($admin, 'web')->getJson($staffPath)->assertOk()->assertJsonPath('canStart', true);
+            $this->postJson($staffPath, array_replace($staffInput, ['phone' => '097']))->assertUnprocessable();
+            $this->postJson($staffPath, array_replace($staffInput, ['quoteToken' => str_repeat('f', 64)]))->assertUnprocessable();
+            Http::assertNothingSent();
+            $this->postJson($staffPath, $staffInput)->assertOk()->assertJsonPath('status', 'processing')->assertJsonPath('canStart', false);
+            $first = DB::table('fcp_payment_attempts')->first();
+            $this->assertEquals($admin->id, $first->initiated_by);
+            $this->postJson($staffPath, array_replace($staffInput, ['idempotencyKey' => (string) Str::uuid()]))
+                ->assertOk()->assertJsonPath('status', 'processing')->assertJsonPath('canStart', false);
+            Http::assertSentCount(1);
+            $this->getJson($staffPath)->assertOk()->assertJsonPath('status', 'processing')->assertJsonPath('canStart', false);
+            $this->assertDatabaseCount('fcp_transactions', 0);
+
+            $providerStatus = 'Failed';
+            DB::table('fcp_payment_attempts')->where('id', $first->id)->update(['last_checked_at' => now()->subMinute()]);
+            $this->getJson($staffPath)->assertOk()->assertJsonPath('status', 'failed')->assertJsonPath('canStart', true);
+            $providerStatus = 'Pending';
+            $this->postJson($staffPath, array_replace($staffInput, ['idempotencyKey' => (string) Str::uuid()]))
+                ->assertOk()->assertJsonPath('status', 'processing')->assertJsonPath('canStart', false);
+            $this->assertDatabaseCount('fcp_payment_attempts', 2);
+            $this->actingAs($customer, 'web');
+        }
+        $beforeWebhookCount = $staffPrompt ? 4 : 1;
+        $intent = $this->postJson($path, $input)->assertOk()->assertJsonPath('data.status', $method === 'card' ? 'requires_action' : 'processing');
+        if ($method === 'card') $intent->assertJsonPath('data.checkoutUrl', 'https://checkout.primenetpay.com/payment-checkout/test');
+        $intentId = $intent->json('data.id');
+        $this->postJson($path, $input)->assertOk()->assertJsonPath('data.id', $intentId);
+        $this->postJson($path, array_replace($input, ['idempotencyKey' => (string) Str::uuid()]))->assertOk()->assertJsonPath('data.id', $intentId);
+        Http::assertSentCount($beforeWebhookCount);
+        $this->assertDatabaseCount('fcp_transactions', 0);
+        DB::table('fcp_settings')->where('id', 1)->update(['fee_bps' => 350, 'fx_rates' => json_encode(['ZMW' => '30', 'CNY' => '7'])]);
+        $this->getJson("$url/$reference")->assertOk()->assertJsonPath('data.quote.token', $quote['token'])
+            ->assertJsonPath('data.quote.receivingAmount', '37.16');
+
+        $webhook = '/api/v1/payments/lipila/webhook';
+        $this->postJson($webhook, ['referenceId' => $intentId])->assertUnauthorized();
+        $providerStatus = 'Successful';
+        $body = json_encode(['referenceId' => $intentId, 'amount' => 1], JSON_THROW_ON_ERROR);
+        $eventId = 'fcp-payment-event';
+        $timestamp = (string) time();
+        $signature = 'v1,'.base64_encode(hash_hmac('sha256', "$eventId.$timestamp.$body", str_repeat('p', 32), true));
+        $notify = fn () => $this->call('POST', $webhook, [], [], [], [
+            'CONTENT_TYPE' => 'application/json', 'HTTP_WEBHOOK_ID' => $eventId,
+            'HTTP_WEBHOOK_TIMESTAMP' => $timestamp, 'HTTP_WEBHOOK_SIGNATURE' => $signature,
+        ], $body);
+        $notify()->assertOk();
+        $notify()->assertOk();
+        if (!$amountMatches) {
+            $this->assertDatabaseCount('fcp_transactions', 0);
+            $this->getJson($path)->assertOk()->assertJsonPath('data.status', 'review');
+            $this->postJson($path, array_replace($input, ['idempotencyKey' => (string) Str::uuid()]))
+                ->assertOk()->assertJsonPath('data.id', $intentId)->assertJsonPath('data.status', 'review');
+            Http::assertSentCount(2);
+            return;
+        }
+        $this->assertDatabaseCount('fcp_transactions', 1);
+        $this->assertDatabaseHas('fcp_transactions', ['branch_id' => $branch->id, 'client_id' => $client->id,
+            'funding_method' => $preference, 'status' => 'pending', 'total_funds' => 122.40, 'supplier_amount' => 37.16, 'funding_reference' => 'PROVIDER-FCP-1',
+            'supplier_phone' => '+8613800138000', 'supplier_email' => 'orders@invoice-supplier.example']);
+        $this->getJson($path)->assertOk()->assertJsonPath('data.status', 'succeeded');
+        $this->getJson("$url/$reference")->assertOk()->assertJsonPath('data.fundingConfirmed', true)->assertJsonPath('data.status', 'pending_confirmation')
+            ->assertJsonPath('data.supplierPhone', '+8613800138000');
+        $this->getJson($url)->assertOk()->assertJsonCount(1, 'data');
+        $this->postJson($path, $input)->assertOk()->assertJsonPath('data.status', 'succeeded');
+        if ($staffPrompt) {
+            $this->assertDatabaseHas('fcp_transactions', ['created_by' => $admin->id]);
+            $this->actingAs($admin, 'web')->getJson($staffPath)->assertOk()->assertJsonPath('status', 'succeeded')
+                ->assertJsonPath('canStart', false)->assertJsonPath('transactionUrl', '/fcp/1');
+        }
+        Http::assertSentCount($beforeWebhookCount + 1);
+    }
+
+    public static function supplierOnlineMethods(): array
+    {
+        return [
+            'mobile money' => ['mobile_money', 'mobile-money', true],
+            'card' => ['card', 'card', true],
+            'mismatched amount requires review' => ['mobile_money', 'mobile-money', false],
+            'staff mobile money prompt and retry' => ['mobile_money', 'mobile-money', true, true],
+        ];
+    }
+
+    public function test_staff_can_approve_funded_manual_deposits_only_with_unique_proof()
+    {
+        Storage::fake('local');
+        [$customer, $client] = $this->createCustomer('manual-funding@example.test');
+        $admin = User::create(['name' => 'FCP approval admin', 'email' => 'approve-fcp@example.test', 'password' => Hash::make('password'), 'role' => User::ADMIN]);
+        $branch = Branch::create(['name' => 'FCP deposit branch', 'code' => 21, 'email' => 'deposit-branch@example.test', 'user_id' => $admin->id, 'is_archived' => 0]);
+        $client->update(['branch_id' => $branch->id]);
+        DB::table('currencies')->where('code', 'USD')->update(['default' => 1, 'status' => 1]);
+        $url = '/api/v1/supplier-payment-requests';
+        $input = ['submission_key' => (string) Str::uuid(), 'amount' => '100.00', 'currency' => 'USD', 'supplier_currency' => 'AED',
+            'route' => 'Dubai', 'supplier_name' => 'Manual Supplier', 'invoice_reference' => 'MANUAL-1', 'payment_method' => 'atm_deposit'];
+        $this->actingAs($customer, 'web')->withSession(['_token' => 'supplier-csrf'])->withHeader('X-CSRF-Token', 'supplier-csrf');
+        $first = $this->postJson($url, $input)->assertCreated()->json('data.reference');
+        $quote = $this->getJson("$url/$first")->assertOk()->assertJsonPath('data.quote.total', '102.00')->json('data.quote.token');
+        $adminPath = fn ($reference) => '/fcp/customer-requests/'.substr($reference, 6).'/approve-deposit';
+        $approval = ['quote_token' => $quote, 'confirmed' => true, 'deposit_reference' => 'BANK-100'];
+        $this->actingAs($admin, 'web')->postJson($adminPath($first), $approval)->assertUnprocessable();
+
+        $proof = ['name' => 'bank-receipt.png', 'data' => 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+7kZ0AAAAASUVORK5CYII='];
+        $this->actingAs($customer, 'web')->postJson("$url/$first/deposit-proof", ['quote_token' => $quote, 'deposit_proof' => $proof])->assertOk();
+        $second = $this->postJson($url, array_replace($input, ['submission_key' => (string) Str::uuid(), 'payment_method' => 'office_cash', 'deposit_proof' => $proof]))
+            ->assertCreated()->json('data.reference');
+        $secondQuote = $this->getJson("$url/$second")->assertOk()->json('data.quote.token');
+        DB::table('fcp_settings')->where('id', 1)->update(['fee_bps' => 350, 'fx_rates' => json_encode(['AED' => '4'])]);
+        $this->getJson("$url/$first")->assertOk()->assertJsonPath('data.quote.token', $quote)
+            ->assertJsonPath('data.quote.receivingAmount', '366.50');
+        $this->postJson($adminPath($first), $approval)->assertForbidden();
+        $this->actingAs($admin, 'web')->post($adminPath($first), $approval)->assertRedirect('/fcp/1');
+        $this->post($adminPath($first), $approval)->assertRedirect('/fcp/1');
+        $this->postJson($adminPath($second), array_replace($approval, ['quote_token' => $secondQuote, 'deposit_reference' => 'OFFICE-201']))
+            ->assertUnprocessable();
+        $this->assertDatabaseCount('fcp_transactions', 1);
+        $this->assertDatabaseHas('fcp_transactions', ['client_id' => $client->id, 'funding_method' => 'atm_deposit',
+            'total_funds' => 102, 'supplier_amount' => 366.50, 'status' => 'pending']);
+    }
+
+    public function test_supplier_payment_requests_are_customer_scoped_and_retry_safe()
+    {
+        $url = '/api/v1/supplier-payment-requests';
+        $suppliersUrl = '/api/v1/supplier-payment-suppliers';
+        $this->getJson($url)->assertUnauthorized();
+        $this->getJson($suppliersUrl)->assertUnauthorized();
+        [$customer, $client] = $this->createCustomer('supplier-customer@example.test');
+        [$other] = $this->createCustomer('supplier-other@example.test');
+        $body = [
+            'submission_key' => (string) \Illuminate\Support\Str::uuid(),
+            'amount' => '1250.50',
+            'currency' => 'ZMW',
+            'supplier_currency' => 'CNY',
+            'route' => 'China',
+            'supplier_name' => 'Supplier Example',
+            'supplier_email' => 'orders@example.test',
+            'invoice_reference' => 'CN-1001',
+            'client_id' => 999999,
+            'status' => 'paid',
+        ];
+        $post = fn ($input) => $this->actingAs($customer, 'web')
+            ->withSession(['_token' => 'test-csrf-token'])
+            ->withHeader('X-CSRF-Token', 'test-csrf-token')
+            ->postJson($url, $input);
+
+        $post(array_replace($body, ['amount' => '0']))->assertUnprocessable();
+        $reference = $post($body)->assertCreated()->assertJsonPath('data.status', 'under_review')->json('data.reference');
+        $post($body)->assertCreated()->assertJsonPath('data.reference', $reference);
+        $post(array_merge($body, ['payment_method' => null]))->assertCreated()->assertJsonPath('data.reference', $reference);
+        $post(array_merge($body, ['payment_method' => 'unsupported']))->assertUnprocessable();
+        $newRequest = array_merge($body, [
+            'submission_key' => (string) \Illuminate\Support\Str::uuid(),
+            'payment_method' => 'mobile_money',
+            'supplier_phone' => '+86 (138) 0013-8000',
+        ]);
+        $post(array_replace($newRequest, ['supplier_phone' => '13800138000']))->assertUnprocessable()
+            ->assertJsonPath('error.fieldErrors.supplier_phone.0', 'Enter a valid supplier phone number with its country code.');
+        // Historical requests keep a null preference and new requests retain the choice.
+        $this->travel(1)->seconds();
+        $newReference = $post($newRequest)->assertCreated()->assertJsonPath('data.paymentMethod', 'mobile_money')->json('data.reference');
+        $post(array_replace($newRequest, ['supplier_phone' => '+8613800138000']))->assertCreated()
+            ->assertJsonPath('data.reference', $newReference)->assertJsonPath('data.supplierPhone', '+8613800138000');
+        $post(array_merge($newRequest, ['payment_method' => 'card']))->assertStatus(409);
+        $post(array_replace($body, ['amount' => '500']))->assertStatus(409);
+        $this->assertDatabaseCount('fcp_customer_requests', 2);
+        $this->assertDatabaseCount('fcp_transactions', 0);
+        $this->assertDatabaseHas('fcp_customer_requests', ['client_id' => $client->id, 'amount' => '1250.50']);
+        $transfer = [
+            'branch_id' => 1,
+            'client_name' => 'Customer Example',
+            'supplier_name' => 'Supplier Example',
+            'route' => 'China',
+            'currency' => 'ZMW',
+            'supplier_currency' => 'CNY',
+            'supplier_amount' => '250.00',
+            'exchange_rate' => '0.25',
+            'fx_snapshot' => '{}',
+            'amount' => '1000.00',
+            'fee_bps' => 200,
+            'handling_fee' => '20.00',
+            'total_funds' => '1020.00',
+            'created_by' => 1,
+            'created_at' => now()->addMinute(),
+            'updated_at' => now(),
+        ];
+        $recordTransfer = fn ($clientId, $status) => \Illuminate\Support\Facades\DB::table('fcp_transactions')->insertGetId(array_merge($transfer, [
+            'request_key' => (string) \Illuminate\Support\Str::uuid(),
+            'client_id' => $clientId,
+            'status' => $status,
+        ]));
+        $paid = $recordTransfer($client->id, 'paid');
+        $pending = $recordTransfer($client->id, 'pending');
+        $deleted = $recordTransfer($client->id, 'deleted');
+        $recordTransfer(null, 'paid');
+
+        $this->getJson($url)->assertOk()->assertJsonCount(4, 'data')
+            ->assertJsonPath('data.0.reference', 'FCP-'.$pending)
+            ->assertJsonPath('data.0.status', 'pending_confirmation')
+            ->assertJsonPath('data.1.reference', 'FCP-'.$paid)
+            ->assertJsonPath('data.1.status', 'paid')
+            ->assertJsonPath('data.1.amount', '1020.00')
+            ->assertJsonPath('data.2.reference', $newReference)
+            ->assertJsonPath('data.2.paymentMethod', 'mobile_money')
+            ->assertJsonPath('data.3.reference', $reference)
+            ->assertJsonPath('data.3.receivingCurrency', 'CNY')
+            ->assertJsonPath('data.3.paymentMethod', null);
+        $savedSuppliers = $this->getJson($suppliersUrl)->assertOk()->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.name', 'Supplier Example')
+            ->assertJsonPath('data.0.email', 'orders@example.test')
+            ->assertJsonPath('data.0.phone', '+8613800138000');
+        $this->assertSame(['id', 'name', 'email', 'phone'], array_keys($savedSuppliers->json('data.0')));
+        $this->getJson($url.'/'.$newReference)->assertOk()
+            ->assertJsonPath('data.invoiceReference', 'CN-1001')
+            ->assertJsonPath('data.paymentMethod', 'mobile_money');
+        $this->getJson($url.'/FCP-'.$paid)->assertOk()->assertJsonPath('data.status', 'paid');
+        $this->getJson($url.'/FCP-'.$deleted)->assertNotFound();
+        $this->actingAs($other, 'web')->getJson($url)->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson($url.'/'.$newReference)->assertNotFound();
+        $this->getJson($url.'/FCP-'.$paid)->assertNotFound();
+        $this->getJson($suppliersUrl)->assertOk()->assertJsonCount(0, 'data');
+        $this->get('/fcp/customer-requests')->assertForbidden();
+        $requestDetails = '/fcp/customer-requests/'.substr($newReference, 6);
+        $this->get($requestDetails)->assertForbidden();
+
+        $admin = User::create(['name' => 'FCP reviewer', 'email' => 'supplier-admin@example.test', 'password' => Hash::make('password'), 'role' => User::ADMIN]);
+        \Illuminate\Support\Facades\DB::table('currencies')->where('code', 'USD')->update(['default' => 1, 'status' => 1]);
+        $this->actingAs($admin, 'web')->get('/fcp/customer-requests')->assertOk()
+            ->assertSee($reference)->assertSee('Supplier Example')->assertSee('CN-1001')->assertSee('Mobile money');
+        $this->get('/fcp/customer-requests?q=CN-1001&method=mobile_money')->assertOk()
+            ->assertSee($newReference)->assertDontSee($reference);
+        $this->get('/fcp/customer-requests?q='.$reference)->assertOk()
+            ->assertSee($reference)->assertDontSee($newReference);
+        $this->get($requestDetails)->assertOk()->assertSee($newReference)->assertSee('CN-1001')->assertSee('Mobile money');
+        $this->get('/fcp/customer-requests/999999')->assertNotFound();
+
+        $staff = User::create(['name' => 'Branch reviewer', 'email' => 'branch-reviewer@example.test', 'password' => Hash::make('password'), 'role' => User::STAFF]);
+        $staff->givePermissionTo('view-fcp');
+        $this->actingAs($staff, 'web')->get('/fcp/customer-requests')->assertOk()->assertDontSee($newReference);
+        $this->get($requestDetails)->assertNotFound();
+    }
+
+    public function test_manual_supplier_deposit_receipts_are_private_and_retry_safe()
+    {
+        $disk = Storage::fake('local');
+        $url = '/api/v1/supplier-payment-requests';
+        [$customer, $client] = $this->createCustomer('deposit-customer@example.test');
+        [$other] = $this->createCustomer('deposit-other@example.test');
+        $receipt = [
+            'name' => 'bank-receipt.png',
+            'data' => 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aB9kAAAAASUVORK5CYII=',
+        ];
+        $body = [
+            'submission_key' => (string) \Illuminate\Support\Str::uuid(),
+            'supplier_name' => 'Supplier Example',
+            'invoice_reference' => 'INV-1',
+            'currency' => 'ZMW',
+            'supplier_currency' => 'CNY',
+            'route' => 'China',
+            'amount' => '300.00',
+            'payment_method' => 'atm_deposit',
+        ];
+        $post = fn ($actor, $path, $data) => $this->actingAs($actor, 'web')
+            ->withSession(['_token' => 'receipt-csrf-token'])
+            ->withHeader('X-CSRF-Token', 'receipt-csrf-token')
+            ->postJson($path, $data);
+
+        $post($customer, $url, $body + ['deposit_proof' => ['name' => 'invalid.png', 'data' => base64_encode('not a receipt')]])
+            ->assertUnprocessable();
+        $post($customer, $url, array_replace($body, ['payment_method' => 'card', 'deposit_proof' => $receipt]))
+            ->assertUnprocessable();
+        $payload = $body + ['deposit_proof' => $receipt];
+        $reference = $post($customer, $url, $payload)->assertCreated()
+            ->assertJsonPath('data.depositProofName', 'bank-receipt.png')
+            ->assertJsonPath('data.status', 'under_review')->json('data.reference');
+        $post($customer, $url, $payload)->assertCreated()->assertJsonPath('data.reference', $reference);
+        $post($customer, $url, array_replace($payload, ['deposit_proof' => array_replace($receipt, ['name' => 'replacement.png'])]))
+            ->assertStatus(409);
+
+        $lateReference = $post($customer, $url, array_replace($body, [
+            'submission_key' => (string) \Illuminate\Support\Str::uuid(),
+            'payment_method' => 'office_cash',
+        ]))->assertCreated()->json('data.reference');
+        $lateUrl = $url.'/'.$lateReference.'/deposit-proof';
+        $post($other, $lateUrl, ['deposit_proof' => $receipt])->assertNotFound();
+        $post($customer, $lateUrl, ['deposit_proof' => $receipt])->assertOk()
+            ->assertJsonPath('data.depositProofName', 'bank-receipt.png');
+        $post($customer, $lateUrl, ['deposit_proof' => $receipt])->assertOk();
+        $post($customer, $lateUrl, ['deposit_proof' => array_replace($receipt, ['name' => 'replacement.png'])])->assertStatus(409);
+        $details = $this->getJson($url.'/'.$lateReference)->assertOk()
+            ->assertJsonPath('data.depositProofName', 'bank-receipt.png')
+            ->assertJsonPath('data.status', 'under_review');
+        $this->assertArrayNotHasKey('deposit_proof_path', $details->json('data'));
+        $this->assertDatabaseCount('fcp_customer_requests', 2);
+        $this->assertDatabaseCount('fcp_transactions', 0);
+        $this->assertCount(2, $disk->allFiles('fcp/deposit-proofs/'.$client->id));
+
+        $id = substr($reference, 6);
+        $download = '/fcp/customer-requests/'.$id.'/deposit-proof';
+        $this->get($download)->assertForbidden();
+        $admin = User::create(['name' => 'Deposit reviewer', 'email' => 'deposit-admin@example.test', 'password' => Hash::make('password'), 'role' => User::ADMIN]);
+        $response = $this->actingAs($admin, 'web')->get($download)->assertOk()
+            ->assertDownload('deposit-proof-'.$reference.'.png')
+            ->assertHeader('X-Content-Type-Options', 'nosniff');
+        $this->assertSame(base64_decode($receipt['data']), $response->streamedContent());
+        \Illuminate\Support\Facades\DB::table('currencies')->where('code', 'USD')->update(['default' => 1, 'status' => 1]);
+        $this->get('/fcp/customer-requests?receipt=attached')->assertOk()->assertSee($reference)->assertSee('Attached');
+        $this->get('/fcp/customer-requests/'.$id)->assertOk()->assertSee($download)->assertSee('bank-receipt.png');
+    }
 
     public function test_mobile_telemetry_accepts_allowlisted_redacted_events()
     {

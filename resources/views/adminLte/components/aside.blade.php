@@ -17,7 +17,16 @@
         <!-- Sidebar user panel (optional) -->
         <div class="user-panel mt-3 pb-3 mb-3 d-flex">
             <div class="image">
-                <img src="{{ auth()->user()->avatar ? url('storage/app/public/'.auth()->user()->avatar) : asset('assets/lte/media/avatars/blank.png') }}" class="img-circle elevation-2" alt="User Image">
+                @php
+                    $avatar = auth()->user()->avatar;
+                    $avatarPlaceholder = asset('assets/lte/media/avatars/blank.png');
+                    $avatarUrl = $avatar && \Illuminate\Support\Facades\Storage::disk('public')->exists($avatar)
+                        ? asset('storage/' . $avatar)
+                        : $avatarPlaceholder;
+                @endphp
+                <img src="{{ $avatarUrl }}" data-placeholder="{{ $avatarPlaceholder }}"
+                    onerror="this.onerror = null; this.src = this.dataset.placeholder;"
+                    class="img-circle elevation-2" width="34" height="34" style="object-fit: cover;" alt="">
             </div>
             <div class="info">
                 <a href="#" class="d-block">{{ auth()->user()->name }} |
@@ -46,43 +55,11 @@
 
                 <li class="nav-header">@lang('view.pages')</li>
 
-                @can('view-consignments')
-                <li
-                    class="nav-item {{ areActiveRoutes(['shipments.report','missions.report','clients.report','drivers.report','branches.report','transactions.report'],'menu-is-opening menu-open active') }}">
-
-                    <a href="#"
-                        class="nav-link  {{ areActiveRoutes(['shipments.report','missions.report','clients.report','drivers.report','branches.report','transactions.report'],'menu-is-opening menu-open active') }}">
-                        <i class="fas fa-book fa-fw"></i>
-                        <p>
-                            Consignments
-                            <i class="right fas fa-angle-left"></i>
-                        </p>
-                    </a>
-                        <ul class="nav nav-treeview">
-                            <li class="nav-item">
-                                <a href="{{ route('consignment.index') }}" class="nav-link">
-                                    <i class="fas fa-boxes fa-fw"></i>
-                                    <p>All Consignments</p>
-                                </a>
-                            </li>
-                            @can('create-consignments')
-                            <li class="nav-item">
-                                <a href="{{ route('consignment.create') }}" class="nav-link">
-                                    <i class="fas fa-plus-square fa-fw"></i>
-                                    <p>New Consignment</p>
-                                </a>
-                            </li>
-                            @endcan
-                        </ul>
-                </li>
-                @endcan
-                
                 @if (app('hook')->get('aside_menu'))
                     @foreach (aasort(app('hook')->get('aside_menu'), 'order') as $componentView)
                         {!! $componentView !!}
                     @endforeach
                 @endif
-
 
                 <li class="nav-item">
                     <a href="{{ route('audit-logs.index') }}"
@@ -92,15 +69,6 @@
                     </a>
                 </li>
 
-                @can('view-nwc-reports')
-                <li class="nav-item {{ areActiveRoutes(['reports.nwc.index'],'menu-is-opening menu-open active') }}">
-                    <a href="{{ route('reports.nwc.index') }}"
-                       class="nav-link {{ areActiveRoutes(['reports.nwc.index'],'menu-is-opening menu-open active') }}">
-                        <i class="fas fa-chart-line fa-fw"></i>
-                        <p>NWC Reports</p>
-                    </a>
-                </li>
-                @endcan
 
                 {{-- <li
                     class="nav-item {{ areActiveRoutes(['shipments.report','missions.report','clients.report','drivers.report','branches.report','transactions.report'],'menu-is-opening menu-open active') }}">
@@ -144,16 +112,19 @@
                         'send-bulk-messages',
                         'view-messaging-history',
                         'manage-tracking-stages',
+                        'manage-billing-settings',
+                        'view-zra-documents',
+                        'manage-zra-documents',
                     ];
                     $canSeeSettingsMenu = $user_role == 1 || collect($settingMenuPermissions)->contains(fn ($permission) => auth()->user()->can($permission));
                 @endphp
 
                 @if ($canSeeSettingsMenu)
                 <li
-                    class="nav-item {{ areActiveRoutes(['countries.index','areas.index','deliveryTime.index','packages.index','shipments.settings.fees','shipments.settings','admin.settings','admin.settings.notifications','theme-setting.edit','languages.index','currencies.index','shipments.index','fees.index','admin.settings.google','default-theme.edit','backup.database'],'menu-is-opening menu-open active') }}">
+                    class="nav-item {{ request()->routeIs('billing.settings*', 'billing.shipping-tariffs*', 'zra.*') ? 'menu-open active' : '' }} {{ areActiveRoutes(['countries.index','areas.index','deliveryTime.index','packages.index','shipments.settings.fees','shipments.settings','admin.settings','admin.settings.notifications','theme-setting.edit','languages.index','currencies.index','shipments.index','fees.index','admin.settings.google','default-theme.edit','backup.database'],'menu-is-opening menu-open active') }}">
 
                     <a href="#"
-                        class="nav-link  {{ areActiveRoutes(['countries.index','areas.index','deliveryTime.index','packages.index','shipments.settings.fees','shipments.settings','admin.settings','admin.settings.notifications','theme-setting.edit','languages.index','currencies.index','shipments.index','fees.index','admin.settings.google','default-theme.edit','backup.database'],'menu-is-opening menu-open active') }}">
+                        class="nav-link {{ request()->routeIs('billing.settings*', 'billing.shipping-tariffs*', 'zra.*') ? 'active' : '' }} {{ areActiveRoutes(['countries.index','areas.index','deliveryTime.index','packages.index','shipments.settings.fees','shipments.settings','admin.settings','admin.settings.notifications','theme-setting.edit','languages.index','currencies.index','shipments.index','fees.index','admin.settings.google','default-theme.edit','backup.database'],'menu-is-opening menu-open active') }}">
                         <i class="fas fa-cogs fa-fw"></i>
                         <p>
                             {{ __('view.setting') }}

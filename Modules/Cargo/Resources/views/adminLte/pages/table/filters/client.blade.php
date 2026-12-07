@@ -16,7 +16,7 @@
         $clients  = Modules\Cargo\Entities\Client::where('branch_id', $userBranch->id )->get();
     }elseif(auth()->user()->can('manage-customers') && $user_role == $auth_staff){
 
-        $branchIds = app(Modules\Cargo\Services\BranchAccessService::class)->branchIdsFor(auth()->user());
+        $branchIds = app(Modules\Cargo\Services\BranchAccessService::class)->shipmentBranchIdsFor(auth()->user());
         $clients  = Modules\Cargo\Entities\Client::whereIn('branch_id', $branchIds)->get();
     }
 

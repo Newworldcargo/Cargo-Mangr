@@ -14,5 +14,7 @@
     "CustomerPortalApi": true,
     "Rates": true,
     "Billing": true,
+    "Reports": true,
+    "Zra": true,
     "Fcp": true
 }

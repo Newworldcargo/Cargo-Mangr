@@ -1,0 +1,10 @@
+{
+    "name": "Zra",
+    "alias": "zra",
+    "description": "ZRA fiscal integration preparation and immutable billing snapshots.",
+    "priority": 0,
+    "providers": ["Modules\\Zra\\Providers\\ZraServiceProvider"],
+    "aliases": {},
+    "files": [],
+    "requires": ["Billing"]
+}

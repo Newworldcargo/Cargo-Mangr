@@ -20,7 +20,7 @@
         $clients  = Modules\Cargo\Entities\Client::where('branch_id', $userBranch->id )->get();
         $Recivers  = Modules\Cargo\Entities\Receiver::where('branch_id', $userBranch->id )->get();
     }elseif(auth()->user()->can('create-shipments') && $user_role == $auth_staff){
-        $branchIds = app(Modules\Cargo\Services\BranchAccessService::class)->branchIdsFor(auth()->user());
+        $branchIds = app(Modules\Cargo\Services\BranchAccessService::class)->shipmentBranchIdsFor(auth()->user());
         $branches = Modules\Cargo\Entities\Branch::whereIn('id', $branchIds)->get();
         $clients  = Modules\Cargo\Entities\Client::whereIn('branch_id', $branchIds)->get();
         $Recivers  = Modules\Cargo\Entities\Receiver::whereIn('branch_id', $branchIds)->get();

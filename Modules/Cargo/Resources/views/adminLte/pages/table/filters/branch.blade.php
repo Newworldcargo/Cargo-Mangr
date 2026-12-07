@@ -12,7 +12,7 @@
     $branches = Modules\Cargo\Entities\Branch::where('is_archived', 0)->get();
 
     if(auth()->user()->can('manage-branches') && $user_role == $auth_staff){
-        $branchIds = app(Modules\Cargo\Services\BranchAccessService::class)->branchIdsFor(auth()->user());
+        $branchIds = app(Modules\Cargo\Services\BranchAccessService::class)->shipmentBranchIdsFor(auth()->user());
         $branches = Modules\Cargo\Entities\Branch::whereIn('id', $branchIds)->get();
     }
 
@@ -89,4 +89,3 @@
 
 
 {{-- @if(auth()->user()->can('export-table-branches') || $user_role == $admin) @endif --}}
-

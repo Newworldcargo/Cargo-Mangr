@@ -20,7 +20,7 @@ class FinancialTransactionScopeService
             return $query->whereRaw('1 = 0');
         }
 
-        if ((int) $user->role === User::ADMIN) {
+        if ((int) $user->role === User::ADMIN || $this->branchAccess->isCashier($user)) {
             return $query;
         }
 

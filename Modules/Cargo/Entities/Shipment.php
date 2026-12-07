@@ -272,7 +272,7 @@ class Shipment extends Model implements HasMedia
                 $user = Client::where('user_id',auth()->user()->id)->pluck('id')->first();
                 $shipments = $shipments->where('client_id', $user);
             }elseif(in_array((int) $user_role, [0, 2], true)){ // User Staff
-                $branchIds = app(\Modules\Cargo\Services\BranchAccessService::class)->branchIdsFor(auth()->user());
+                $branchIds = app(\Modules\Cargo\Services\BranchAccessService::class)->shipmentBranchIdsFor(auth()->user());
                 $shipments = $shipments->whereIn('branch_id', $branchIds);
             }
         }

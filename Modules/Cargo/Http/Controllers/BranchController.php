@@ -117,8 +117,11 @@ class BranchController extends Controller
         // Branch accounts need an explicit permission because they are not
         // assigned an ACL role when they are created.
         $branchUser = User::find($response['user']['id']);
-        if ($branchUser && Permission::where('name', 'use-global-search')->exists()) {
-            $branchUser->givePermissionTo('use-global-search');
+        if ($branchUser) {
+            $permissions = Permission::whereIn('name', [
+                'use-global-search', 'view-online-bookings', 'view-consignments',
+            ])->pluck('name')->all();
+            if ($permissions) $branchUser->givePermissionTo($permissions);
         }
         // $branch->addFromMediaLibraryRequest($request->image)->toMediaCollection('avatar');
         if ($request->hasFile('image')) {

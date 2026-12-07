@@ -5,12 +5,14 @@ namespace Modules\Currency\Http\Controllers;
 use Illuminate\Contracts\Support\Renderable;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
+use Illuminate\Support\Facades\Route;
 use Modules\Currency\Http\DataTables\CurrenciesDataTable;
 use Modules\Currency\Entities\Currency;
 use Modules\Cargo\Entities\BusinessSetting;
 use Modules\Currency\Http\Requests\CurrencyRequest;
 use DB;
 use Modules\Acl\Repositories\AclRepository;
+use Modules\Fcp\Services\FcpLedger;
 
 class CurrencyController extends Controller
 {
@@ -45,6 +47,17 @@ class CurrencyController extends Controller
         ]);
         $active_currencies = Currency::where('status', 1)->get();
         $data_with = ['active_currencies' => $active_currencies ];
+        if (Route::has('fcp.settings.exchange-rates')) {
+            $fcp = app(FcpLedger::class);
+            if ($fcp->allowed(request()->user())) {
+                $data_with['fcpRates'] = [
+                    'ledger' => $fcp,
+                    'settings' => DB::table('fcp_settings')->find(1),
+                    'exchangeCurrencies' => $fcp->exchangeCurrencies(),
+                    'canEditFcpRates' => $fcp->canEditExchangeRates(request()->user()),
+                ];
+            }
+        }
         $share_data = array_merge(get_class_vars(CurrenciesDataTable::class), $data_with);
         $adminTheme = env('ADMIN_THEME', 'adminLte');
         return $dataTable->render('currency::'.$adminTheme.'.pages.currencies.index', $share_data);

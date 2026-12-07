@@ -2,6 +2,7 @@
 
 namespace Modules\Rates\Http\Controllers;
 
+use App\Models\CurrencyExchangeRate;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
@@ -41,6 +42,7 @@ class RatesController extends Controller
             'success' => true,
             'source' => $result['source'],
             'updated' => $result['updated'],
+            'parcel_rate' => CurrencyExchangeRate::where('from_currency', 'USD')->where('to_currency', 'ZMW')->value('exchange_rate'),
             'message' => 'Exchange rates refreshed from ' . $result['source'],
         ]);
     }

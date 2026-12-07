@@ -27,7 +27,7 @@ class TransactionScopeService
             return $query->whereRaw('1 = 0');
         }
 
-        if ((int) $user->role === User::ADMIN) {
+        if ((int) $user->role === User::ADMIN || $this->branchAccess->isCashier($user)) {
             return $this->applyFilters($query, $request);
         }
 

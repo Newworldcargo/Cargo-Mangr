@@ -42,7 +42,7 @@ class ShipmentOperationAccessService
             return $this->branches->canAccessBranch($user, $branchId);
         }
 
-        return $this->branches->canAccessBranch($user, $branchId)
+        return $this->branches->shipmentBranchIdsFor($user)->contains($branchId)
             && $this->hasPermission($user, 'create-shipments');
     }
 
@@ -79,7 +79,7 @@ class ShipmentOperationAccessService
                 && in_array($permission, ['received-shipments', 'deliverd-shipments'], true);
         }
 
-        $assignedBranchIds = $this->branches->branchIdsFor($user);
+        $assignedBranchIds = $this->branches->shipmentBranchIdsFor($user);
         $operationalBranchIds = [(int) $shipment->branch_id];
 
         // A payment may be collected at the branch where cargo originated or
@@ -125,17 +125,19 @@ class ShipmentOperationAccessService
             return (int) Client::where('user_id', $user->id)->value('id') === (int) $shipment->client_id;
         }
 
-        if (!$this->branches->canAccessBranch($user, (int) $shipment->branch_id)) {
+        if ((int) $user->role === 3) {
+            return $this->branches->shipmentBranchIdsFor($user)->contains((int) $shipment->branch_id);
+        }
+
+        $hasViewPermission = $user->can('manage-shipments')
+            || $user->can('view-shipments')
+            || ($shipment->booking_source && $user->can('view-online-bookings'));
+        if (!$hasViewPermission) {
             return false;
         }
 
-        if ((int) $user->role === 3) {
-            return true;
-        }
-
-        return $user->can('manage-shipments')
-            || $user->can('view-shipments')
-            || ($shipment->booking_source && $user->can('view-online-bookings'));
+        return $this->branches->shipmentBranchIdsFor($user)->contains((int) $shipment->branch_id)
+            || $user->can('view-cross-branch-shipment-details');
     }
 
     public function canCollectPayments(?User $user): bool
@@ -148,6 +150,10 @@ class ShipmentOperationAccessService
             return true;
         }
 
+        if ($this->branches->isCashier($user)) {
+            return $user->can('confirm-shipment-payment');
+        }
+
         // Branch-owned login accounts are branch managers. Some historical
         // accounts use the staff role code but have no Staff row, so ownership
         // must be checked before applying the staff payment switch.
@@ -155,7 +161,7 @@ class ShipmentOperationAccessService
             return true;
         }
 
-        $hasPermission = $user->can('confirm-shipment-payment') || $user->hasRole(['cashier', 'cashiers']);
+        $hasPermission = $user->can('confirm-shipment-payment');
         if (!$hasPermission) {
             return false;
         }

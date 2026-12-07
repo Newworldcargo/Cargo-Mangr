@@ -103,6 +103,17 @@ final class InvoiceLedger
             $invoice = $this->locked($id);
             if ($invoice->status === 'void') return;
             if ((int) $invoice->paid_minor !== 0) throw new DomainException('An invoice with payments cannot be voided.');
+            // Keep this guard independent of capture/module settings: disabling capture
+            // must not allow an existing fiscal record to be silently invalidated.
+            if ($invoice->status !== 'draft' && $this->db->getSchemaBuilder()->hasTable('zra_documents')) {
+                $fiscal = $this->db->table('zra_documents')->where('invoice_id', $id)->where('kind', 'invoice');
+                if ($this->db->getSchemaBuilder()->hasColumn('zra_documents', 'environment')) {
+                    $fiscal->where('environment', 'production');
+                }
+                if ($fiscal->lockForUpdate()->first()) {
+                    throw new DomainException('This invoice has a fiscal document. Use a credit adjustment instead of voiding it.');
+                }
+            }
             $this->db->table('billing_invoices')->where('id', $id)->update(['status' => 'void', 'updated_at' => $this->now()]);
             $this->event($id, $actorId, 'voided', ['reason' => trim($reason)]);
         }, 3);
@@ -130,6 +141,7 @@ final class InvoiceLedger
                 'issued_by' => $actorId, 'updated_at' => $this->now(),
             ]);
             $this->event($invoiceId, $actorId, 'issued', ['number' => $number]);
+            $this->captureIssued($invoiceId, $actorId);
             return $this->locked($invoiceId);
         }, 3);
     }
@@ -173,10 +185,13 @@ final class InvoiceLedger
             if ($record['paid_on'] < $invoice->issue_date) {
                 throw new DomainException('Payment date cannot precede the invoice date.');
             }
-            if ($amount > (int) $invoice->total_minor - (int) $invoice->paid_minor) {
+            $credited = $this->creditedMinor($invoiceId, true);
+            if ($amount > (int) $invoice->total_minor - (int) $invoice->paid_minor - $credited) {
                 throw new DomainException('The payment exceeds the outstanding balance.');
             }
             $paid = (int) $invoice->paid_minor + $amount;
+            // Receipt balances retain their original total-minus-cash semantics.
+            // Credit allocations are separate and never rewrite payment history.
             $balance = (int) $invoice->total_minor - $paid;
             $installment = $this->db->table('billing_payments')->where('invoice_id', $invoiceId)->count() + 1;
             $id = $this->db->table('billing_payments')->insertGetId(array_merge($record, [
@@ -185,7 +200,7 @@ final class InvoiceLedger
                 'created_at' => $this->now(), 'updated_at' => $this->now(),
             ]));
             $this->db->table('billing_invoices')->where('id', $invoiceId)->update([
-                'paid_minor' => $paid, 'status' => $balance === 0 ? 'paid' : 'partially_paid', 'updated_at' => $this->now(),
+                'paid_minor' => $paid, 'status' => $balance - $credited <= 0 ? 'paid' : 'partially_paid', 'updated_at' => $this->now(),
             ]);
             $this->event($invoiceId, $actorId, 'payment_recorded', [
                 'payment_id' => $id, 'amount_minor' => $amount, 'balance_minor' => $balance, 'currency' => $record['currency'],
@@ -199,16 +214,42 @@ final class InvoiceLedger
         $this->date($asOfDate);
         $invoice = $this->db->table('billing_invoices')->where('id', $invoiceId)->first();
         if (!$invoice) throw new DomainException('Invoice not found.');
-        $balance = (int) $invoice->total_minor - (int) $invoice->paid_minor;
+        $credited = $this->creditedMinor($invoiceId);
+        $remaining = (int) $invoice->total_minor - (int) $invoice->paid_minor - $credited;
+        $balance = max(0, $remaining);
         return [
             'status' => $invoice->status,
             'currency' => $invoice->currency,
             'total_minor' => (int) $invoice->total_minor,
             'paid_minor' => (int) $invoice->paid_minor,
+            'credited_minor' => $credited,
+            'credit_balance_minor' => max(0, -$remaining),
             'balance_minor' => $balance,
             'overdue' => in_array($invoice->status, ['issued', 'partially_paid'], true)
                 && $balance > 0 && $invoice->due_date < $asOfDate,
         ];
+    }
+
+    private function creditedMinor(int $invoiceId, bool $lock = false): int
+    {
+        // Posted accounting allocations remain effective even when ZRA is disabled.
+        if (!$this->db->getSchemaBuilder()->hasTable('billing_fiscal_credits')) return 0;
+        $credits = $this->db->table('billing_fiscal_credits')->where('invoice_id', $invoiceId);
+        return (int) ($lock ? $credits->lockForUpdate()->get()->sum('amount_minor') : $credits->sum('amount_minor'));
+    }
+
+    private function captureIssued(int $invoiceId, int $actorId): void
+    {
+        $app = \Illuminate\Container\Container::getInstance();
+        if (!$app->bound('config') || !$app->make('config')->get('zra.capture_enabled', false)) return;
+        if (!$app->bound('db')) return;
+
+        // FiscalPreparation uses the default application connection. Never let it
+        // commit separately from the injected ledger connection.
+        if ($app->make('db')->connection() !== $this->db) {
+            throw new DomainException('Fiscal capture requires the invoice database connection.');
+        }
+        $app->make(\Modules\Zra\Services\FiscalPreparation::class)->captureIssued($invoiceId, $actorId);
     }
 
     private function locked(int $id): object

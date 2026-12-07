@@ -6,8 +6,9 @@
     $can = fn ($action) => app(\Modules\Billing\Services\SalesAccess::class)->canAct(auth()->user(), $action, $type);
     $params = ['type' => $type, 'id' => $document->id];
     $customer = json_decode($document->customer_snapshot, true);
-    $canPay = $type === 'invoices' && in_array($document->status, ['issued','partially_paid']) && $can('record-payment');
-    $canRemind = $type === 'invoices' && in_array($document->status, ['issued','partially_paid']) && $can('schedule-reminder');
+    $billingSummary = $type === 'invoices' ? app(\Modules\Billing\Services\InvoiceLedger::class)->summary((int) $document->id, date('Y-m-d')) : null;
+    $canPay = $type === 'invoices' && in_array($document->status, ['issued','partially_paid']) && $billingSummary['balance_minor'] > 0 && $can('record-payment');
+    $canRemind = $type === 'invoices' && in_array($document->status, ['issued','partially_paid']) && $billingSummary['balance_minor'] > 0 && $can('schedule-reminder');
     $canSend = $document->number && $document->status !== 'void' && $can('send');
     $canVoid = $type === 'invoices' && $document->status !== 'void' && !$document->paid_minor && $can('void');
 @endphp
@@ -51,7 +52,7 @@
         <section class="tab-pane" id="payments-view" role="tabpanel" aria-labelledby="payments-tab">
             <div class="sales-section-heading"><h2>Payment history</h2><span class="sales-status sales-status-{{ $document->status }}">{{ ucfirst(str_replace('_',' ',$document->status)) }}</span></div>
             @if ($payments->isEmpty())<div class="sales-empty"><i class="far fa-credit-card" aria-hidden="true"></i>No payments recorded.</div>
-            @else<div class="table-responsive"><table class="table sales-history-table"><thead><tr><th>Receipt</th><th>Date</th><th>Method</th><th>Reference</th><th>Amount</th><th>Remaining</th><th></th></tr></thead><tbody>
+            @else<div class="table-responsive"><table class="table sales-history-table"><thead><tr><th>Receipt</th><th>Date</th><th>Method</th><th>Reference</th><th>Amount</th><th>Original balance after payment</th><th></th></tr></thead><tbody>
                 @foreach ($payments as $payment)<tr><td>{{ $payment->receipt_number }}</td><td>{{ $payment->paid_on }}</td><td>{{ ucfirst(str_replace('_',' ',$payment->method)) }}</td><td>{{ $payment->reference }}</td><td class="text-nowrap">{{ $document->currency }} {{ number_format($payment->amount_minor/100,2) }}</td><td class="text-nowrap">{{ $document->currency }} {{ number_format($payment->balance_after_minor/100,2) }}</td><td><a class="btn btn-outline-secondary btn-sm" href="{{ route('billing.documents.receipt', ['id'=>$document->id,'payment'=>$payment->id]) }}" title="Download receipt" aria-label="Download receipt {{ $payment->receipt_number }}"><i class="fas fa-download" aria-hidden="true"></i></a></td></tr>@endforeach
             </tbody></table></div>@endif
         </section>
@@ -69,7 +70,7 @@
     </div>
     @if ($canPay)
         @include('billing::modal-start', ['modalId'=>'payment-modal','modalTitle'=>'Record received payment','actionUrl'=>route('billing.documents.action',$params+['action'=>'payment'])])
-        <div class="sales-modal-balance"><span>Balance due</span><strong>{{ $document->currency }} {{ number_format(($document->total_minor-$document->paid_minor)/100,2) }}</strong></div>
+        <div class="sales-modal-balance"><span>Balance due</span><strong>{{ $document->currency }} {{ number_format($billingSummary['balance_minor']/100,2) }}</strong></div>
         <input type="hidden" name="request_key" value="{{ old('request_key',(string) \Illuminate\Support\Str::uuid()) }}">
         <div class="row"><div class="col-sm-6"><label>Amount ({{ $document->currency }})<input class="form-control" name="amount" inputmode="decimal" required value="{{ old('amount') }}" placeholder="0.00"></label></div><div class="col-sm-6"><label>Payment method<select class="form-control" name="method"><option value="cash" {{ old('method')==='cash'?'selected':'' }}>Cash</option><option value="bank_transfer" {{ old('method')==='bank_transfer'?'selected':'' }}>Received bank transfer</option></select></label></div></div>
         <label>Reference<input name="reference" class="form-control" maxlength="120" value="{{ old('reference') }}"></label><label>Date received<input type="date" class="form-control" name="paid_on" required value="{{ old('paid_on',date('Y-m-d')) }}" max="{{ date('Y-m-d') }}"></label>

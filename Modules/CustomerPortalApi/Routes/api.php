@@ -64,6 +64,19 @@ Route::get('public/tracking/{trackingNumber}', [ShipmentController::class, 'publ
     ->where('trackingNumber', '.*');
 
 Route::middleware([PortalAuthenticate::class, 'throttle:customer-portal'])->group(function () {
+    Route::get('supplier-payment-requests', [\Modules\CustomerPortalApi\Http\Controllers\Api\V1\SupplierPaymentRequestController::class, 'index']);
+    Route::get('supplier-payment-requests/{reference}', [\Modules\CustomerPortalApi\Http\Controllers\Api\V1\SupplierPaymentRequestController::class, 'show'])
+        ->where('reference', 'FCP-(?:R-)?[1-9][0-9]{0,19}');
+    Route::get('supplier-payment-suppliers', [\Modules\CustomerPortalApi\Http\Controllers\Api\V1\SupplierPaymentRequestController::class, 'suppliers']);
+    Route::get('supplier-payment-requests/{reference}/payment', [\Modules\CustomerPortalApi\Http\Controllers\Api\V1\SupplierPaymentRequestController::class, 'paymentStatus'])
+        ->where('reference', 'FCP-R-[1-9][0-9]{0,19}');
+    Route::post('supplier-payment-requests/{reference}/payment', [\Modules\CustomerPortalApi\Http\Controllers\Api\V1\SupplierPaymentRequestController::class, 'makePayment'])
+        ->where('reference', 'FCP-R-[1-9][0-9]{0,19}')->middleware('throttle:10,1');
+    Route::post('supplier-payment-requests/{reference}/deposit-proof', [\Modules\CustomerPortalApi\Http\Controllers\Api\V1\SupplierPaymentRequestController::class, 'attachDepositProof'])
+        ->where('reference', 'FCP-R-[1-9][0-9]{0,19}')
+        ->middleware('throttle:10,1');
+    Route::post('supplier-payment-requests', [\Modules\CustomerPortalApi\Http\Controllers\Api\V1\SupplierPaymentRequestController::class, 'store'])
+        ->middleware('throttle:10,1');
     Route::get('session', [SessionController::class, 'show']);
     Route::post('auth/password/verify', [AuthController::class, 'verifyPassword']);
     Route::post('auth/password/change', [AuthController::class, 'changePassword']);

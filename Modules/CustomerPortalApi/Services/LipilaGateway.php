@@ -7,6 +7,27 @@ use Illuminate\Support\Facades\Http;
 
 class LipilaGateway
 {
+    public static function normalizePhone($value): ?string
+    {
+        if (!is_string($value) || !preg_match('/^[+0-9 ()-]{8,30}$/D', $value)) return null;
+        $digits = preg_replace('/\D/', '', $value);
+        return preg_match('/^0[79][0-9]{8}$/D', $digits) ? '260'.substr($digits, 1) : $digits;
+    }
+
+    public static function collectionInputRules(string $method): array
+    {
+        $rules = ['phone' => ['required', 'string', 'regex:/^260[79][0-9]{8}$/']];
+        if ($method !== 'card') return $rules;
+
+        $rules['phone'] = ['required', 'string', 'regex:/^[1-9][0-9]{7,14}$/'];
+        foreach (['firstName', 'lastName', 'city', 'address', 'zip'] as $field) {
+            $rules['billing.'.$field] = ['required', 'string', 'max:150'];
+        }
+        $rules['billing.country'] = ['required', 'regex:/^[A-Z]{2}$/'];
+        $rules['billing.email'] = ['required', 'email', 'max:150'];
+        return $rules;
+    }
+
     public function ready(): bool
     {
         return (bool) config('lipila.enabled') && $this->configured();

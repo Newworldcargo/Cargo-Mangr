@@ -263,16 +263,11 @@ class LipilaPayments
 
     private function validateInput(array $input): array
     {
-        $rules = ['method' => ['required', 'in:mobile-money,card'], 'phone' => ['required', 'string', 'regex:/^260[79][0-9]{8}$/'], 'idempotencyKey' => ['nullable', 'uuid']];
+        $rules = ['method' => ['required', 'in:mobile-money,card'], 'idempotencyKey' => ['nullable', 'uuid']]
+            + LipilaGateway::collectionInputRules((string) ($input['method'] ?? ''));
         $rules['network'] = ['sometimes', 'in:mtn,airtel,zamtel'];
         $rules['restartIntentId'] = ['sometimes', 'required', 'uuid'];
         $rules['restartAcknowledged'] = [isset($input['restartIntentId']) ? 'required' : 'sometimes', 'accepted'];
-        if (($input['method'] ?? '') === 'card') {
-            $rules['phone'] = ['required', 'string', 'regex:/^[1-9][0-9]{7,14}$/'];
-            foreach (['firstName', 'lastName', 'city', 'address', 'zip'] as $field) $rules['billing.' . $field] = ['required', 'string', 'max:150'];
-            $rules['billing.country'] = ['required', 'regex:/^[A-Z]{2}$/'];
-            $rules['billing.email'] = ['required', 'email', 'max:150'];
-        }
         return \Illuminate\Support\Facades\Validator::make($input, $rules)->validate();
     }
 }

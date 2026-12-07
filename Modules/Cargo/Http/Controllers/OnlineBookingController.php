@@ -42,7 +42,7 @@ class OnlineBookingController extends Controller
         if ($category === 'international_air') $query->where('service', 'import')->where('transport_mode', 'air');
         if ($category === 'international_sea') $query->where('service', 'import')->where('transport_mode', 'sea');
 
-        $status = $validated['status'] ?? 'pending';
+        $status = $validated['status'] ?? 'all';
         if ($status !== 'all') $query->where('status', $status);
 
         if ($search = trim((string) ($validated['search'] ?? ''))) {
@@ -50,12 +50,14 @@ class OnlineBookingController extends Controller
                 $builder->where('reference', 'like', '%' . $search . '%')
                     ->orWhere('recipient_name', 'like', '%' . $search . '%')
                     ->orWhere('recipient_phone', 'like', '%' . $search . '%')
-                    ->orWhereHas('client', fn ($client) => $client->where('name', 'like', '%' . $search . '%'));
+                    ->orWhereHas('client', fn ($client) => $client
+                        ->where('name', 'like', '%' . $search . '%')
+                        ->orWhere('email', 'like', '%' . $search . '%'));
             });
         }
 
         $page = (int) ($validated['page'] ?? 1);
-        $bookings = $query->orderBy('submitted_at')->orderBy('id')->skip(($page - 1) * 100)->take(101)->get();
+        $bookings = $query->orderByDesc('submitted_at')->orderByDesc('id')->skip(($page - 1) * 100)->take(101)->get();
         $counts = $this->categoryCounts($status);
 
         return response()->json([

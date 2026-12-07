@@ -7,7 +7,7 @@ $client = 4;
 $driver = 5;
 @endphp
 
-@if ($user_role == $admin || auth()->user()->can('view-online-bookings'))
+@if (!in_array((int) $user_role, [$client, $driver], true) && ($user_role == $admin || auth()->user()->can('view-online-bookings')))
 <li class="nav-item">
     <a href="{{ fr_route('shipments.online-bookings') }}"
         class="nav-link {{ areActiveRoutes(['shipments.online-bookings']) }}">
@@ -17,6 +17,45 @@ $driver = 5;
 </li>
 @endif
 
+@if (!in_array((int) $user_role, [$client, $driver], true) && ($user_role == $admin || auth()->user()->can('view-consignments')))
+<li class="nav-item {{ areActiveRoutes(['consignment.index', 'consignment.show', 'consignment.create'], 'menu-is-opening menu-open active') }}">
+    <a href="#" class="nav-link {{ areActiveRoutes(['consignment.index', 'consignment.show', 'consignment.create'], 'menu-is-opening menu-open active') }}">
+        <i class="fas fa-book fa-fw"></i>
+        <p>
+            Consignments
+            <i class="right fas fa-angle-left"></i>
+        </p>
+    </a>
+    <ul class="nav nav-treeview">
+        <li class="nav-item">
+            <a href="{{ route('consignment.index') }}" class="nav-link {{ areActiveRoutes(['consignment.index', 'consignment.show']) }}">
+                <i class="fas fa-boxes fa-fw"></i>
+                <p>All Consignments</p>
+            </a>
+        </li>
+        @can('create-consignments')
+        <li class="nav-item">
+            <a href="{{ route('consignment.create') }}" class="nav-link {{ areActiveRoutes(['consignment.create']) }}">
+                <i class="fas fa-plus-square fa-fw"></i>
+                <p>New Consignment</p>
+            </a>
+        </li>
+        @endcan
+    </ul>
+</li>
+@endif
+
+
+@if (!in_array((int) $user_role, [$client, $driver], true)
+    && (in_array((int) $user_role, [$admin, $branch], true) || auth()->user()->canAny(['view-shipments', 'manage-shipments'])))
+<li class="nav-item">
+    <a href="{{ fr_route('shipments.index') }}"
+        class="nav-link {{ areActiveRoutes(['shipments.index', 'shipments.show']) }}">
+        <i class="fas fa-box-open fa-fw" aria-hidden="true"></i>
+        <p>{{ __('cargo::view.shipments') }}</p>
+    </a>
+</li>
+@endif
 
 @if (auth()->user()->can('manage-shipments') || in_array($user_role, [$admin, $client, $branch]))
 <li style="color: #fff"
