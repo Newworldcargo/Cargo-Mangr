@@ -543,7 +543,7 @@ class CustomerPortalApiTest extends TestCase
     {
         $html = (new OTPMail('482913', 'George Munganga'))->render();
 
-        $this->assertStringContainsString('Hello, George Munganga', $html);
+        $this->assertStringContainsString('Hello George Munganga,', $html);
         $this->assertStringContainsString('482913', $html);
     }
 
