@@ -269,10 +269,24 @@ class ConsignmentController extends Controller
      */
     public function getAllConsignments(Request $request)
     {
+        $filters = $request->validate([
+            'updated_since' => ['sometimes', 'required', 'date'],
+            'after_id' => ['sometimes', 'required', 'integer', 'min:0'],
+        ]);
+
         try {
             $perPage = (int) $request->query('per_page', 10);
             $page = (int) $request->query('page', 1);
-            $query = Consignment::orderBy('created_at', 'desc')->with('shipments.client');
+            $query = Consignment::withCount('shipments');
+            if (isset($filters['updated_since'])) {
+                $query->where('updated_at', '>=', \Carbon\Carbon::parse($filters['updated_since'])
+                    ->setTimezone(config('app.timezone')));
+            }
+            if (isset($filters['after_id'])) {
+                $query->where('id', '>', $filters['after_id'])->orderBy('id');
+            } else {
+                $query->orderByDesc('created_at')->orderByDesc('id');
+            }
             $paginator = $query->paginate($perPage, ['*'], 'page', $page);
             $data = $paginator->items();
             $result = collect($data)->map(function ($consignment) {
@@ -286,7 +300,7 @@ class ConsignmentController extends Controller
                     'cargo_type' => $consignment->cargo_type,
                     'created_at' => $consignment->created_at,
                     'updated_at' => $consignment->updated_at,
-                    // 'shipments' => $consignment?->shipments,
+                    'shipments_count' => $consignment->shipments_count,
                 ];
             });
             return response()->json([
@@ -296,6 +310,9 @@ class ConsignmentController extends Controller
                     'per_page' => $paginator->perPage(),
                     'total' => $paginator->total(),
                     'last_page' => $paginator->lastPage(),
+                    ...(isset($filters['after_id']) ? [
+                        'next_after_id' => $paginator->hasMorePages() ? $result->last()['id'] : null,
+                    ] : []),
                 ]
             ]);
         } catch (\Throwable $e) {
