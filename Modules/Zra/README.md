@@ -226,8 +226,8 @@ an approved adjustment policy; do not replace the original fiscal reference.
 ## Runtime deployment
 
 Requested root: `/home/newworldcargo/web/vsdc.newworldcargo.com`.
-This is an application directory, NOT a public web document root. Do not add
-public reverse-proxy routes or serve the JAR/configuration from Nginx/Apache.
+Keep the fiscal API, runtime files, and configuration on the private host.
+The public Nginx virtual host serves the dashboard and aggregate metrics.
 
 The template `Deployment/nwc-vsdc-sandbox.service` assumes a runnable Spring Boot
 JAR, a vendor-approved Java runtime at `/usr/bin/java`, a dedicated unprivileged
@@ -262,3 +262,25 @@ the unit under `/etc/systemd/system/`, verify it, daemon-reload and start sandbo
 explicitly. Test restart/persistence and resource usage before enabling at boot.
 The template caps heap at 512 MB and total service memory at 768 MB; tune only
 after observing the vendor runtime. No unit has been installed or started yet.
+
+### Public sandbox monitor
+
+`https://vsdc.newworldcargo.com/` serves the dashboard without a login. The
+public metrics endpoint returns aggregate values for the dashboard. Tenant
+identifiers and per-tenant invoice details stay on the private monitor at
+`https://api.newworldcargo.com/vsdc-monitor/`, which uses HTTP Basic
+authentication. LMS calls the local fiscal API on port 8099.
+
+To deploy the public monitor, use an Nginx njs module built for the installed
+Nginx version. Install `Deployment/nwc-vsdc-njs.conf` in
+`/etc/nginx/modules-enabled/` and `Deployment/nwc-vsdc-public-metrics.js` in
+`/etc/nginx/`. Install `Deployment/nwc-vsdc-http.conf` and
+`Deployment/nwc-vsdc-https.conf` in `/etc/nginx/conf.d/`. Create the
+`/var/www/nwc-vsdc-acme` webroot and issue the certificate for
+`vsdc.newworldcargo.com` before enabling the HTTPS configuration. The HTTP
+configuration serves renewal challenges and redirects browser traffic to HTTPS.
+Run `nginx -t` before reloading.
+
+The private monitor uses `Deployment/nginx.ssl.conf_vsdc-monitor` as a Hestia
+include for the existing API host. Its password file lives at
+`/etc/nginx/nwc-vsdc-monitor.htpasswd` and stays on the server.

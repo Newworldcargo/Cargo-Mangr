@@ -1,0 +1,43 @@
+location = /vsdc-monitor {
+    if ($host != api.newworldcargo.com) { return 404; }
+    return 308 https://api.newworldcargo.com/vsdc-monitor/;
+}
+
+location = /vsdc-monitor/ {
+    if ($host != api.newworldcargo.com) { return 404; }
+    if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+
+    auth_basic "VSDC Sandbox Monitor";
+    auth_basic_user_file /etc/nginx/nwc-vsdc-monitor.htpasswd;
+
+    proxy_pass http://127.0.0.1:8099/;
+    proxy_set_header Authorization "";
+    proxy_set_header Cookie "";
+    proxy_set_header Accept-Encoding "";
+    proxy_hide_header Content-Type;
+    add_header Content-Type "text/html; charset=UTF-8";
+    add_header Cache-Control "private, no-store" always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+
+    sub_filter_types *;
+    sub_filter "fetch('/monitor/metrics')" "fetch('/vsdc-monitor/metrics')";
+    sub_filter '<img src="/images/logo-si.svg" alt="ZRA" style="height:36px;background:#fff;border-radius:6px;padding:2px 8px">' '';
+}
+
+location = /vsdc-monitor/metrics {
+    if ($host != api.newworldcargo.com) { return 404; }
+    if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+
+    auth_basic "VSDC Sandbox Monitor";
+    auth_basic_user_file /etc/nginx/nwc-vsdc-monitor.htpasswd;
+
+    proxy_pass http://127.0.0.1:8099/monitor/metrics;
+    proxy_set_header Authorization "";
+    proxy_set_header Cookie "";
+    add_header Cache-Control "private, no-store" always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+}
+
+location ^~ /vsdc-monitor/ {
+    return 404;
+}
