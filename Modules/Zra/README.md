@@ -169,9 +169,22 @@ an approved adjustment policy; do not replace the original fiscal reference.
 2. Obtain the official package and registered sandbox TPIN, branch ID and serial.
    Install the isolated runtime using the deployment checks below. Server UUIDs,
    machine IDs and IP addresses are not substitutes for the registered serial.
-3. Configure `ZRA_ENVIRONMENT=sandbox`, the approved `ZRA_BASE_URL`, and
-   `ZRA_ENABLED=true`. Allow loopback HTTP only for the private local runtime.
-   Leave `ZRA_CAPTURE_ENABLED=false`; use explicit test invoice preparation.
+3. Enable the sandbox connection. For LMS and VSDC running on the same host,
+   add these settings to the LMS environment:
+
+   ```dotenv
+   ZRA_ENVIRONMENT=sandbox
+   ZRA_ENABLED=true
+   ZRA_BASE_URL=http://127.0.0.1:8099
+   ZRA_ALLOW_LOOPBACK_HTTP=true
+   ZRA_SUBMISSIONS_ENABLED=false
+   ```
+
+   The loopback URL keeps fiscal API calls on the host and bypasses Cloudflare.
+   The public VSDC monitor serves the dashboard and metrics. For a remote
+   runtime, use its approved HTTPS API URL and keep loopback HTTP disabled.
+   In isolated test deployments, leave capture disabled and prepare each test
+   invoice explicitly.
 4. Open `/admin/zra/setup` as a top administrator. Save the sandbox device,
    initialize once, then synchronize codes and classifications. Never repeat
    initialization after an uncertain response without checking the device.
