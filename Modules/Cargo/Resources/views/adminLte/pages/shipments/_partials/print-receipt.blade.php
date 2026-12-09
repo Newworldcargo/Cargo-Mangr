@@ -13,6 +13,8 @@
             || str_starts_with($paymentReceipt->receipt_number, $receiptNumber . '-');
     });
     $latestPaymentReceipt = $paymentReceipts->sortByDesc('created_at')->first();
+    $paymentDate = $latestPaymentReceipt?->created_at ?? $nwcReceipt?->created_at ?? $shipment->receipt?->created_at;
+    $paymentDateLabel = $paymentReceipts->count() > 1 ? 'Last payment date' : 'Payment date';
     $chargeLines = $shipment->chargeLines ?? \App\Models\ShipmentChargeLine::where('shipment_id', $shipment->id)->orderBy('sort_order')->get();
     $chargeLinesTotal = $chargeLines->sum('amount');
     $receiptCurrency = strtoupper($shipment?->receipt?->currency ?? $latestPaymentReceipt?->currency ?? $nwcReceipt?->payment_currency ?? 'ZMW');
@@ -43,7 +45,7 @@
         </div>
 
         <hr />
-        <p>Date: {{ now()->format('Y-m-d H:i') }}</p>
+        <p><strong>{{ $paymentDateLabel }}:</strong> {{ $paymentDate?->format('d M Y, H:i') ?? 'Not recorded' }}</p>
         <p>Shipment ID: {{ $shipment->code }}</p>
         <p>Customer: {{ $shipment->client->name ?? '-' }}</p>
         <p>Cashier: {{ $receiptUser }}</p>
@@ -97,6 +99,7 @@
         <p>Total: <strong>{{ $receiptSymbol }}{{ number_format((float) $receiptTotal, 2) }} {{ $receiptCurrency }}</strong></p>
 
         <p style="text-align:center;">Thank you!</p>
+        <p style="font-size:10px; text-align:center;">Generated: <span data-receipt-generated-at></span></p>
     </div>
 </div>
 
@@ -149,7 +152,12 @@
             await window.logShipmentPrint('receipt');
         }
 
-        const receipt = document.getElementById("receiptContent").innerHTML;
+        const receipt = document.getElementById("receiptContent").cloneNode(true);
+        receipt.querySelector('[data-receipt-generated-at]').textContent = new Intl.DateTimeFormat('en-GB', {
+            dateStyle: 'medium',
+            timeStyle: 'short',
+            timeZone: @json(config('app.timezone')),
+        }).format(new Date());
         const printWindow = window.open('', '', 'width=300,height=600');
         printWindow.document.write(`
             <html>
@@ -163,7 +171,7 @@
                     </style>
                 </head>
                 <body onload="window.print(); setTimeout(() => window.close(), 500);">
-                    ${receipt}
+                    ${receipt.innerHTML}
                 </body>
             </html>
         `);
