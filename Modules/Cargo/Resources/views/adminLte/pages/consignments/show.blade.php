@@ -31,6 +31,8 @@
         </ol>
     </nav>
 
+    @include('cargo::adminLte.pages.consignments.editor.import-errors')
+
     <!-- Main card with sleek design -->
     <div class="bg-white rounded-xl shadow-md overflow-hidden mb-6 border border-gray-100">
         <!-- Card header with gradient background -->

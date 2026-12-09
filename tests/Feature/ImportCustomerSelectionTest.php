@@ -3,10 +3,13 @@
 namespace Tests\Feature;
 
 use App\Models\{User, ConsignmentImportBatch, ConsignmentImportRow};
-use App\Services\ImportCustomerSelection;
+use App\Services\{ConsignmentWorksheetReader, ImportCustomerSelection};
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\{DB, Gate};
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\{DB, Gate, Storage};
 use Modules\Cargo\Entities\{Client, Branch};
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Tests\TestCase;
 
 class ImportCustomerSelectionTest extends TestCase
@@ -50,6 +53,58 @@ class ImportCustomerSelectionTest extends TestCase
     }
 
     private function url(): string { return '/consignments/imports/'.$this->batch->uuid.'/rows/'.$this->row->id.'/customer'; }
+
+    public function test_upload_preserves_unicode_consignee_names_in_the_preview(): void
+    {
+        Storage::fake('local');
+        $workbook = new Spreadsheet();
+        $workbook->getActiveSheet()->fromArray([
+            ['HAWB', 'Consignee', 'Phone', 'Destination'],
+            ['REGRESSION001', '—客户一–', '0960000000', 'Lusaka'],
+        ]);
+        $path = tempnam(sys_get_temp_dir(), 'consignment-xlsx-');
+
+        try {
+            (new Xlsx($workbook))->save($path);
+            $this->from(route('consignment.index'))->post(route('consignment.import'), [
+                'shipment_type' => 'air',
+                'consignment_status' => 'pending',
+                'consignment_date' => '2026-12-09',
+                'excel_file' => new UploadedFile($path, 'manifest.xlsx', null, null, true),
+            ])->assertSessionHasNoErrors();
+
+            $batch = ConsignmentImportBatch::latest('id')->firstOrFail();
+            $this->assertNotSame($this->batch->id, $batch->id);
+            $this->get(route('consignment.import.preview', $batch->uuid))->assertOk()->assertSee('客户一');
+            $this->assertSame('客户一', $batch->rows()->where('spreadsheet_row', 2)->firstOrFail()->mapped_values['consignee_name']);
+            $this->assertDatabaseCount('shipments', 0);
+        } finally {
+            $workbook->disconnectWorksheets();
+            unlink($path);
+        }
+    }
+
+    public function test_upload_failure_message_is_visible_on_the_consignment_list(): void
+    {
+        Storage::fake('local');
+        $this->mock(ConsignmentWorksheetReader::class)
+            ->shouldReceive('rows')->once()->andThrow(new \RuntimeException('Internal parser details'));
+        $list = route('consignment.index');
+        $file = UploadedFile::fake()->createWithContent('manifest.csv', "HAWB,Consignee\nTEST001,Test Customer\n");
+
+        $this->from($list)->post(route('consignment.import'), [
+            'shipment_type' => 'air',
+            'consignment_status' => 'pending',
+            'consignment_date' => '2026-12-09',
+            'excel_file' => $file,
+        ])->assertRedirect($list)->assertSessionHasErrorsIn('consignmentImport', ['excel_file']);
+
+        $this->get($list)->assertOk()
+            ->assertSee('The spreadsheet could not be prepared for preview.')
+            ->assertDontSee('Internal parser details');
+        $this->assertDatabaseCount('consignment_import_batches', 1);
+        $this->assertSame([], Storage::disk('local')->allFiles());
+    }
 
     public function test_explicit_selection_resolves_shared_phone_and_name_conflict_without_changing_accounts(): void
     {

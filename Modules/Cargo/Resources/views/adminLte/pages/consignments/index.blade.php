@@ -29,6 +29,8 @@
             @endcan
         </div>
     </div>
+    @include('cargo::adminLte.pages.consignments.editor.import-errors')
+
     <nav class="consignment-cargo-tabs mb-3" aria-label="Consignment cargo type">
         @foreach(['all' => ['All', 'fa-layer-group'], 'air' => ['Air Cargo', 'fa-plane'], 'sea' => ['Sea Cargo', 'fa-ship']] as $type => $tab)
             <a href="{{ route('consignment.index', ['cargo_type' => $type]) }}"

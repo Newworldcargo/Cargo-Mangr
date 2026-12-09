@@ -44,7 +44,7 @@ class ConsignmentImportController extends Controller
     public function upload(Request $request)
     {
         $this->authorizeImport();
-        $request->validate([
+        $request->validateWithBag('consignmentImport', [
             'shipment_type' => ['required', 'in:air,sea'],
             'consignment_status' => ['required', Rule::in(self::CONSIGNMENT_STATUSES)],
             'consignment_date' => ['required', 'date'],
@@ -87,7 +87,9 @@ class ConsignmentImportController extends Controller
                 $batch->delete();
             }
             report($e);
-            return back()->withInput()->with('error', 'The file could not be read: '.$e->getMessage());
+            return back()->withInput()->withErrors([
+                'excel_file' => 'The spreadsheet could not be prepared for preview. Please check the file and upload it again.',
+            ], 'consignmentImport');
         }
     }
 
@@ -729,7 +731,7 @@ class ConsignmentImportController extends Controller
     {
         foreach ($this->phonePatterns() as $pattern) $value = preg_replace($pattern, ' ', $value);
         $value = preg_replace('/[\s\x{00A0}\/|,;]+/u', ' ', $value);
-        return trim($value, " \t\n\r\0\x0B-–—,;/|");
+        return preg_replace('/\A[\s\x00,;\/|–—-]+|[\s\x00,;\/|–—-]+\z/u', '', $value);
     }
     private function savePhoneOverrides(ConsignmentImportBatch $batch, array $overrides, array $secondaryOverrides = []): void
     {
