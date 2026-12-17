@@ -102,6 +102,44 @@ class FcpPaymentsTest extends TestCase
         $this->assertDatabaseCount('fcp_transactions',1); $this->assertDatabaseHas('fcp_transactions',['amount'=>'1000','handling_fee'=>'20','total_funds'=>'1020']);
         $this->get('/fcp')->assertOk()->assertSee('Example client'); $this->get('/fcp/create')->assertOk()->assertSee('Total to collect'); $this->get('/fcp/1')->assertOk()->assertSee('Confirm supplier receipt');
     }
+    public function test_staff_fee_override_requires_permission_and_reason_and_is_replay_safe(): void
+    {
+        $staff = User::create(['name' => 'FCP Staff', 'email' => 'fcp-create-staff@test.example',
+            'password' => bcrypt('test'), 'role' => User::STAFF]);
+        $this->branch->update(['user_id' => $staff->id]);
+        $staff->givePermissionTo(['view-fcp', 'create-fcp']);
+        $this->actingAs($staff);
+        $data = $this->data(['fee_percent' => '1.50', 'fee_reason' => 'Agreed handling fee']);
+
+        $this->get('/fcp/create')->assertOk()->assertDontSee('name="fee_percent"', false);
+        $this->postJson('/fcp', $data)->assertForbidden();
+        $staff->givePermissionTo('edit-handling-fee-fcp');
+        $this->get('/fcp/create')->assertOk()->assertSee('name="fee_percent"', false);
+        $this->postJson('/fcp', array_replace($data, ['fee_reason' => '']))->assertUnprocessable()
+            ->assertJsonValidationErrors('fee_reason');
+        $this->postJson('/fcp', array_replace($data, ['fee_percent' => '100.01']))->assertUnprocessable()
+            ->assertJsonValidationErrors('fee_percent');
+
+        $this->post('/fcp', $data)->assertRedirect('/fcp/1');
+        $this->post('/fcp', array_replace($data, ['fee_percent' => '1.5']))->assertRedirect('/fcp/1');
+        $this->postJson('/fcp', array_replace($data, ['fee_percent' => '0']))->assertUnprocessable()
+            ->assertJsonValidationErrors('fee_percent');
+        $this->postJson('/fcp', array_diff_key($data, array_flip(['fee_percent', 'fee_reason'])))
+            ->assertUnprocessable()->assertJsonValidationErrors('fee_percent');
+        $this->assertDatabaseCount('fcp_transactions', 1);
+        $this->assertDatabaseHas('fcp_transactions', ['id' => 1, 'fee_bps' => 150, 'handling_fee' => 15,
+            'total_funds' => 1015, 'supplier_amount' => 1000]);
+        $audit = json_decode(DB::table('fcp_events')->where('transaction_id', 1)->where('event', 'created')->value('details'), true);
+        $this->assertSame(['default_bps' => 200, 'applied_bps' => 150, 'reason' => 'Agreed handling fee'], $audit['fee_override']);
+        $this->get('/fcp/1')->assertOk()->assertSee('Agreed handling fee');
+
+        $this->createRecord(['fee_percent' => '0', 'fee_reason' => 'Approved fee waiver']);
+        $this->assertDatabaseHas('fcp_transactions', ['id' => 2, 'fee_bps' => 0, 'handling_fee' => 0, 'total_funds' => 1000]);
+        $this->createRecord();
+        $this->assertDatabaseHas('fcp_transactions', ['id' => 3, 'fee_bps' => 200, 'total_funds' => 1020]);
+        $this->assertDatabaseHas('fcp_settings', ['id' => 1, 'fee_bps' => 200, 'version' => 1]);
+    }
+
     public function test_paid_requires_confirmation_and_keeps_history_when_reopened()
     {
         $id=$this->createRecord();

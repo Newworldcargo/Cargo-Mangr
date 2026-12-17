@@ -8,7 +8,10 @@
     const save = form.querySelector('[type=submit]');
     const fxMessage = document.getElementById('fx-feedback');
     const payoutEquivalent = document.getElementById('fcp-payout-zmw');
-    const feeBps = BigInt(@json((int) $settings->fee_bps));
+    const feePercent = form.elements.fee_percent;
+    const feeReason = form.elements.fee_reason;
+    const feeLabel = document.getElementById('handling-fee-label');
+    const defaultFeeBps = BigInt(@json((int) $settings->fee_bps));
     const rates = @json($fx['rates']);
     const baseRates = @json($baseRates);
     const scale = 1000000000000n;
@@ -16,7 +19,6 @@
         const [integer, fraction = ''] = value.split('.');
         return BigInt(integer) * scale + BigInt(fraction.padEnd(12, '0'));
     };
-    const feeFor = cents => (cents * feeBps + 5000n) / 10000n;
     const branchCurrencies = @json($branchCurrencies);
     const names = @json($currencyNames);
     const errors = @json($errors->keys());
@@ -31,6 +33,19 @@
     }
 
     function display() {
+        const enteredFee = feePercent?.value.trim() || '';
+        const validFee = !enteredFee || (/^\d{1,3}(\.\d{1,2})?$/.test(enteredFee) && Number(enteredFee) <= 100);
+        const feeBps = validFee && enteredFee ? centsFor(enteredFee) : defaultFeeBps;
+        const feeFor = cents => (cents * feeBps + 5000n) / 10000n;
+        feeLabel.textContent = validFee ? 'Handling fee (' + Number(feeBps) / 100 + '%)' : 'Handling fee';
+        if (feePercent) {
+            feePercent.required = Boolean(feeReason.value.trim());
+            feePercent.setCustomValidity(validFee ? '' : 'Enter a percentage from 0 to 100 with up to two decimal places.');
+            feeReason.required = Boolean(enteredFee);
+            feeReason.setCustomValidity(enteredFee && feeReason.value.trim().length < 5
+                ? 'Enter a reason with at least five characters.' : '');
+        }
+
         const rate = rates[currency.value]?.[receiving.value];
         expectedRate.value = rate || '';
         fxMessage.textContent = rate
@@ -96,7 +111,7 @@
                 ? '≈ ZMW ' + money((payoutCents * scaledRate(zmwRate) + scale / 2n) / scale) + ' before fees'
                 : 'ZMW equivalent unavailable';
         }
-        const hasCompleteEstimate = Boolean(principal && calculatedValue);
+        const hasCompleteEstimate = Boolean(principal && calculatedValue && validFee);
         for (const [id, cents] of [['transfer-amount', principal], ['handling-fee', total - principal], ['total-funds', total]]) {
             document.getElementById(id).textContent = hasCompleteEstimate ? currency.value + ' ' + money(cents) : '—';
         }
@@ -153,6 +168,8 @@
         basis.value = 'receive';
         display();
     });
+    feePercent?.addEventListener('input', display);
+    feeReason?.addEventListener('input', display);
     for (const picker of [currency, receiving]) picker.addEventListener('change', display);
     for (const input of route) {
         input.addEventListener('change', () => {
@@ -182,7 +199,7 @@
     });
     window.addEventListener('pageshow', () => { save.disabled = false; });
     display();
-    if (errors.length && !errors.some(field => ['amount', 'receiving_amount', 'amount_basis', 'currency', 'supplier_currency', 'expected_rate', 'route'].includes(field))) {
+    if (errors.length && !errors.some(field => ['amount', 'receiving_amount', 'amount_basis', 'currency', 'supplier_currency', 'expected_rate', 'route', 'fee_percent', 'fee_reason'].includes(field))) {
         show(1, false);
     }
 })();

@@ -26,6 +26,11 @@ class FcpLedger
         return $user && !in_array((int)$user->role, [4,5], true) && (app(BranchAccessService::class)->isTopAdmin($user) || $user->can($action.'-fcp'));
     }
 
+    public function canOverrideFee($user): bool
+    {
+        return $this->allowed($user, 'edit-handling-fee') || $this->allowed($user, 'supervise');
+    }
+
     public function canEditExchangeRates($user): bool
     {
         return $this->allowed($user)

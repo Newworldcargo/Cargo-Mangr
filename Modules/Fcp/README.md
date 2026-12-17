@@ -11,6 +11,7 @@ FCP records supplier-payment obligations, supports customer funding, and tracks 
 - Supervisors configure independent USD-base rates under **FCP exchange rates**. Cross-currency conversion divides the receiving rate by the sending rate, with the effective rate and source rates saved on the transfer.
 - Dubai and China are payment routes, independent of supplier currency/location.
 - Default fee is 200 basis points (2%). Default changes affect new records only.
+- On the new transaction form, staff with `edit-handling-fee-fcp` and FCP supervisors can enter a fee percentage and a reason. The estimate updates as they type. The saved fee applies to that transaction, and the reason appears in its history.
 - Supplier receipt confirmation records actual receipt time, payment reference and staff identity. This is a manually verified status, not bank-provider verification.
 - Paid records cannot have their fee edited. A supervisor may reopen an incorrect confirmation with a reason; history is retained.
 - Creation has a unique form key; changed-payload replays, stale fees/rates and concurrent modifications are rejected.

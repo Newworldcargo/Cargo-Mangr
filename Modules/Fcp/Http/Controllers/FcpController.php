@@ -224,7 +224,7 @@ class FcpController extends Controller
     {
         $this->authorizeAction($r,'create');
         $settings = DB::table('fcp_settings')->find(1);
-        return view('fcp::create',['branches'=>$this->branches($r->user()),'currencies'=>DB::table('currencies')->where('status',1)->orderBy('code')->pluck('code'),'settings'=>$settings,'requestKey'=>Str::uuid(),'fx'=>$this->ledger->rates($settings),'baseRates'=>$this->ledger->baseRates($settings),'branchCurrencies'=>$this->branches($r->user())->mapWithKeys(fn($branch)=>[$branch->id=>app(BranchAccessService::class)->currencyFor(null,$branch,true)])->all()]);
+        return view('fcp::create',['canOverrideFee'=>$this->ledger->canOverrideFee($r->user()),'branches'=>$this->branches($r->user()),'currencies'=>DB::table('currencies')->where('status',1)->orderBy('code')->pluck('code'),'settings'=>$settings,'requestKey'=>Str::uuid(),'fx'=>$this->ledger->rates($settings),'baseRates'=>$this->ledger->baseRates($settings),'branchCurrencies'=>$this->branches($r->user())->mapWithKeys(fn($branch)=>[$branch->id=>app(BranchAccessService::class)->currencyFor(null,$branch,true)])->all()]);
     }
 
     public function contacts(Request $request, SalesAccess $access)
@@ -288,6 +288,15 @@ class FcpController extends Controller
     public function store(Request $r)
     {
         $this->authorizeAction($r,'create');
+        if ($r->filled('fee_percent') || $r->filled('fee_reason')) {
+            abort_unless($this->ledger->canOverrideFee($r->user()), 403);
+        }
+        $fee = $r->validate([
+            'fee_percent' => ['nullable', 'required_with:fee_reason', 'numeric', 'between:0,100', 'regex:/^\d{1,3}(\.\d{1,2})?$/D'],
+            'fee_reason' => ['nullable', 'required_with:fee_percent', 'string', 'min:5', 'max:500'],
+        ]);
+        $overrideBps = isset($fee['fee_percent']) ? (int) bcmul((string) $fee['fee_percent'], '100', 0) : null;
+        $feeReason = $fee['fee_reason'] ?? null;
         $data=$r->validate(['request_key'=>'required|uuid','branch_id'=>['required','integer',Rule::in($this->branches($r->user())->pluck('id')->all())],'client_name'=>'required|string|max:160','supplier_name'=>'required|string|max:160','route'=>['required',Rule::in(['Dubai','China'])],'currency'=>['required',Rule::exists('currencies','code')->where('status',1)],'supplier_currency'=>['required',Rule::exists('currencies','code')->where('status',1)],'expected_rate'=>['required','numeric','gt:0','regex:/^\d{1,12}(\.\d{1,12})?$/D'],'invoice_reference'=>'nullable|string|max:100','notes'=>'nullable|string|max:2000','settings_version'=>'required|integer']);
         $data += $r->validate([
             'amount_basis' => ['sometimes', Rule::in(['send', 'receive'])],
@@ -305,7 +314,7 @@ class FcpController extends Controller
         $data['supplier_email'] = $data['supplier_email'] ?? null;
         $basis = $data['amount_basis'] ?? 'send';
         $inputField = $basis === 'receive' ? 'receiving_amount' : 'amount';
-        $id=DB::transaction(function() use($r,$data,$basis,$inputField) {
+        $id=DB::transaction(function() use($r,$data,$basis,$inputField,$overrideBps,$feeReason) {
             $settings=DB::table('fcp_settings')->where('id',1)->lockForUpdate()->first();
             $existing=DB::table('fcp_transactions')->where('request_key',$data['request_key'])->first();
             if ($existing) {
@@ -318,6 +327,12 @@ class FcpController extends Controller
                 if ($savedBasis !== $basis || bccomp((string) $data[$inputField], (string) $savedAmount, 2) !== 0) {
                     throw ValidationException::withMessages([$inputField => 'This form was already saved with a different amount or calculation method. Start a new transaction.']);
                 }
+                $createdDetails = DB::table('fcp_events')->where('transaction_id', $existing->id)
+                    ->where('event', 'created')->orderBy('id')->value('details');
+                $savedFee = $createdDetails ? (json_decode($createdDetails, true, 512, JSON_THROW_ON_ERROR)['fee_override'] ?? []) : [];
+                if (($savedFee['applied_bps'] ?? null) !== $overrideBps || ($savedFee['reason'] ?? null) !== $feeReason) {
+                    throw ValidationException::withMessages(['fee_percent' => 'This form was already saved with a different handling fee or reason.']);
+                }
                 return $existing->id;
             }
             if (!empty($data['client_id'])) {
@@ -329,10 +344,14 @@ class FcpController extends Controller
             if ((int)$settings->version !== (int)$data['settings_version']) throw ValidationException::withMessages([$inputField=>'FCP rates or fees changed. Review the updated total before saving.']);
             $fx=$this->ledger->exchange($data['currency'],$data['supplier_currency'],$this->ledger->baseRates($settings));
             if (bccomp((string)$data['expected_rate'],$fx['exchange_rate'],12)!==0) throw ValidationException::withMessages(['supplier_currency'=>'The exchange rate changed. Reload and review the converted amount before saving.']);
-            $bill = $this->ledger->priceTransfer($data, $fx, (int) $settings->fee_bps);
+            $defaultBps = (int) $settings->fee_bps;
+            $bill = $this->ledger->priceTransfer($data, $fx, $overrideBps ?? $defaultBps);
             unset($data['settings_version'],$data['expected_rate'],$data['amount_basis'],$data['receiving_amount'],$data['amount']);
             $values=array_merge($data,$bill,['created_by'=>$r->user()->id,'created_at'=>now(),'updated_at'=>now()]);
             $id=$this->ledger->insertTransaction($values);
+            if ($overrideBps !== null) {
+                $values['fee_override'] = ['default_bps' => $defaultBps, 'applied_bps' => $overrideBps, 'reason' => $feeReason];
+            }
             $this->ledger->event($r->user(),$id,'created',$values);
             return $id;
         });

@@ -77,6 +77,24 @@
                             <small data-currency-name="supplier_currency"></small>
                         </div>
                     </div>
+                    @if ($canOverrideFee)
+                        <fieldset class="mt-4">
+                            <legend class="h6">Handling fee for this transaction</legend>
+                            <div class="fcp-grid">
+                                <div>
+                                    <label for="fee_percent">Handling fee (%)</label>
+                                    <input id="fee_percent" name="fee_percent" class="form-control" inputmode="decimal"
+                                        maxlength="6" placeholder="{{ $settings->fee_bps / 100 }}" value="{{ old('fee_percent') }}"
+                                        aria-describedby="fee-percent-hint">
+                                    <small id="fee-percent-hint" class="fcp-muted">Leave blank to use {{ $settings->fee_bps / 100 }}%.</small>
+                                </div>
+                                <div>
+                                    <label for="fee_reason">Reason for changing the fee</label>
+                                    <input id="fee_reason" name="fee_reason" class="form-control" maxlength="500" value="{{ old('fee_reason') }}">
+                                </div>
+                            </div>
+                        </fieldset>
+                    @endif
                     <fieldset class="mt-4">
                         <legend class="h6">Payment route</legend>
                         <div class="fcp-route-cards">
@@ -147,7 +165,7 @@
                     <h2 id="fcp-bill-heading">Estimated bill</h2>
                     <dl class="fcp-bill mt-3">
                         <div><dt>Transfer amount</dt><dd id="transfer-amount">—</dd></div>
-                        <div><dt>Handling fee ({{ $settings->fee_bps / 100 }}%)</dt><dd id="handling-fee">—</dd></div>
+                        <div><dt id="handling-fee-label">Handling fee ({{ $settings->fee_bps / 100 }}%)</dt><dd id="handling-fee">—</dd></div>
                         <div class="fcp-bill-total">
                             <dt>Total to collect</dt>
                             <dd>
