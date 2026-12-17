@@ -28,7 +28,7 @@ class FcpLedger
 
     public function canOverrideFee($user): bool
     {
-        return $this->allowed($user, 'edit-handling-fee') || $this->allowed($user, 'supervise');
+        return $this->allowed($user) && $user->checkPermissionTo('edit-handling-fee-fcp', 'web');
     }
 
     public function canEditExchangeRates($user): bool

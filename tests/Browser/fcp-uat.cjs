@@ -23,7 +23,7 @@ const assert = require('node:assert/strict');
   await page.getByRole('button',{name:'Save transaction',exact:true}).click();
   await page.waitForURL(/\/fcp\/\d+$/);
   await page.locator('.preloader').waitFor({state:'hidden'});
-  await page.getByText('Supervisor · Adjust handling fee',{exact:true}).click();
+  await page.getByText('Adjust handling fee',{exact:true}).click();
   await page.getByLabel('Handling fee (%)',{exact:true}).fill('1.5');
   await page.getByLabel('Reason',{exact:true}).fill('Approved for this test transaction');
   await page.getByRole('button',{name:'Update handling fee',exact:true}).click();

@@ -23,6 +23,7 @@ class FcpPaymentsTest extends TestCase
     {
         parent::setUp();
         $this->actor=User::create(['name'=>'FCP Admin','email'=>'fcp@test.example','password'=>bcrypt('test'),'role'=>User::ADMIN]);
+        $this->actor->givePermissionTo('edit-handling-fee-fcp');
         $this->actingAs($this->actor);
         $this->branch=Branch::create(['name'=>'FCP Lusaka','code'=>1,'email'=>'fcp-branch@test.example','user_id'=>$this->actor->id,'is_archived'=>0]);
         DB::table('currencies')->where('code','USD')->update(['status'=>1,'default'=>1]);
@@ -138,6 +139,24 @@ class FcpPaymentsTest extends TestCase
         $this->createRecord();
         $this->assertDatabaseHas('fcp_transactions', ['id' => 3, 'fee_bps' => 200, 'total_funds' => 1020]);
         $this->assertDatabaseHas('fcp_settings', ['id' => 1, 'fee_bps' => 200, 'version' => 1]);
+    }
+
+    public function test_top_admin_requires_explicit_permission_to_edit_transaction_fees(): void
+    {
+        $id = $this->createRecord();
+        $this->actor->revokePermissionTo('edit-handling-fee-fcp');
+        $fee = ['fee_percent' => '1.50', 'reason' => 'Agreed handling fee'];
+
+        $this->get('/fcp/create')->assertOk()->assertDontSee('name="fee_percent"', false);
+        $this->get("/fcp/$id")->assertOk()->assertDontSee('Adjust handling fee');
+        $this->postJson('/fcp', $this->data(['fee_percent' => $fee['fee_percent'], 'fee_reason' => $fee['reason']]))
+            ->assertForbidden();
+        $this->postJson("/fcp/$id/fee", $fee + ['version' => 1])->assertForbidden();
+
+        $this->actor->givePermissionTo('edit-handling-fee-fcp');
+        $this->get("/fcp/$id")->assertOk()->assertSee('Adjust handling fee');
+        $this->post("/fcp/$id/fee", $fee + ['version' => 1])->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('fcp_transactions', ['id' => $id, 'fee_bps' => 150, 'total_funds' => 1015]);
     }
 
     public function test_paid_requires_confirmation_and_keeps_history_when_reopened()

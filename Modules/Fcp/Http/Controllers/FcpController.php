@@ -574,7 +574,7 @@ class FcpController extends Controller
     }
     public function fee(Request $r,int $id)
     {
-        $this->authorizeAction($r,'supervise');
+        abort_unless($this->ledger->canOverrideFee($r->user()), 403);
         $data=$r->validate(['version'=>'required|integer','fee_percent'=>['required','numeric','between:0,100','regex:/^\d{1,3}(\.\d{1,2})?$/D'],'reason'=>'required|string|min:5|max:500']);
         DB::transaction(function()use($r,$id,$data){
             $row=$this->ledger->lock($r->user(),$id,(int)$data['version']);
