@@ -73,10 +73,10 @@
                                 </td>
                                 <td class="py-2">{{$shipment->type}}</td>
                                 <td class="py-2">
-                                    @if(in_array($user_role ,[$admin,$auth_branch]) || auth()->user()->can('manage-customers') )
-                                        <a href="{{route('clients.show',$shipment->client_id)}}" class="text-dark">{{$shipment->client->name ?? 'No Client Name'}}</a>
+                                    @if ($shipment->client && (in_array($user_role, [$admin, $auth_branch]) || auth()->user()->can('manage-customers')))
+                                        <a href="{{ route('clients.show', $shipment->client_id) }}" class="text-dark">{{ $shipment->client->name ?? 'No Client Name' }}</a>
                                     @else
-                                        {{$shipment->client->name}}
+                                        {{ $shipment->client->name ?? 'No Client Name' }}
                                     @endif
                                 </td>
                                 @if($user_role != $auth_branch)
