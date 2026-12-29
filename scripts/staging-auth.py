@@ -96,7 +96,7 @@ $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 if (!$app->environment('staging') || rtrim(config('app.url'),'/')!=='https://staging.newworldcargo.com'
     || config('app.debug') || !in_array((config('mail.driver') ?? config('mail.default')),['log','array'],true)
     || in_array(config('cache.default'),['array','null'],true)) exit(1);
-foreach (['users','drivers','customer_portal_bff_sessions'] as $name)
+foreach (['users','drivers','customer_portal_bff_sessions','staging_mobile_grants'] as $name)
     if (!Illuminate\Support\Facades\Schema::hasTable($name)) exit(2);
 echo 'SAFE';
 """
@@ -217,7 +217,25 @@ def customer(data):
     token,csrf=session.get('token'),session.get('csrfToken')
     require(token and csrf,'Customer mobile token or CSRF token missing.')
     try:
-        for _ in range(2):
+        # Only age the portal session created by this invocation. Never expose tokens in argv.
+        force_expiry = r"""
+require 'vendor/autoload.php';
+$app=require 'bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+if (!$app->environment('staging') || rtrim(config('app.url'),'/')!=='https://staging.newworldcargo.com') exit(2);
+$raw=stream_get_contents(STDIN);
+$grant=Modules\CustomerPortalApi\Services\Portal\StagingDeviceGrant::lookup('customer',$raw);
+if (!$grant || !$grant->portal_session_id) exit(3);
+$n=Illuminate\Support\Facades\DB::table('customer_portal_bff_sessions')
+    ->where('id',$grant->portal_session_id)->where('user_id',$grant->user_id)
+    ->where('token_hash',hash('sha256',$raw))->whereNull('revoked_at')
+    ->update(['expires_at'=>now()->subMinute()]);
+exit($n===1?0:4);
+"""
+        for attempt in range(2):
+            if attempt:
+                require(run('php','-r',force_expiry,body=token,must=False).returncode==0,
+                        'Customer test grant missing or unable to age this test session.')
             status,info,_=request(BASE+'session',token=token)
             require(status==200 and info.get('data',{}).get('id') is not None and
                     info['data']['id']==result['data']['id'],'Customer session identity mismatch.')
@@ -225,7 +243,7 @@ def customer(data):
         require(request(BASE+'auth/logout',{},token,csrf)[0]==204,'Customer logout failed.')
         status,info,_=request(BASE+'session',token=token)
         require(status==401 and isinstance(info,dict),'Customer token remained active.')
-    print('PASS customer login, session persistence, logout and revocation')
+    print('PASS customer login, renewal after forced expiry, logout and revocation')
 
 def sessions():
     require(root('stat','-c','%u:%a',str(CREDS)).stdout.strip() in ('0:400','0:600'),

@@ -7,6 +7,7 @@
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Modules\CustomerPortalApi\Services\Portal\StagingDeviceGrant;
 
 if (PHP_SAPI !== 'cli') {
     exit(1);
@@ -50,8 +51,12 @@ function smokeRole(string $role, array $account): bool
     $ok = false;
     try {
         $ok = smokeCheck($login->json('data.role') === $role &&
-            $login->json('data.token_type') === 'Bearer' && $login->json('data.expires_in') === 28800,
-            "$role login and eight-hour token contract");
+            $login->json('data.token_type') === 'Bearer' && $login->json('data.remembered') === true &&
+            $login->json('data.expires_in') === null,
+            "$role login and persistent device session");
+        $grant = StagingDeviceGrant::lookup($role, $token);
+        $ok = smokeCheck($grant && (string) $grant->user_id === (string) $id,
+            "$role durable device grant") && $ok;
         foreach (['identity', 'session persistence'] as $step) {
             if ($step === 'session persistence') {
                 sleep(1);
@@ -68,6 +73,7 @@ function smokeRole(string $role, array $account): bool
     } finally {
         try {
             $logout = smokeRequest($role, 'logout', $token);
+            $ok = smokeCheck(!StagingDeviceGrant::lookup($role, $token), "$role device grant removed") && $ok;
             $ok = smokeCheck($logout->status() === 204, "$role logout HTTP ".$logout->status()) && $ok;
             $after = smokeRequest($role, 'me', $token);
             $ok = smokeCheck($after->status() === 401 && $after->json('message') === 'Unauthenticated.',
