@@ -69,3 +69,12 @@ Route::post('/mark-as-paid', [\Modules\Cargo\Http\Controllers\ShipmentController
 Route::post('/refund-payment', [\Modules\Cargo\Http\Controllers\ShipmentController::class, 'refundPayment'])
     ->middleware(['web', 'auth'])
     ->name('api.refund-payment');
+
+// Keep the VPS-specific driver login independent of these preview sessions.
+if (app()->environment('staging', 'testing')) {
+    Route::prefix('v1/mobile/{role}/auth')->where(['role' => 'agent|driver'])->group(function () {
+        Route::post('login', 'Api\MobileStagingController@login')->middleware('throttle:5,1,mobile-login');
+        Route::get('me', 'Api\MobileStagingController@me');
+        Route::post('logout', 'Api\MobileStagingController@logout');
+    });
+}
