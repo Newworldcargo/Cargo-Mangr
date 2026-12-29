@@ -1,0 +1,133 @@
+<?php
+
+// Run as the staging deploy user from the Laravel root.
+// sudo cat /srv/nwc-staging/shared/mobile-test-credentials.json | php scripts/mobile-auth-smoke.php --stdin
+// Or use --migrations-only. No migrations are executed.
+// JSON format: {"agent":{"email":"...","password":"..."},"driver":{"email":"...","password":"..."}}
+
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+
+if (PHP_SAPI !== 'cli') {
+    exit(1);
+}
+
+function smokeCheck(bool $condition, string $label): bool
+{
+    echo ($condition ? 'PASS ' : 'FAIL ').$label.PHP_EOL;
+    return $condition;
+}
+
+function smokeRequest(string $role, string $action, string $token = '', array $body = [])
+{
+    $url = 'https://staging.newworldcargo.com/api/v1/mobile/'.$role.'/auth/'.$action;
+    $client = Http::acceptJson()->withHeaders([
+        'X-NWC-Mobile-Client' => '1', 'Cache-Control' => 'no-store',
+    ])->withOptions(['allow_redirects' => false, 'verify' => true, 'connect_timeout' => 5])->timeout(15);
+    if ($token !== '') {
+        $client->withToken($token);
+    }
+    return $action === 'me' ? $client->get($url) : $client->post($url, $body);
+}
+
+function smokeRole(string $role, array $account): bool
+{
+    $email = $account['email'] ?? null;
+    $password = $account['password'] ?? null;
+    if (!is_string($email) || !filter_var($email, FILTER_VALIDATE_EMAIL) ||
+        !is_string($password) || $password === '') {
+        return smokeCheck(false, "$role needs email and password in the synthetic account file");
+    }
+    $id = DB::table('users')->where('email', $email)->where('verified', 1)->value('id');
+    if (!$id || !in_array((string) $id, config('mobile_staging.'.$role, []), true)) {
+        return smokeCheck(false, "$role account missing, unverified or outside staging allowlist");
+    }
+    $login = smokeRequest($role, 'login', '', compact('email', 'password'));
+    $token = $login->json('data.access_token');
+    if ($login->status() !== 200 || !is_string($token) || !preg_match('/^[a-zA-Z0-9]{64}$/D', $token)) {
+        return smokeCheck(false, "$role login or token format HTTP ".$login->status());
+    }
+    $ok = false;
+    try {
+        $ok = smokeCheck($login->json('data.role') === $role &&
+            $login->json('data.token_type') === 'Bearer' && $login->json('data.expires_in') === 28800,
+            "$role login and eight-hour token contract");
+        foreach (['identity', 'session persistence'] as $step) {
+            if ($step === 'session persistence') {
+                sleep(1);
+            }
+            $me = smokeRequest($role, 'me', $token);
+            $ok = smokeCheck($me->status() === 200 && $me->json('data.role') === $role &&
+                (string) $me->json('data.user_id') === (string) $id,
+                "$role $step HTTP ".$me->status()) && $ok;
+        }
+        $other = $role === 'agent' ? 'driver' : 'agent';
+        $cross = smokeRequest($other, 'me', $token);
+        $ok = smokeCheck($cross->status() === 401 && $cross->json('message') === 'Unauthenticated.',
+            "$role token rejected by $other HTTP ".$cross->status()) && $ok;
+    } finally {
+        try {
+            $logout = smokeRequest($role, 'logout', $token);
+            $ok = smokeCheck($logout->status() === 204, "$role logout HTTP ".$logout->status()) && $ok;
+            $after = smokeRequest($role, 'me', $token);
+            $ok = smokeCheck($after->status() === 401 && $after->json('message') === 'Unauthenticated.',
+                "$role token revoked HTTP ".$after->status()) && $ok;
+        } catch (Throwable $error) {
+            $ok = smokeCheck(false, "$role logout or revocation unconfirmed");
+        }
+    }
+    return $ok;
+}
+
+try {
+    require __DIR__.'/../vendor/autoload.php';
+    $app = require __DIR__.'/../bootstrap/app.php';
+    $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+    if (!$app->environment('staging')) {
+        smokeCheck(false, 'Expected APP_ENV=staging');
+        exit(2);
+    }
+} catch (Throwable $error) {
+    fwrite(STDERR, "FAIL Laravel bootstrap. Check the staging release and dependencies.\n");
+    exit(2);
+}
+
+$ok = false;
+try {
+    $migrator = $app->make('migrator');
+    $paths = array_merge([$app->databasePath('migrations')], $migrator->paths());
+    $files = $migrator->getMigrationFiles($paths);
+    $pending = array_diff(array_keys($files), $migrator->getRepository()->getRan());
+    $ok = smokeCheck(count($files) > 0 && !$pending, 'Registered migrations '.count($files).', pending '.count($pending));
+    foreach ($pending as $name) {
+        echo 'PENDING '.$name.PHP_EOL;
+    }
+} catch (Throwable $error) {
+    smokeCheck(false, 'Migration status unknown. Check staging DB access and migration table.');
+}
+if (($argv[1] ?? '') === '--migrations-only') {
+    exit($ok ? 0 : 1);
+}
+try {
+    $raw = ($argv[1] ?? '') === '--stdin'
+        ? stream_get_contents(STDIN, 65537)
+        : file_get_contents('/srv/nwc-staging/shared/mobile-test-credentials.json', false, null, 0, 65537);
+    $data = json_decode($raw, true, 16, JSON_THROW_ON_ERROR);
+    if (!is_array($data) || strlen($raw) > 65536) {
+        throw new RuntimeException();
+    }
+} catch (Throwable $error) {
+    fwrite(STDERR, "FAIL Cannot read synthetic JSON. Use --stdin with the protected file.\n");
+    exit(2);
+}
+foreach (['agent', 'driver'] as $role) {
+    try {
+        $account = $data[$role] ?? $data['accounts'][$role] ?? [
+            'email' => $data[$role.'_email'] ?? null, 'password' => $data[$role.'_password'] ?? null,
+        ];
+        $ok = smokeRole($role, is_array($account) ? $account : []) && $ok;
+    } catch (Throwable $error) {
+        $ok = smokeCheck(false, "$role request or database error. Check staging logs.");
+    }
+}
+exit($ok ? 0 : 1);
