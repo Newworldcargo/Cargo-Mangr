@@ -17,6 +17,16 @@ class PortalOtpNotifier
             return;
         }
 
+        if (app()->environment('staging')) {
+            if (StagingOtp::approved($user)) {
+                try {
+                    StagingOtp::deliver($user, $otp, 'account verification');
+                } catch (\Throwable $error) {
+                    Log::warning('Staging verification OTP delivery failed.');
+                }
+            }
+            return;
+        }
         $this->sendEmail($user, $otp);
         $this->sendSms($user, $otp);
     }
