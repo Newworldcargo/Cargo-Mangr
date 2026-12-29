@@ -58,6 +58,28 @@ class MobileStagingTest extends TestCase
         $this->assertTrue(Hash::check('after-reset', $user->fresh()->password));
     }
 
+    public function test_allowlisted_admin_cannot_use_mobile_login_or_otp()
+    {
+        $admin = User::create([
+            'name' => 'Admin test', 'email' => 'admin-mobile@example.test',
+            'password' => Hash::make('test-only-password'), 'role' => 1,
+            'verified' => true, 'responsible_mobile' => '+260970000001',
+        ]);
+        \Illuminate\Support\Facades\Mail::fake();
+        $identifier = ['identifier' => $admin->email];
+        foreach (['agent', 'driver'] as $role) {
+            config(['mobile_staging.'.$role => [(string) $admin->id]]);
+            $path = '/api/v1/mobile/'.$role.'/auth';
+            $this->postJson($path.'/login', $identifier + ['password' => 'test-only-password'])->assertStatus(401);
+            $this->postJson($path.'/password/forgot', $identifier)->assertOk();
+            $this->postJson($path.'/password/reset', $identifier + [
+                'code' => '123456', 'password' => 'new-password', 'password_confirmation' => 'new-password',
+            ])->assertStatus(422);
+        }
+        \Illuminate\Support\Facades\Mail::assertNothingSent();
+        $this->assertTrue(Hash::check('test-only-password', $admin->fresh()->password));
+    }
+
     public function test_guest_contract()
     {
         foreach (['agent', 'driver'] as $role) {
