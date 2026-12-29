@@ -58,14 +58,23 @@ class PortalBffService
     {
         $rawToken = Str::random(96);
         $rawCsrf = Str::random(64);
-        $session = PortalBffSession::create([
-            'user_id' => $user->id,
-            'token_hash' => hash('sha256', $rawToken),
-            'csrf_hash' => hash('sha256', $rawCsrf),
-            'expires_at' => now()->addHours((int) config('customerportalapi.mobile_session_hours', 720)),
-            'created_ip' => $request->ip(),
-            'user_agent' => substr((string) $request->userAgent(), 0, 1000),
-        ]);
+        $remember = StagingDeviceGrant::enabled() && app()->environment('staging')
+            && StagingOtp::approved($user) && $user->verified;
+        $issue = function () use ($request, $user, $rawToken, $rawCsrf, $remember) {
+            $session = PortalBffSession::create([
+                'user_id' => $user->id,
+                'token_hash' => hash('sha256', $rawToken),
+                'csrf_hash' => hash('sha256', $rawCsrf),
+                'expires_at' => now()->addHours((int) config('customerportalapi.mobile_session_hours', 720)),
+                'created_ip' => $request->ip(),
+                'user_agent' => substr((string) $request->userAgent(), 0, 1000),
+            ]);
+            if ($remember) {
+                StagingDeviceGrant::issue('customer', $rawToken, $user, $session->id);
+            }
+            return $session;
+        };
+        $session = $remember ? \Illuminate\Support\Facades\DB::transaction($issue) : $issue();
 
         return ['token' => $rawToken, 'csrf' => $rawCsrf, 'session' => $session];
     }
@@ -98,7 +107,11 @@ class PortalBffService
     public function revokeMobileToken(Request $request)
     {
         $session = $this->mobileSession($request);
-        return $session && $session->forceFill(['revoked_at' => now()])->save();
+        if (!$session || !$session->forceFill(['revoked_at' => now()])->save()) {
+            return false;
+        }
+        StagingDeviceGrant::revoke('customer', (string) $request->bearerToken());
+        return true;
     }
 
     private function mobileSession(Request $request)
@@ -108,6 +121,28 @@ class PortalBffService
             return null;
         }
 
+        // Only a device grant issued at mobile login may renew its own portal session.
+        // Web logins, expired legacy tokens and other environments retain the existing policy.
+        $grant = StagingDeviceGrant::lookup('customer', $rawToken);
+        if ($grant) {
+            $session = PortalBffSession::whereKey($grant->portal_session_id)
+                ->where('token_hash', hash('sha256', $rawToken))->whereNull('revoked_at')->first();
+            if (!$session || !StagingDeviceGrant::matches($grant, $session->user)
+                || !$session->user->verified || !StagingOtp::approved($session->user)
+                || !app(PortalCustomerAccess::class)->canAccess($session->user)) {
+                return null;
+            }
+            if ($session->expires_at->lte(now())) {
+                PortalBffSession::whereKey($session->id)->whereNull('revoked_at')
+                    ->where('expires_at', '<=', now())->update([
+                        'expires_at' => now()->addHours((int) config('customerportalapi.mobile_session_hours', 720)),
+                    ]);
+                // A concurrent logout or reset always wins over renewal.
+                return PortalBffSession::whereKey($session->id)->whereNull('revoked_at')
+                    ->where('expires_at', '>', now())->first();
+            }
+            return $session;
+        }
         return PortalBffSession::where('token_hash', hash('sha256', $rawToken))
             ->whereNull('revoked_at')
             ->where('expires_at', '>', now())
