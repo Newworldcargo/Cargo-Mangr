@@ -31,11 +31,38 @@ class MobileStagingTest extends TestCase
         $this->getJson($path.'/me')->assertStatus(401);
     }
 
+    public function test_recovery_requires_approval_and_invalidates_existing_sessions()
+    {
+        $path = '/api/v1/mobile/agent/auth';
+        $user = User::create([
+            'name' => 'Recovery test', 'email' => 'recovery@example.test',
+            'password' => Hash::make('before-reset'), 'role' => 4,
+            'verified' => true, 'responsible_mobile' => '+260970000000',
+        ]);
+        $identifier = ['identifier' => $user->email];
+        $body = $identifier + ['code' => '123456', 'password' => 'after-reset', 'password_confirmation' => 'after-reset'];
+        config(['mobile_staging.agent' => []]);
+        \Illuminate\Support\Facades\Mail::fake();
+        $this->postJson($path.'/password/forgot', $identifier)->assertOk();
+        \Illuminate\Support\Facades\Mail::assertNothingSent();
+        config(['mobile_staging.agent' => [(string) $user->id]]);
+        $login = $this->postJson($path.'/login', $identifier + ['password' => 'before-reset'])->assertOk();
+        $this->postJson($path.'/password/forgot', $identifier)->assertOk();
+        \Illuminate\Support\Facades\Mail::assertSent(\App\Mail\OTPMail::class);
+        \Illuminate\Support\Facades\Cache::put('portal-password-challenge:'.$user->id, [
+            'hash' => Hash::make('123456'), 'attempts' => 0, 'expires' => now()->addMinutes(10)->timestamp,
+        ], 600);
+        $this->postJson($path.'/password/reset', $body)->assertOk();
+        $this->postJson($path.'/password/reset', $body)->assertStatus(422);
+        $this->withToken($login->json('data.access_token'))->getJson($path.'/me')->assertStatus(401);
+        $this->assertTrue(Hash::check('after-reset', $user->fresh()->password));
+    }
+
     public function test_guest_contract()
     {
         foreach (['agent', 'driver'] as $role) {
             $path = '/api/v1/mobile/'.$role.'/auth';
-            $this->postJson($path.'/login')->assertStatus(422)->assertJsonValidationErrors(['email', 'password']);
+            $this->postJson($path.'/login')->assertStatus(422)->assertJsonValidationErrors(['identifier', 'password']);
             $this->getJson($path.'/me')->assertStatus(401);
         }
         $this->postJson('/api/v1/mobile/admin/auth/login')->assertNotFound();
