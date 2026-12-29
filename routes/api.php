@@ -74,6 +74,8 @@ Route::post('/refund-payment', [\Modules\Cargo\Http\Controllers\ShipmentControll
 if (app()->environment('staging', 'testing')) {
     Route::prefix('v1/mobile/{role}/auth')->where(['role' => 'agent|driver'])->group(function () {
         Route::post('login', 'Api\MobileStagingController@login')->middleware('throttle:5,1,mobile-login');
+        Route::post('password/forgot', 'Api\MobileStagingController@forgot')->middleware('throttle:5,10,mobile-forgot');
+        Route::post('password/reset', 'Api\MobileStagingController@reset')->middleware('throttle:10,10,mobile-reset');
         Route::get('me', 'Api\MobileStagingController@me');
         Route::post('logout', 'Api\MobileStagingController@logout');
     });
