@@ -23,7 +23,8 @@ final class MobileStagingController
 
     private function eligible($user, string $role): bool
     {
-        if (!$user || !$user->verified || !in_array((string) $user->id, config('mobile_staging.'.$role, []), true)) {
+        if (!$user || !$user->verified || !in_array((int) $user->role, [2, 4, 5], true)
+            || !in_array((string) $user->id, config('mobile_staging.'.$role, []), true)) {
             return false;
         }
         return $role === 'agent' || ((int) $user->role === 5 &&
@@ -66,7 +67,7 @@ final class MobileStagingController
     {
         $user = app(PortalAccountIdentifier::class)->find($identifier);
         // Only approved staging staff, partners and drivers. Keep admin recovery on the web.
-        return $this->eligible($user, $role) && in_array((int) $user->role, [2, 4, 5], true) ? $user : null;
+        return $this->eligible($user, $role) ? $user : null;
     }
 
     public function forgot(Request $request, string $role)
