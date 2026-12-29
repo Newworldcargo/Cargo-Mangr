@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """From the staging Laravel root run python3 scripts/staging-auth.py --apply.
-No git, migrations, account creation, password changes or production calls.
+No git, migrations, account creation or production calls. Only --otp-reset changes a test password.
 Only for a directly exposed staging Nginx with a dedicated Basic auth map.
 """
 import argparse, datetime, http.client, ipaddress, json, os, re, ssl, subprocess, sys, time
@@ -94,7 +94,7 @@ require 'vendor/autoload.php';
 $app=require 'bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 if (!$app->environment('staging') || rtrim(config('app.url'),'/')!=='https://staging.newworldcargo.com'
-    || config('app.debug') || !in_array(config('mail.default'),['log','array'],true)
+    || config('app.debug') || !in_array((config('mail.driver') ?? config('mail.default')),['log','array'],true)
     || in_array(config('cache.default'),['array','null'],true)) exit(1);
 foreach (['users','drivers','customer_portal_bff_sessions'] as $name)
     if (!Illuminate\Support\Facades\Schema::hasTable($name)) exit(2);
@@ -112,16 +112,23 @@ require 'vendor/autoload.php';
 $app=require 'bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 if (!$app->environment('staging')) exit(1);
-config(['cache.default'=>'array','mail.default'=>'array']);
-Illuminate\Support\Facades\Mail::fake();
+config(['cache.default'=>'array','mobile_staging.otp_users'=>[999999999=>'otp-smoke@example.test']]);
 $u = new App\Models\User();
-$u->forceFill(['id'=>-1,'email'=>'otp-smoke@example.test','name'=>'Staging OTP','verified'=>true]);
-$challenge = app(Modules\CustomerPortalApi\Services\Portal\PortalPasswordChallenge::class);
+$u->forceFill(['id'=>999999999,'role'=>4,'email'=>'otp-smoke@example.test','name'=>'Staging OTP','verified'=>true]);
+$challenge = new class extends Modules\CustomerPortalApi\Services\Portal\PortalPasswordChallenge {
+    public $sent = [];
+    protected function sendStaging(App\Models\User $user, string $code): void { $this->sent[] = $code; }
+};
 $challenge->send($u);
 $challenge->send($u);
-$messages = Illuminate\Support\Facades\Mail::sent(App\Mail\OTPMail::class);
-if ($messages->count() !== 1) exit(2);
-$code = (string) $messages->first()->otp;
+if (count($challenge->sent) !== 1) exit(2);
+$code = $challenge->sent[0];
+$u->role=1;
+if ($challenge->consume($u,$code)) exit(4);
+$u->role=4;
+$u->email='different@example.test';
+if ($challenge->consume($u,$code)) exit(5);
+$u->email='otp-smoke@example.test';
 if (!preg_match('/^[0-9]{6}$/D',$code) || $challenge->consume($u,'000000') ||
     !$challenge->consume($u,$code) || $challenge->consume($u,$code)) exit(3);
 echo 'OTP_OK';
@@ -232,13 +239,129 @@ def sessions():
     require(p.returncode==0,'Agent or driver checks incomplete.')
     print('PASS all three session tests. Actual OTP delivery and reset still need a controlled fixture.')
 
+
+def otp_account(role):
+    require(root('stat','-c','%u:%a',str(CREDS)).stdout.strip() in ('0:400','0:600'),
+            'Expected root-only synthetic fixture.')
+    raw = root('cat',str(CREDS)).stdout
+    data = json.loads(raw)
+    account = data.get(role) or data.get('accounts',{}).get(role)
+    if account is None:
+        account = {'email':data.get(role+'_email'), 'password':data.get(role+'_password')}
+    require(account.get('email') and account.get('password'), 'Missing synthetic '+role+' credentials.')
+    code = r"""
+require 'vendor/autoload.php';
+$app=require 'bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+if (!$app->environment('staging')) exit(1);
+$a=json_decode(stream_get_contents(STDIN),true);
+$u=app(Modules\CustomerPortalApi\Services\Portal\PortalAccountIdentifier::class)->find($a['email']);
+if (!$u || !$u->verified || !Illuminate\Support\Facades\Hash::check($a['password'],$u->password)) exit(2);
+if (!Modules\CustomerPortalApi\Services\Portal\StagingOtp::approved($u)) exit(3);
+Modules\CustomerPortalApi\Services\Portal\StagingOtp::settings();
+if (!class_exists('Swift_SmtpTransport')) exit(4);
+echo 'READY:'.$u->id;
+"""
+    result=run('php','-r',code,body=json.dumps(account),must=False)
+    require(result.returncode==0 and re.fullmatch(r'READY:\d+',result.stdout),
+            'Check synthetic credentials, verified status, exact ID/email allowlist and staging OTP SMTP settings.')
+    return raw,data,account,result.stdout.split(':')[1]
+
+def otp_reset(role):
+    import getpass
+    require(sys.stdin.isatty(), 'Use an interactive terminal.')
+    raw,data,account,uid=otp_account(role)
+    customer_role=role=='customer'
+    auth=BASE+('auth/' if customer_role else 'mobile/'+role+'/auth/')
+    me=BASE+'session' if customer_role else auth+'me'
+    def login(password):
+        status,info,_=request(auth+'login',{'identifier':account['email'],'password':password})
+        require(status==200 and isinstance(info,dict),role+' login HTTP '+str(status))
+        session=info['meta']['mobileSession'] if customer_role else info['data']
+        token=session['token'] if customer_role else session['access_token']
+        return token,session.get('csrfToken')
+    def check(token):
+        status,info,_=request(me,token=token)
+        require(status==200 and str(info['data']['id' if customer_role else 'user_id'])==uid,
+                'Session identity mismatch.')
+    def logout(token,csrf):
+        require(request(auth+'logout',{},token,csrf)[0]==204,'Logout failed.')
+        status,body,_=request(me,token=token)
+        require(status==401 and isinstance(body,dict),'Token remained usable after logout.')
+    def secret(prompt):
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter('error',getpass.GetPassWarning)
+            return getpass.getpass(prompt)
+    print('This sends a real code to the configured QA inbox and changes the synthetic '+role+
+          ' password. Its entry in the protected credential file will be updated.')
+    require(input('Type RESET '+role+' to proceed: ')=='RESET '+role,'Cancelled.')
+    old=account['password']
+    new=secret('New unique staging test password (12-64 ASCII characters): ')
+    require(12<=len(new)<=64 and new.isascii() and new.isprintable() and new.strip()==new and
+            new!=old and new==secret('Repeat new password: '),'Invalid or mismatched password.')
+    token,csrf=login(old)
+    try:
+        check(token)
+        check(token)
+        print('PASS '+role+' login and persistence before reset')
+        identifier={'identifier':account['email']}
+        status,resp,_=request(auth+'password/forgot',identifier)
+        require(status==200 and isinstance(resp,dict),'OTP request HTTP '+str(status))
+        otp=secret('Enter the six-digit code from the QA inbox within 10 minutes: ')
+        require(re.fullmatch('[0-9]{6}',otp),'Expected six digits.')
+        body=dict(identifier,code=otp,password=new,password_confirmation=new)
+        # Stage a root-only recovery copy before the HTTP write, then atomically rename.
+        for name in ('customer','agent','driver'):
+            item=data.get(name) or data.get('accounts',{}).get(name)
+            if item and item.get('email','').lower()==account['email'].lower():
+                item['password']=new
+            if str(data.get(name+'_email','')).lower()==account['email'].lower():
+                data[name+'_password']=new
+        require(root('cat',str(CREDS)).stdout==raw,'Fixture changed. Retry.')
+        pending=str(CREDS)+'.pending'
+        require(root('test','-e',pending,must=False).returncode==1,'Review the existing root-only .pending file first.')
+        temp=root('mktemp',str(CREDS)+'.tmp.XXXXXXXX').stdout.strip()
+        root('tee',temp,body=json.dumps(data,indent=2)+'\n')
+        root('mv','-T',temp,pending)
+        print('If interrupted during reset, reconcile the protected .pending file before retrying.')
+        status,response,_=request(auth+'password/reset',body)
+        if status in (409,422,429):
+            root('rm','-f',pending)
+        require(status==200 and isinstance(response,dict),'Reset HTTP '+str(status)+'. Check any .pending file before retrying.')
+        root('mv','-T',pending,str(CREDS))
+        print('PASS '+role+' email OTP accepted, password and synthetic fixture updated')
+        status,info,_=request(me,token=token)
+        require(status==401 and isinstance(info,dict),'Pre-reset token remained usable.')
+        token=None
+        status,info,_=request(auth+'password/reset',body)
+        require(status==422 and isinstance(info,dict),'OTP replay was not rejected as expected.')
+        status,info,_=request(auth+'login',dict(identifier,password=old))
+        require(status==401 and isinstance(info,dict),'Old password rejection unconfirmed HTTP '+str(status))
+        print('PASS OTP single use, previous token revoked and old password rejected')
+    finally:
+        if token: logout(token,csrf)
+    token,csrf=login(new)
+    try:
+        check(token)
+        check(token)
+    finally:
+        logout(token,csrf)
+    print('PASS '+role+' new password, session persistence, logout and revocation')
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--apply',action='store_true')
     parser.add_argument('--tester-ip')
     parser.add_argument('--sessions',action='store_true')
+    parser.add_argument('--otp-reset',choices=['customer','agent','driver'])
     args=parser.parse_args()
     preflight()
+    if args.otp_reset:
+        require(not args.apply and not args.sessions,'Run --otp-reset separately.')
+        otp_reset(args.otp_reset)
+        return
     if args.apply:
         address=args.tester_ip or input('Public IP of test phone or its Wi-Fi network: ').strip()
         path,source=locate()
