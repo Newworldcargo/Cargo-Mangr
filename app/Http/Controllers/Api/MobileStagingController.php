@@ -10,11 +10,10 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
+use Modules\CustomerPortalApi\Services\Portal\StagingDeviceGrant;
 
 final class MobileStagingController
 {
-    private const TTL = 28800;
-
     private function guard(string $role): void
     {
         abort_unless(app()->environment('staging', 'testing') && in_array($role, ['agent', 'driver'], true), 404);
@@ -53,13 +52,10 @@ final class MobileStagingController
         }
 
         $token = Str::random(64);
-        $saved = Cache::put($this->key($role, $token), [
-            'id' => $user->id, 'binding' => hash('sha256', $user->password),
-        ], self::TTL);
-        abort_unless($saved, 503);
+        StagingDeviceGrant::issue($role, $token, $user);
 
         return response()->json(['data' => [
-            'role' => $role, 'access_token' => $token, 'token_type' => 'Bearer', 'expires_in' => self::TTL,
+            'role' => $role, 'access_token' => $token, 'token_type' => 'Bearer', 'expires_in' => null, 'remembered' => true,
         ]])->header('Cache-Control', 'no-store');
     }
 
@@ -126,7 +122,11 @@ final class MobileStagingController
     public function me(Request $request, string $role)
     {
         $this->guard($role);
-        $session = Cache::get($this->key($role, (string) $request->bearerToken()));
+        $token = (string) $request->bearerToken();
+        $grant = StagingDeviceGrant::lookup($role, $token);
+        // Existing cache-only sessions retain their original lifetime.
+        $session = $grant ? ['id' => $grant->user_id, 'binding' => $grant->password_binding]
+            : Cache::get($this->key($role, $token));
         $user = $session ? DB::table('users')->find($session['id']) : null;
         if (!$this->eligible($user, $role) || !hash_equals($session['binding'], hash('sha256', $user->password))) {
             return response()->json(['message' => 'Unauthenticated.'], 401);
@@ -139,6 +139,7 @@ final class MobileStagingController
     {
         $this->guard($role);
         $key = $this->key($role, (string) $request->bearerToken());
+        StagingDeviceGrant::revoke($role, (string) $request->bearerToken());
         Cache::forget($key);
         abort_if(Cache::has($key), 503);
         return response()->noContent();
