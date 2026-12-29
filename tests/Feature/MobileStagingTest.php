@@ -25,6 +25,13 @@ class MobileStagingTest extends TestCase
         $this->postJson('/api/v1/mobile/driver/auth/login', $login)->assertStatus(401);
         config(['mobile_staging.agent' => [(string) $user->id]]);
         $token = $this->postJson($path.'/login', $login)->assertOk()->json('data.access_token');
+        $this->assertDatabaseHas('staging_mobile_grants', ['user_id' => $user->id, 'role' => 'agent']);
+        \Illuminate\Support\Carbon::setTestNow(now()->addDays(45));
+        try {
+            $this->withToken($token)->getJson($path.'/me')->assertOk();
+        } finally {
+            \Illuminate\Support\Carbon::setTestNow();
+        }
         $this->withToken($token)->getJson($path.'/me')->assertOk()->assertJsonPath('data.role', 'agent');
         $this->getJson('/api/v1/mobile/driver/auth/me')->assertStatus(401);
         $this->postJson($path.'/logout')->assertNoContent();
