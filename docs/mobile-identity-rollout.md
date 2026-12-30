@@ -18,3 +18,15 @@ The first delivery adds tests only. Run `scripts/identity-regression.sh` in an i
 For each runtime change, run the focused and full isolated suites. Compare against the baseline, including skips. On staging, verify a current mobile build and the staff dashboard before and after enabling the pilot. Check staff login, existing sessions, branch visibility, dispatch, reports and billing with permitted and denied users. Exercise browser checks separately. Confirm revoking one app leaves unrelated access intact.
 
 Stop rollout on any unexpected permission, ownership, session or response change. Disable the pilot, invalidate its sessions and repeat the staff checks. Revert the isolated runtime commit if needed. Keep production deployment separate from staging acceptance.
+
+## Driver delivery pilot
+
+The isolated tests reproduce the existing web distinction. A dedicated Driver can pass the assigned delivery milestone check. A Customer with a valid Driver grant still receives the Customer web policy. Preserve both outcomes. The legacy mission routes use a separate login mechanism.
+
+The new staging-only read is `GET /api/v1/mobile/driver/deliveries/{shipment}`. Supply the numeric shipment ID and a bearer token from the Driver login. A successful response contains only `data.id`, `data.code` and `data.status_id`. It does not update a shipment, list assignments or grant delivery permissions.
+
+- Leave `NWC_STAGING_DRIVER_DELIVERY_USER_ID` unset to disable the read. To pilot, set it to one verified staging **user ID**, distinct from a client or driver profile ID. The user must have a current explicit Driver grant. Legacy preview sessions with no grant version are excluded.
+- Use an isolated test shipment with the granted driver profile in `captain_id`, the same branch and `CAPTAIN_ASSIGNED_STATUS` (5). The dispatch queue can assign a driver without changing status. Queue membership alone does not qualify. Never change a real shipment to exercise this check.
+- Expect HTTP 401 for a missing or invalid Driver session, including stale grants. Expect HTTP 404 when disabled, outside the selected account or outside assignment, branch or status scope. Test with the correct token and a second account. Verify the old token fails after revoking and granting again.
+- The staging proxy currently protects this path with Basic Auth. Before a phone pilot, deploy the reviewed build with the setting disabled and check the existing staff and mobile routes. Limit any proxy exception to the staging host, GET method and exact numeric delivery path. Verify unrelated endpoints still require Basic Auth.
+- Disable the pilot by removing the setting and refreshing staging configuration. Remove the pilot proxy exception if added. No data migration is required.

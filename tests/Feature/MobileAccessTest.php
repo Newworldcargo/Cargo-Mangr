@@ -6,6 +6,9 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Modules\Cargo\Entities\Client;
+use Modules\Cargo\Entities\Driver;
+use Modules\Cargo\Entities\Shipment;
+use Modules\Cargo\Services\ShipmentOperationAccessService;
 use Modules\Cargo\Services\BranchAccessService;
 use Spatie\Permission\Models\Permission;
 use Illuminate\Validation\ValidationException;
@@ -137,6 +140,115 @@ class MobileAccessTest extends TestCase
         $this->withToken($customer)->getJson('/api/v1/profile')->assertOk()->assertJsonPath('data.email', $this->user->email);
         $this->assertSame(4, (int) $this->user->refresh()->role);
         $this->assertSame($this->user->id, (int) $client->refresh()->user_id);
+    }
+
+    private function assignedDelivery(int $role = 4): array
+    {
+        $this->user = $this->identity($role);
+        if ($role === 4) {
+            Client::create(['name' => 'Customer', 'email' => $this->user->email,
+                'user_id' => $this->user->id, 'is_archived' => 0, 'code' => 987,
+                'responsible_mobile' => '+260970000000']);
+        }
+        app(MobileAccess::class)->decide($this->admin, $this->user->id, 'driver', $this->input());
+        $driver = Driver::where('user_id', $this->user->id)->sole();
+        $shipment = Shipment::create([
+            'code' => 'ASSIGNED', 'branch_id' => $this->branch->id, 'captain_id' => $driver->id,
+            'status_id' => Shipment::CAPTAIN_ASSIGNED_STATUS, 'type' => Shipment::DROPOFF,
+            'shipping_date' => now()->toDateString(),
+        ]);
+        $token = $this->login('driver')->assertOk()->json('data.access_token');
+        $this->withToken($token)->getJson('/api/v1/mobile/driver/auth/me')->assertOk();
+        return [$shipment, $token, '/api/v1/mobile/driver/deliveries/'.$shipment->id];
+    }
+
+    /** @dataProvider driverRoles */
+    public function test_driver_pilot_keeps_web_policy_and_limits_response(int $role): void
+    {
+        [$shipment, $token, $path] = $this->assignedDelivery($role);
+        $web = app(ShipmentOperationAccessService::class);
+        $this->assertSame($role === 5, $web->canOperate($this->user, $shipment, 'deliverd-shipments'));
+        $this->withToken($token)->getJson($path)->assertNotFound();
+        config(['mobile_staging.driver_delivery_user_id' => $this->user->id]);
+        $this->withToken($token)->getJson($path)->assertOk()->assertExactJson(['data' => [
+            'id' => $shipment->id, 'code' => 'ASSIGNED', 'status_id' => Shipment::CAPTAIN_ASSIGNED_STATUS,
+        ]]);
+        $this->assertSame($role, (int) $this->user->refresh()->role);
+        $this->assertSame($role === 5, $web->canOperate($this->user, $shipment, 'deliverd-shipments'));
+    }
+
+    public static function driverRoles(): array
+    {
+        return ['customer with driver grant' => [4], 'dedicated driver' => [5]];
+    }
+
+    public function test_driver_pilot_rechecks_assignment_branch_and_grant(): void
+    {
+        [$shipment, $token, $path] = $this->assignedDelivery();
+        config(['mobile_staging.driver_delivery_user_id' => $this->user->id]);
+        $this->getJson($path)->assertOk();
+        $other = Branch::create(['name' => 'Other', 'code' => 910, 'email' => 'other@example.test',
+            'user_id' => $this->identity(3)->id]);
+        $shipment->update(['status_id' => Shipment::DELIVERED_STATUS]);
+        $this->getJson($path)->assertNotFound();
+        $shipment->update(['status_id' => Shipment::CAPTAIN_ASSIGNED_STATUS, 'branch_id' => $other->id]);
+        $this->getJson($path)->assertNotFound();
+        $shipment->update(['branch_id' => $this->branch->id, 'captain_id' => null]);
+        $this->getJson($path)->assertNotFound();
+        $shipment->update(['captain_id' => Driver::where('user_id', $this->user->id)->value('id')]);
+        $this->getJson($path)->assertOk();
+        $access = app(MobileAccess::class);
+        foreach (['revoke', 'grant'] as $action) {
+            $access->decide($this->admin, $this->user->id, 'driver', [
+                'action' => $action, 'version' => $access->latest($this->user->id, 'driver')->id,
+            ] + $this->input());
+            $this->withToken($token)->getJson($path)->assertUnauthorized();
+        }
+        $new = $this->login('driver')->assertOk()->json('data.access_token');
+        $this->withToken($new)->getJson($path)->assertOk();
+        Driver::where('user_id', $this->user->id)->update(['is_archived' => 1]);
+        $this->getJson($path)->assertUnauthorized();
+    }
+
+    public function test_driver_pilot_rejects_password_change_and_logout(): void
+    {
+        [, $token, $path] = $this->assignedDelivery();
+        config(['mobile_staging.driver_delivery_user_id' => $this->user->id]);
+        $this->withToken($token)->getJson($path)->assertOk();
+        $this->postJson('/api/v1/mobile/driver/auth/logout')->assertNoContent();
+        $this->getJson($path)->assertUnauthorized();
+        $new = $this->login('driver')->assertOk()->json('data.access_token');
+        $this->withToken($new)->getJson($path)->assertOk();
+        $this->user->update(['password' => bcrypt('new-fixture')]);
+        $this->getJson($path)->assertUnauthorized();
+    }
+
+    public function test_driver_pilot_rejects_archived_branch_and_missing_profile(): void
+    {
+        [, $token, $path] = $this->assignedDelivery();
+        config(['mobile_staging.driver_delivery_user_id' => $this->user->id]);
+        $this->withToken($token)->getJson($path)->assertOk();
+        $this->branch->update(['is_archived' => 1]);
+        $this->getJson($path)->assertUnauthorized();
+        $this->branch->update(['is_archived' => 0]);
+        Driver::where('user_id', $this->user->id)->update(['user_id' => $this->identity(5)->id]);
+        $this->getJson($path)->assertUnauthorized();
+    }
+
+    public function test_driver_pilot_denies_other_apps_users_and_production(): void
+    {
+        [, $token, $path] = $this->assignedDelivery();
+        config(['mobile_staging.driver_delivery_user_id' => $this->admin->id]);
+        $this->getJson($path)->assertNotFound();
+        config(['mobile_staging.driver_delivery_user_id' => $this->user->id]);
+        $this->withToken('')->getJson($path)->assertUnauthorized();
+        app(MobileAccess::class)->decide($this->admin, $this->user->id, 'agent',
+            ['partner_organization' => 'Test partner'] + $this->input());
+        $agent = $this->login('agent')->assertOk()->json('data.access_token');
+        $this->withToken($agent)->getJson($path)->assertUnauthorized();
+        $this->withToken($token)->getJson($path)->assertOk();
+        $this->app->detectEnvironment(fn () => 'production');
+        $this->getJson($path)->assertNotFound();
     }
 
     public function test_staff_cannot_grant_and_impersonation_cannot_manage_access(): void

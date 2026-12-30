@@ -2,6 +2,7 @@
 
 // Explicit database account approval. Empty lists deny all access.
 return [
+    'driver_delivery_user_id' => env('NWC_STAGING_DRIVER_DELIVERY_USER_ID'),
     'verify' => [
         'account' => env('NWC_STAGING_VERIFY_ACCOUNT'),
         'token' => env('NWC_STAGING_VERIFY_TOKEN'),
