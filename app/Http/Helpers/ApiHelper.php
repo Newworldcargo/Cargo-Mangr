@@ -16,7 +16,7 @@ class ApiHelper{
             {
                 $user = User::where('remember_token',$token)->first();
 
-                if(!$user)
+                if (!$user || \Modules\Users\Services\ShipmentTeam::suspendedDriver($user))
                 {
                     return false;
                 }

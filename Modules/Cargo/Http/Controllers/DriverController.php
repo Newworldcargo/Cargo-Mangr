@@ -12,6 +12,7 @@ use Modules\Cargo\Entities\Driver;
 use Modules\Cargo\Entities\Branch;
 use Modules\Cargo\Entities\Mission;
 use App\Models\User;
+use Modules\Users\Services\ShipmentTeam;
 use Illuminate\Support\Facades\Storage;
 use Modules\Cargo\Http\Helpers\UserRegistrationHelper;
 use Modules\Users\Events\UserCreatedEvent;
@@ -26,6 +27,45 @@ class DriverController extends Controller
     public function __construct(AclRepository $aclRepository)
     {
         $this->aclRepo = $aclRepository;
+        if (app()->environment('staging', 'testing')) {
+            $this->middleware(function (Request $request, $next) {
+                $actor = $request->user();
+                $policy = app(ShipmentTeam::class);
+                $method = $request->route()->getActionMethod();
+                $id = $request->route('driver') ?? $request->route('id');
+                if ((int) $actor->role === 5 && in_array($method, ['show','profile','update'], true)) {
+                    abort_if(ShipmentTeam::suspendedDriver($actor), 403);
+                    $own = Driver::where('user_id', $actor->id)->where('is_archived', 0)->findOrFail($id);
+                    abort_if($request->filled('branch_id') && $request->branch_id != $own->branch_id, 403);
+                    return $next($request);
+                }
+                $action = match ($method) {
+                    'create','store' => 'create', 'edit','update' => 'edit',
+                    'destroy','multiDestroy' => 'delete', default => 'view',
+                };
+                abort_unless($policy->allows($actor, 'driver', $action), 403);
+                if ($method === 'store' && is_string($request->email) && filter_var(trim($request->email), FILTER_VALIDATE_EMAIL)) {
+                    $existing = ShipmentTeam::lookup($request->email);
+                    if ($existing) {
+                        return redirect()->route('shipment.team', 'link-driver')->with('driver_lookup', $existing->id);
+                    }
+                }
+                if (in_array($method, ['show','edit','update','destroy','multiDestroy'], true)) {
+                    $ids = $method === 'multiDestroy' ? $request->validate(['ids'=>'required|array','ids.*'=>'integer|distinct'])['ids'] : [$id];
+                    $drivers = Driver::whereKey($ids)->get();
+                    abort_unless($drivers->count() === count($ids), 404);
+                    foreach ($drivers as $driver) {
+                        $policy->check($actor, 'driver', $action, $driver->branch_id, User::find($driver->user_id));
+                        if ($action === 'edit' && $request->filled('branch_id')) {
+                            $policy->check($actor, 'driver', 'edit', (int) $request->branch_id);
+                            abort_if($driver->branch_id != $request->branch_id && app(\Modules\Users\Services\MobileAccess::class)
+                                ->latest($driver->user_id, 'driver'), 409, 'Review the linked mobile membership first.');
+                        }
+                    }
+                }
+                return $next($request);
+            })->except('ajaxGetDrivers');
+        }
         // check on permissions
         $this->middleware('user_role:1|0|3')->only('index','driversReport');
         $this->middleware('user_role:1|0|3|5')->only('show');
@@ -76,7 +116,9 @@ class DriverController extends Controller
                 'name' => __('cargo::view.add_driver'),
             ],
         ]);
-        if(auth()->user()->role == 3){
+        if (app()->environment('staging', 'testing') && (int) auth()->user()->role !== 5) {
+            $branches = app(ShipmentTeam::class)->branches(auth()->user());
+        } elseif(auth()->user()->role == 3){
             $branches = Branch::where('is_archived',0)->where('user_id',auth()->user()->id)->get();
         }else{
             $branches = Branch::where('is_archived',0)->get();
@@ -91,6 +133,11 @@ class DriverController extends Controller
      */
     public function store(DriverRequest $request)
     {
+        if (app()->environment('staging', 'testing')) {
+            app(ShipmentTeam::class)->submit($request, 'driver', null);
+            return redirect()->route('shipment.team', 'link-driver')->with('team_message', 'Driver pending independent approval.');
+        }
+
         $data = $request->only(['name', 'email', 'password', 'country_code' , 'responsible_mobile','responsible_name','national_id','branch_id']);
 
         $Userdata['name']     = $data['name'];
@@ -176,7 +223,9 @@ class DriverController extends Controller
             ],
         ]);
         $driver = Driver::findOrFail($id);
-        if(auth()->user()->role == 3){
+        if (app()->environment('staging', 'testing') && (int) auth()->user()->role !== 5) {
+            $branches = app(ShipmentTeam::class)->branches(auth()->user());
+        } elseif(auth()->user()->role == 3){
             $branches = Branch::where('is_archived',0)->where('user_id',auth()->user()->id)->get();
         }else{
             $branches = Branch::where('is_archived',0)->get();
@@ -280,6 +329,10 @@ class DriverController extends Controller
 
     public function ajaxGetDrivers(Request $request){
         if(isset($request->branch_id)){
+            if (app()->environment('staging', 'testing')) {
+                abort_unless(app(\Modules\Cargo\Services\BranchAccessService::class)
+                    ->shipmentBranchIdsFor($request->user())->contains((int) $request->branch_id), 403);
+            }
             $drivers = Driver::where('is_archived',0)->where('branch_id', $request->branch_id)->get();
             return response()->json($drivers);
         }

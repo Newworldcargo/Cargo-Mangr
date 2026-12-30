@@ -26,7 +26,9 @@ class MissionsController extends Controller
         $user = $apihelper->checkUser($request);
         if($user){
 
-            $driver = Driver::where('user_id',$user->id)->first();
+            $driver = Driver::where('user_id', $user->id)
+                ->when(app()->environment('staging', 'testing'), fn ($q) => $q->where('is_archived', 0))
+                ->firstOrFail();
             $missions = new Mission;
             $missions = $missions->where('captain_id', $driver->id);
 

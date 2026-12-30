@@ -23,6 +23,8 @@ if (\Illuminate\Support\Facades\Schema::hasTable('translations') && check_module
             
         Route::middleware('auth')->prefix(env('PREFIX_ADMIN', 'admin'))->group(function() {
             if (app()->environment('staging', 'testing')) {
+                Route::match(['get', 'post'], 'shipment-team/{team}', 'ShipmentTeamController@index')
+                    ->where('team', 'partners|link-driver')->name('shipment.team');
                 Route::get('mobile-applications/{id}/documents/{kind}', 'MobileApplicationController@download')
                     ->whereNumber('id')->name('users.applications.document');
                 Route::get('mobile-applications', 'MobileApplicationController@index')->name('users.applications');
@@ -42,6 +44,8 @@ if (\Illuminate\Support\Facades\Schema::hasTable('translations') && check_module
 }else{
     Route::middleware('auth')->prefix(env('PREFIX_ADMIN', 'admin'))->group(function() {
         if (app()->environment('staging', 'testing')) {
+            Route::match(['get', 'post'], 'shipment-team/{team}', 'ShipmentTeamController@index')
+                ->where('team', 'partners|link-driver')->name('shipment.team');
             Route::get('mobile-applications/{id}/documents/{kind}', 'MobileApplicationController@download')
                 ->whereNumber('id')->name('users.applications.document');
             Route::get('mobile-applications', 'MobileApplicationController@index')->name('users.applications');

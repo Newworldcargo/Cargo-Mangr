@@ -56,7 +56,7 @@ final class MobileStagingController
     {
         $user = app(PortalAccountIdentifier::class)->find($identifier);
         // Only approved staging staff, partners and drivers. Keep admin recovery on the web.
-        return $this->access->version($user, $role) !== null ? $user : null;
+        return $user && (int) $user->role !== User::ADMIN && $this->access->version($user, $role) !== null ? $user : null;
     }
 
     public function forgot(Request $request, string $role)

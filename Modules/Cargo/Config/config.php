@@ -139,9 +139,16 @@ return [
             'manage-drivers',
             'view-drivers',
             'create-drivers',
+            'approve-drivers',
+            'suspend-drivers',
             'edit-drivers',
             'delete-drivers',
             'export-table-drivers',
+        ],
+
+        'partners' => [
+            'manage-partners', 'view-partners', 'create-partners', 'edit-partners',
+            'approve-partners', 'suspend-partners', 'delete-partners',
         ],
 
         'delivery times' => [ // this group is required if you want add any module setting, because the permissions are created under this group with the same name (setting)

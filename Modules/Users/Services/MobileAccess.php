@@ -51,7 +51,7 @@ final class MobileAccess
             }
             $query = Staff::where('user_id', $user->id);
         } else {
-            if (!in_array((int) $user->role, [0, 2, 4, 5, User::MOBILE_APPLICANT], true)) {
+            if (!in_array((int) $user->role, [0, User::ADMIN, 2, 4, 5, User::MOBILE_APPLICANT], true)) {
                 return null;
             }
             $query = Driver::where('user_id', $user->id);
@@ -76,8 +76,12 @@ final class MobileAccess
         }
         $event = $this->latest($user->id, $app);
         if ($event) {
+            // A promotion must never activate an earlier grant for a privileged login.
+            if ((bool) $event->admin_confirmed !== ((int) $user->role === User::ADMIN)) {
+                return null;
+            }
             if ($app === 'agent' && isset($event->partner_organization)) {
-                return $event->granted && in_array((int) $user->role, [0, 2, 4, 5, User::MOBILE_APPLICANT], true)
+                return $event->granted && in_array((int) $user->role, [0, User::ADMIN, 2, 4, 5, User::MOBILE_APPLICANT], true)
                     && Branch::whereKey($event->branch_id)->where('is_archived', 0)->exists()
                     ? (int) $event->id : null;
             }
@@ -92,10 +96,12 @@ final class MobileAccess
             ->where('is_archived', 0)->exists()) ? 0 : null;
     }
 
-    public function decide(User $actor, int $target, string $app, array $input, bool $reviewed = false): void
+    public function decide(User $actor, int $target, string $app, array $input, bool $reviewed = false, bool $shipmentTeam = false): void
     {
-        $this->authorize($actor);
-        abort_if($actor->id === $target || !in_array($app, ['agent', 'driver'], true), 403);
+        if (!$shipmentTeam) {
+            $this->authorize($actor);
+        }
+        abort_if(((int) $actor->id === $target) || !in_array($app, ['agent', 'driver'], true), 403);
         $data = validator($input, [
             'action' => 'required|in:grant,revoke',
             'version' => 'required|integer|min:0',
@@ -104,17 +110,59 @@ final class MobileAccess
             'partner_organization' => 'nullable|string|max:120',
         ])->validate();
 
-        DB::transaction(function () use ($actor, $target, $app, $data, $input, $reviewed) {
+        DB::transaction(function () use ($actor, $target, $app, $data, $input, $reviewed, $shipmentTeam) {
             $user = User::lockForUpdate()->findOrFail($target);
             $previous = $this->latest($target, $app);
             abort_if((int) $data['version'] !== (int) ($previous->id ?? 0), 409, 'Access changed. Refresh and retry.');
             $grant = $data['action'] === 'grant';
-            if ($grant && (!$user->verified || !in_array((int) $user->role, [0, 2, 4, 5, User::MOBILE_APPLICANT], true))) {
+            $admin = (int) $user->role === User::ADMIN;
+            if ($shipmentTeam) {
+                validator($input, ['confirm_link' => 'accepted', 'identity_email' => 'required|string'])->validate();
+                abort_unless($user->email === $input['identity_email'], 409, 'Login changed. Look it up again.');
+                $status = $grant ? 'approved' : ($input['team_status'] ?? 'suspended');
+                abort_unless(in_array($status, ['approved', 'suspended', 'deactivated'], true), 422);
+                $operation = $grant ? 'approve' : ($status === 'suspended' ? 'suspend' : 'delete');
+                $scope = (int) ($grant ? $data['branch_id'] : ($previous->branch_id ?? $data['branch_id'] ?? 0));
+                app(ShipmentTeam::class)->check($actor, $app, $operation, $scope, $user);
+                if ($grant && ($previous->granted ?? false)) {
+                    abort_unless($app === 'agent' && !empty($input['amend']) && $previous->partner_organization
+                        && (int) $previous->branch_id === $scope, 409);
+                    if (DB::table('mobile_assignments')->where('agent_grant', $previous->id)->whereNotNull('active_shipment')->exists()) {
+                        throw ValidationException::withMessages(['access' => 'Finish active assignments before changing the partnership.']);
+                    }
+                }
+                if (!$grant) {
+                    abort_unless(($previous->granted ?? false) || ($app === 'driver' && !isset($previous->team_status))
+                        || ($status === 'deactivated' && ($previous->team_status ?? null) === 'suspended'), 409);
+                }
+                if ($admin) {
+                    validator($input, ['current_password' => 'required|string|current_password:web'])->validate();
+                }
+            } elseif (isset($previous->team_status) || DB::table('shipment_team_requests')
+                ->where('user_id', $target)->where('app', $app)->where('status', 'pending')->exists()) {
+                throw ValidationException::withMessages(['access' => 'Manage this membership in Shipment Team.']);
+            } elseif ($grant && $admin) {
+                throw ValidationException::withMessages(['access' => 'Confirm this administrator in Shipment Team.']);
+            }
+            if ($grant && (!$user->verified || !in_array((int) $user->role, [0, User::ADMIN, 2, 4, 5, User::MOBILE_APPLICANT], true))) {
                 throw ValidationException::withMessages(['access' => 'An eligible verified login is required.']);
             }
             $branch = $previous->branch_id ?? null;
             $profile = $previous->profile_id ?? null;
             $partner = $data['partner_organization'] ?? null;
+            if ($shipmentTeam && $app === 'driver') {
+                $driver = Driver::where('user_id', $target)->lockForUpdate()->first();
+                if (!$grant || $driver) {
+                    abort_unless($driver && (int) $driver->branch_id === $scope, 409);
+                    if ($driver->is_archived) {
+                        abort_unless(in_array($previous->team_status ?? null, ['suspended','deactivated'], true)
+                            && (int) $previous->profile_id === $driver->id, 409);
+                    }
+                    $driver->update(['is_archived' => !$grant]);
+                    $profile = $driver->id;
+                    $branch = $scope;
+                }
+            }
             if ($grant && $partner !== null) {
                 validator($input, ['confirm_link' => 'accepted'])->validate();
                 abort_unless($app === 'agent' && !empty(trim($partner)), 422);
@@ -147,7 +195,9 @@ final class MobileAccess
             }
             DB::table('mobile_access_events')->insert([
                 'user_id' => $target, 'app' => $app, 'granted' => $grant,
-                'partner_organization' => $grant ? $partner : null,
+                'team_status' => $status ?? null,
+                'admin_confirmed' => $grant && $admin,
+                'partner_organization' => $grant ? $partner : ($shipmentTeam ? ($previous->partner_organization ?? null) : null),
                 'profile_id' => $profile, 'branch_id' => $branch, 'actor_id' => $actor->id,
                 'reason' => $data['reason'], 'created_at' => now(),
             ]);

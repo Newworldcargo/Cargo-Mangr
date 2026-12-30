@@ -389,6 +389,7 @@ $user_role == $driver)
 
 @if (auth()->user()->can('manage-branches') ||
 auth()->user()->can('manage-customers') ||
+auth()->user()->can('manage-partners') ||
 auth()->user()->can('manage-drivers') ||
 $user_role == $admin ||
 $user_role == $branch)
@@ -493,6 +494,13 @@ $user_role == $branch)
         </li>
         @endif
 
+        @if(app(\Modules\Users\Services\ShipmentTeam::class)->allows(auth()->user(), 'agent', 'view'))
+        <li class="nav-item">
+            <a href="{{ route('shipment.team', 'partners') }}" class="nav-link {{ request()->is('*/shipment-team/partners') ? 'active' : '' }}">
+                <i class="fas fa-handshake"></i> <p>Agents &amp; Partners</p>
+            </a>
+        </li>
+        @endif
         <!-- Driver Menu -->
         @if (auth()->user()->can('manage-drivers') ||
         $user_role == $admin ||

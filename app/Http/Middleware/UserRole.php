@@ -18,6 +18,7 @@ class UserRole
     {
         $roles = explode('|', $roles);
         if (auth()->check() && (  in_array(auth()->user()->role, $roles) )) {
+            abort_if(\Modules\Users\Services\ShipmentTeam::suspendedDriver(auth()->user()), 403);
             return $next($request);
         }
         else{

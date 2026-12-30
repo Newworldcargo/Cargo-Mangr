@@ -11,6 +11,12 @@
 @endsection
 
 @section('content')
+    @if(app(\Modules\Users\Services\ShipmentTeam::class)->allows(auth()->user(), 'driver', 'view'))
+        <a class="btn btn-light mb-3" href="{{ route('shipment.team', 'link-driver') }}">Driver approvals &amp; suspensions</a>
+        @if(app(\Modules\Users\Services\ShipmentTeam::class)->allows(auth()->user(), 'driver', 'create'))
+            @include('users::adminLte.pages.users.team_lookup', ['team' => 'link-driver'])
+        @endif
+    @endif
 
     <!--begin::Card-->
     <div class="card">

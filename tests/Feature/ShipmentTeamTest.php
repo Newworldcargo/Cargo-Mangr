@@ -1,0 +1,196 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Modules\Cargo\Entities\Branch;
+use Modules\Cargo\Entities\Driver;
+use Modules\Cargo\Entities\Staff;
+use Modules\Users\Services\MobileAccess;
+use Tests\TestCase;
+
+class ShipmentTeamTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private User $admin;
+    private User $reviewer;
+    private Branch $branch;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->admin = $this->loginUser(1);
+        $this->reviewer = $this->loginUser(1);
+        $this->branch = Branch::create(['name'=>'Central','email'=>'branch@example.test','code'=>123,'user_id'=>$this->admin->id]);
+        $this->actingAs($this->admin);
+    }
+
+    private function loginUser(int $role): User
+    {
+        return User::create(['name'=>'Test user','email'=>uniqid().'@example.test','password'=>bcrypt('test-password'),'role'=>$role,'verified'=>true]);
+    }
+
+    private function input(User $user): array
+    {
+        return ['action'=>'submit','email'=>$user->email,'user_id'=>$user->id,'branch_id'=>$this->branch->id,
+            'confirm_link'=>1,'reason'=>'Verified identity','partner_organization'=>'Courier Ltd','country_code'=>'260',
+            'responsible_mobile'=>'977123456','responsible_name'=>'Owner','national_id'=>'test-only'];
+    }
+
+    private function decision(): array
+    {
+        return ['action'=>'approve','request_id'=>DB::table('shipment_team_requests')->max('id'),
+            'revision'=>1,'current_password'=>'test-password','reason'=>'Reviewed documents'];
+    }
+
+    public function test_admin_membership_requires_independent_confirmation_and_preserves_identity(): void
+    {
+        $password = $this->admin->password;
+        foreach (['link-driver'=>'driver','partners'=>'agent'] as $team=>$app) {
+            $url = route('shipment.team', $team);
+            $this->actingAs($this->admin)->post($url, ['action'=>'lookup','email'=>$this->admin->email])
+                ->assertOk()->assertSee('an admin user');
+            $input = $this->input($this->admin);
+            $this->postJson($url, ['confirm_link'=>0]+$input)->assertStatus(422);
+            $this->post($url, $input)->assertRedirect();
+            $this->postJson($url, $input)->assertStatus(422);
+            $this->assertNull(app(MobileAccess::class)->version($this->admin, $app));
+            $this->postJson($url, $this->decision())->assertForbidden();
+            $this->actingAs($this->reviewer)->get($url)->assertOk()->assertSee('Approve');
+            $this->postJson($url, ['current_password'=>'wrong']+$this->decision())->assertStatus(422);
+            $this->post($url, $this->decision())->assertRedirect();
+            $this->postJson($url, $this->decision())->assertStatus(409);
+            $this->get($url)->assertOk()->assertSee('Approved');
+            $version = app(MobileAccess::class)->version($this->admin, $app);
+            $this->assertNotNull($version);
+            $prefix = '/api/v1/mobile/'.$app.'/auth/';
+            $this->mock(\Modules\CustomerPortalApi\Services\Portal\PortalPasswordChallenge::class,
+                fn ($challenge) => $challenge->shouldNotReceive('send','consume'));
+            $this->postJson($prefix.'password/forgot',['identifier'=>$this->admin->email])->assertOk();
+            $this->postJson($prefix.'password/reset',['identifier'=>$this->admin->email,'code'=>'123456',
+                'password'=>'test-change','password_confirmation'=>'test-change'])->assertStatus(422);
+            $token = $this->postJson($prefix.'login',['identifier'=>$this->admin->email,'password'=>'test-password'])
+                ->assertOk()->json('data.access_token');
+            $this->withToken($token)->getJson($prefix.'me')->assertOk();
+            $this->post($url, ['action'=>'suspend','identity_email'=>$this->admin->email,'version'=>$version,
+                'current_password'=>'test-password']+$input)->assertRedirect();
+            $this->withToken($token)->getJson($prefix.'me')->assertUnauthorized();
+            $this->get($url)->assertOk()->assertSee('Suspended');
+            $this->assertSame($password, $this->admin->refresh()->password);
+            $this->assertEquals(1, $this->admin->role);
+        }
+        $this->assertDatabaseHas('drivers',['user_id'=>$this->admin->id,'is_archived'=>1]);
+        $this->assertDatabaseCount('users', 2);
+    }
+
+    public function test_staff_without_permissions_or_impersonating_cannot_mutate(): void
+    {
+        $url = route('shipment.team','partners');
+        $staff = $this->loginUser(0);
+        Staff::create(['user_id'=>$staff->id,'branch_id'=>$this->branch->id,'code'=>701,'responsible_mobile'=>'123456789']);
+        $input = $this->input($this->loginUser(4));
+        $this->actingAs($staff)->postJson($url,$input)->assertForbidden();
+        $this->postJson(route('drivers.store'),[])->assertForbidden();
+        $staff->givePermissionTo(['manage-partners','view-partners']);
+        $this->get($url)->assertOk();
+        $this->postJson($url,$input)->assertForbidden();
+        $staff->givePermissionTo('create-partners');
+        $this->postJson($url,['branch_id'=>98765]+$input)->assertForbidden();
+        $this->postJson($url,$this->input($this->admin))->assertForbidden();
+        $this->post($url,$input)->assertRedirect();
+        $this->postJson($url,$this->decision())->assertForbidden();
+        $this->actingAs($this->admin)->withSession(['impersonator_id'=>77])->postJson($url,$this->decision())->assertForbidden();
+        $this->assertDatabaseCount('mobile_access_events',0);
+    }
+
+    public function test_new_accounts_are_created_only_after_review_and_stale_edits_fail(): void
+    {
+        $url = route('shipment.team','partners');
+        $input = ['email'=>'new@example.test','user_id'=>0,'password'=>'new-password','password_confirmation'=>'new-password','name'=>'New Partner']+$this->input($this->admin);
+        $this->post($url,$input)->assertRedirect();
+        $this->assertDatabaseMissing('users',['email'=>$input['email']]);
+        $this->post($url,['action'=>'edit']+$this->decision()+$input)->assertRedirect();
+        $this->actingAs($this->reviewer)->postJson($url,$this->decision())->assertStatus(409);
+        $this->post($url,['revision'=>2]+$this->decision())->assertRedirect();
+        $this->assertDatabaseHas('users',['email'=>$input['email'],'role'=>6]);
+    }
+
+    public function test_duplicate_on_original_create_form_opens_confirmation_without_writing(): void
+    {
+        $url = route('shipment.team','link-driver');
+        $this->post(route('drivers.store'), ['email'=>$this->admin->email])->assertRedirect($url);
+        $this->get($url)->assertOk()->assertSee('an admin user');
+        $this->assertDatabaseCount('shipment_team_requests',0);
+        $this->assertDatabaseCount('drivers',0);
+    }
+
+    public function test_original_create_form_waits_for_approval_and_driver_can_be_restored(): void
+    {
+        $url = route('shipment.team','link-driver');
+        $input = ['email'=>'new@example.test','user_id'=>0,'password'=>'new-password','password_confirmation'=>'new-password','name'=>'New Driver']+$this->input($this->admin);
+        $this->post(route('drivers.store'),$input)->assertSessionHasNoErrors()->assertRedirect($url);
+        $this->assertDatabaseCount('drivers',0);
+        $this->actingAs($this->reviewer)->post($url,$this->decision())->assertSessionHasNoErrors()->assertRedirect();
+        $user = User::whereEmail($input['email'])->firstOrFail();
+        $driver = Driver::where('user_id',$user->id)->firstOrFail();
+        $version = app(MobileAccess::class)->version($user,'driver');
+        $this->post($url,['action'=>'deactivate','identity_email'=>$user->email,'version'=>$version]+$this->input($user))->assertRedirect();
+        $this->assertTrue((bool) $driver->refresh()->is_archived);
+        $this->assertTrue(\Modules\Users\Services\ShipmentTeam::suspendedDriver($user));
+        $this->actingAs($user)->get(route('drivers.show',$driver->id))->assertForbidden();
+        $this->actingAs($this->admin)->post($url,$this->input($user))->assertRedirect();
+        $this->actingAs($this->reviewer)->post($url,$this->decision())->assertSessionHasNoErrors()->assertRedirect();
+        $this->assertFalse((bool) $driver->refresh()->is_archived);
+        $this->assertFalse(\Modules\Users\Services\ShipmentTeam::suspendedDriver($user));
+        $this->assertDatabaseCount('drivers',1);
+        $this->assertNotEquals($version,app(MobileAccess::class)->version($user,'driver'));
+    }
+
+    public function test_rejection_cancel_and_promotion_do_not_grant_access(): void
+    {
+        $user = $this->loginUser(4);
+        $url = route('shipment.team','partners');
+        foreach (['reject','cancel','approve'] as $action) {
+            $this->actingAs($this->admin)->post($url,$this->input($user))->assertRedirect();
+            $this->actingAs($this->reviewer)->post($url,['action'=>$action]+$this->decision())->assertRedirect();
+            $this->assertSame($action === 'approve', app(MobileAccess::class)->version($user,'agent') !== null);
+        }
+        $user->update(['role'=>1]);
+        $this->assertNull(app(MobileAccess::class)->version($user,'agent'));
+    }
+
+    public function test_partner_edit_keeps_old_membership_until_separate_approval(): void
+    {
+        $url = route('shipment.team','partners');
+        $user = $this->loginUser(4);
+        $input = $this->input($user);
+        $this->post($url,$input)->assertRedirect();
+        $this->actingAs($this->reviewer)->post($url,$this->decision())->assertRedirect();
+        $access = app(MobileAccess::class);
+        $old = $access->version($user,'agent');
+        $this->actingAs($this->admin)->post($url,['action'=>'amend','version'=>$old,'partner_organization'=>'New organization']+$input)
+            ->assertSessionHasNoErrors()->assertRedirect();
+        $this->assertSame($old,$access->version($user,'agent'));
+        $this->actingAs($this->reviewer)->post($url,$this->decision())->assertSessionHasNoErrors()->assertRedirect();
+        $this->assertNotEquals($old,$access->version($user,'agent'));
+        $this->assertSame('New organization',$access->latest($user->id,'agent')->partner_organization);
+    }
+
+    public function test_pending_grant_cannot_be_bypassed_and_production_is_closed(): void
+    {
+        $url = route('shipment.team','partners');
+        $user = $this->loginUser(4);
+        $input = $this->input($user);
+        $this->post($url,$input)->assertRedirect();
+        $this->actingAs($this->reviewer)->postJson(route('users.mobile-access.store',[$user->id,'agent']),
+            ['action'=>'grant','version'=>0]+$input)->assertStatus(422);
+        app()->detectEnvironment(fn () => 'production');
+        $this->getJson($url)->assertForbidden();
+        $this->withSession(['_token' => 'csrf-test'])->withHeader('X-CSRF-TOKEN', 'csrf-test');
+        $this->postJson($url,$this->decision())->assertForbidden();
+        $this->assertDatabaseCount('mobile_access_events',0);
+    }
+}
