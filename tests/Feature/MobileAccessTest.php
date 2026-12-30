@@ -4,6 +4,10 @@ namespace Tests\Feature;
 
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Modules\Cargo\Entities\Client;
+use Modules\Cargo\Services\BranchAccessService;
+use Spatie\Permission\Models\Permission;
 use Illuminate\Validation\ValidationException;
 use Modules\Cargo\Entities\Branch;
 use Modules\Cargo\Services\ProfileDeletionService;
@@ -82,6 +86,57 @@ class MobileAccessTest extends TestCase
         }
         $this->login('agent')->assertOk();
         $this->assertDatabaseCount('mobile_access_events', 4);
+    }
+
+    public function test_mobile_grants_and_revocations_preserve_staff_permissions_and_branch_scope(): void
+    {
+        $group = DB::table('permission_groups')->insertGetId(['name' => 'mobile-compatibility']);
+        Permission::firstOrCreate(['name' => 'manage-dispatch', 'guard_name' => 'web'], ['permission_group_id' => $group]);
+        $this->user->givePermissionTo('manage-dispatch');
+        $branches = app(BranchAccessService::class);
+        $access = app(MobileAccess::class);
+        $password = $this->user->password;
+        foreach (['grant', 'revoke'] as $action) {
+            foreach (['agent', 'driver'] as $app) {
+                $version = $access->latest($this->user->id, $app)->id ?? 0;
+                $access->decide($this->admin, $this->user->id, $app,
+                    ['action' => $action, 'version' => $version] + $this->input());
+                $staff = $this->user->fresh();
+                $this->assertSame(User::STAFF, (int) $staff->role);
+                $this->assertSame($password, $staff->password);
+                $this->assertSame(['manage-dispatch'], $staff->getAllPermissions()->pluck('name')->all());
+                $this->assertSame([$this->branch->id], $branches->branchIdsFor($staff)->values()->all());
+            }
+        }
+    }
+
+    public function test_customer_retains_profile_and_partner_session_when_driver_access_is_revoked(): void
+    {
+        $this->user = $this->identity(4);
+        $client = Client::create(['name' => 'Customer', 'email' => $this->user->email,
+            'user_id' => $this->user->id, 'is_archived' => 0, 'code' => 987,
+            'responsible_mobile' => '+260970000000']);
+        $customer = $this->withHeader('X-NWC-Mobile-Client', '1')->postJson('/api/v1/auth/login',
+            ['identifier' => $this->user->email, 'password' => 'fixture'])
+            ->assertOk()->json('meta.mobileSession.token');
+        $this->assertNotEmpty($customer);
+        $access = app(MobileAccess::class);
+        $access->decide($this->admin, $this->user->id, 'agent',
+            ['partner_organization' => 'Test partner'] + $this->input());
+        $access->decide($this->admin, $this->user->id, 'driver', $this->input());
+        $agent = $this->login('agent')->assertOk()->json('data.access_token');
+        $driver = $this->login('driver')->assertOk()->json('data.access_token');
+        $this->withToken($customer)->getJson('/api/v1/mobile/driver/auth/me')->assertUnauthorized();
+        $this->withToken($driver)->getJson('/api/v1/mobile/driver/auth/me')->assertOk();
+        $access->decide($this->admin, $this->user->id, 'driver', [
+            'action' => 'revoke', 'version' => $access->latest($this->user->id, 'driver')->id,
+            'reason' => 'End driver assignment',
+        ]);
+        $this->withToken($driver)->getJson('/api/v1/mobile/driver/auth/me')->assertUnauthorized();
+        $this->withToken($agent)->getJson('/api/v1/mobile/agent/auth/me')->assertOk();
+        $this->withToken($customer)->getJson('/api/v1/profile')->assertOk()->assertJsonPath('data.email', $this->user->email);
+        $this->assertSame(4, (int) $this->user->refresh()->role);
+        $this->assertSame($this->user->id, (int) $client->refresh()->user_id);
     }
 
     public function test_staff_cannot_grant_and_impersonation_cannot_manage_access(): void
