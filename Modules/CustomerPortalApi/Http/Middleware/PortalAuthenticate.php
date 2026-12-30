@@ -32,7 +32,8 @@ class PortalAuthenticate
             Auth::guard('web')->setUser($bffUser);
         }
 
-        if (!Auth::guard('web')->check()) {
+        if (!Auth::guard('web')->check() || (app()->environment('staging')
+            && !\Modules\CustomerPortalApi\Services\Portal\StagingOtp::customer(Auth::guard('web')->user()))) {
             return $this->problem($request, 'UNAUTHENTICATED', 'A valid customer session is required.', 401);
         }
 

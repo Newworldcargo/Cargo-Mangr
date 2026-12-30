@@ -10,7 +10,7 @@
         <div class="card mb-3"><div class="card-body">
             <h2>{{ ucfirst($row->app) }} · {{ $row->kind }} · {{ str_replace('_', ' ', $row->status) }}</h2>
             <a href="{{ route('users.mobile-access', ['identity' => $row->user_id]) }}">{{ $row->name }} · {{ $row->email }}</a>
-            <p>{{ $row->phone_verified_at ? 'Applicant phone verified' : 'Phone verification required' }}</p>
+            <p>{{ $row->phone_verified_at ? 'Applicant phone verified' : ($row->email_binding ? 'Staging inbox confirmed. Phone unverified.' : 'Verification required') }}</p>
             @foreach($row->documents as $kind)
                 <a class="btn btn-link" href="{{ route('users.applications.document', [$row->id, $kind]) }}">Download {{ $kind }}</a>
             @endforeach

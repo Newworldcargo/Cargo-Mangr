@@ -37,12 +37,13 @@ function smokeRole(string $role, array $account): bool
     $password = $account['password'] ?? null;
     if (!is_string($email) || !filter_var($email, FILTER_VALIDATE_EMAIL) ||
         !is_string($password) || $password === '') {
-        return smokeCheck(false, "$role needs email and password in the synthetic account file");
+        return smokeCheck(false, "$role needs email and password in the protected account file");
     }
-    $id = DB::table('users')->where('email', $email)->where('verified', 1)->value('id');
-    if (!$id || !in_array((string) $id, config('mobile_staging.'.$role, []), true)) {
-        return smokeCheck(false, "$role account missing, unverified or outside staging allowlist");
+    $user = \App\Models\User::where('email', $email)->first();
+    if (app(\Modules\Users\Services\MobileAccess::class)->version($user, $role) === null) {
+        return smokeCheck(false, "$role account missing, unverified or not granted access");
     }
+    $id = $user->id;
     $login = smokeRequest($role, 'login', '', compact('email', 'password'));
     $token = $login->json('data.access_token');
     if ($login->status() !== 200 || !is_string($token) || !preg_match('/^[a-zA-Z0-9]{64}$/D', $token)) {

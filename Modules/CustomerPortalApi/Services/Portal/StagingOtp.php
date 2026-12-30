@@ -8,12 +8,17 @@ use RuntimeException;
 /** Staging-only mail transport. No global mail overrides, outbox or SMS. */
 final class StagingOtp
 {
+    public static function customer(User $user): bool
+    {
+        return (int) $user->role === 4 && self::approved($user);
+    }
+
     public static function approved(User $user): bool
     {
         if (!app()->environment('staging') || config('app.debug') ||
             rtrim((string) config('app.url'), '/') !== 'https://staging.newworldcargo.com' ||
             !in_array(config('mail.driver') ?? config('mail.default'), ['log', 'array'], true) ||
-            !in_array((int) $user->role, [2, 4, 5], true) || (int) $user->id <= 0) {
+            !in_array((int) $user->role, [2, 4, 5, User::MOBILE_APPLICANT], true) || (int) $user->id <= 0) {
             return false;
         }
         $accounts = config('mobile_staging.otp_users', []);
@@ -39,7 +44,7 @@ final class StagingOtp
     public static function deliver(User $user, string $code, string $purpose): void
     {
         if (!self::approved($user) || !preg_match('/^[0-9]{6}$/D', $code) ||
-            !in_array($purpose, ['password reset', 'account verification'], true)) {
+            !in_array($purpose, ['password reset', 'account verification', 'application verification'], true)) {
             throw new RuntimeException('Staging OTP recipient denied.');
         }
         $s = self::settings();

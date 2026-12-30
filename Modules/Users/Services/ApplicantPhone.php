@@ -32,13 +32,19 @@ final class ApplicantPhone
         return Cache::get(self::key($session, $phone).':verified');
     }
 
+    public static function available(int $id): bool
+    {
+        $config = config('mobile_staging.verify');
+        return app()->environment('staging', 'testing') && !config('app.debug')
+            && !empty($config['recipients'][$id])
+            && !empty($config['account']) && !empty($config['token'])
+            && preg_match('/^VA[a-f0-9]{32}$/iD', (string) $config['service']);
+    }
+
     public function challenge(int $id, string $session, string $phone, ?string $code): void
     {
         $config = config('mobile_staging.verify');
-        abort_unless(app()->environment('staging', 'testing') && !config('app.debug')
-            && ($config['recipients'][$id] ?? null) === $phone
-            && !empty($config['account']) && !empty($config['token'])
-            && preg_match('/^VA[a-f0-9]{32}$/iD', (string) $config['service']), 503, 'Phone verification unavailable.');
+        abort_unless(self::available($id) && $config['recipients'][$id] === $phone, 503, 'Phone verification unavailable.');
 
         $key = self::key($session, $phone);
         if ($code === null) {

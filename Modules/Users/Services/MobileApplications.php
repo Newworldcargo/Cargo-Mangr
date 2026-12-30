@@ -100,8 +100,12 @@ final class MobileApplications
         if (($old['applicant_phone'] ?? null) !== $phone || empty($row->phone_verified_at)) {
             $row->phone_verified_at = $phone ? ApplicantPhone::verifiedAt($session, $phone) : null;
         }
-        if ($submit && !$row->phone_verified_at) {
-            throw ValidationException::withMessages(['details.applicant_phone' => 'Verify this phone before submitting.']);
+        $binding = ApplicantEmail::binding($user);
+        if (!hash_equals($binding, (string) ($row->email_binding ?? ''))) {
+            $row->email_binding = ApplicantEmail::verified($user, $session) ? $binding : null;
+        }
+        if ($submit && !$row->phone_verified_at && !$row->email_binding) {
+            throw ValidationException::withMessages(['details.applicant_phone' => 'Verify by email or SMS before submitting.']);
         }
         if (isset($row->id) && $row->kind !== $kind) {
             DB::table('mobile_application_documents')->where('application_id', $row->id)->delete();
@@ -170,7 +174,7 @@ final class MobileApplications
         abort_unless($target, 404);
         abort_if((int) $target === (int) $actor->id, 403);
         DB::transaction(function () use ($id, $target, $actor, $data, $access) {
-            User::lockForUpdate()->findOrFail($target);
+            $user = User::lockForUpdate()->findOrFail($target);
             $row = DB::table('mobile_applications')->where('id', $id)->lockForUpdate()->first();
             abort_unless($row && in_array($row->status, self::PENDING, true)
                 && (int) $row->version === (int) $data['version'] && $row->status !== $data['decision'], 409);
@@ -179,7 +183,8 @@ final class MobileApplications
                 return;
             }
             $details = self::details($row);
-            if (!$row->phone_verified_at || ($row->app === 'driver' && ($details['licence_expiry'] ?? '') < today()->toDateString())) {
+            $emailConfirmed = hash_equals(ApplicantEmail::binding($user), (string) $row->email_binding);
+            if ((!$row->phone_verified_at && !$emailConfirmed) || ($row->app === 'driver' && ($details['licence_expiry'] ?? '') < today()->toDateString())) {
                 throw ValidationException::withMessages(['application' => 'Request changes for missing verification or an expired licence.']);
             }
             $access->decide($actor, $target, $row->app, [

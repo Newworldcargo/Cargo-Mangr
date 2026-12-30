@@ -10,6 +10,8 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Modules\CustomerPortalApi\Services\Portal\PortalAccountIdentifier;
 use Modules\Users\Services\ApplicantPhone;
+use Modules\Users\Services\ApplicantEmail;
+use Modules\CustomerPortalApi\Services\Portal\StagingOtp;
 use Modules\Users\Services\MobileAccess;
 use Modules\Users\Services\MobileApplications;
 
@@ -23,7 +25,13 @@ final class MobileApplicationController
 
     private function eligible(?User $user): bool
     {
-        return $user && $user->verified && in_array((int) $user->role, [0, 2, 4, 5, User::MOBILE_APPLICANT], true);
+        if (!$user || !$user->verified || !in_array((int) $user->role, [0, 2, 4, 5, User::MOBILE_APPLICANT], true)) {
+            return false;
+        }
+        // A staging database may include a production snapshot. Only explicitly
+        // enrolled identities and staging-created applicants may start onboarding.
+        return !app()->environment('staging') || StagingOtp::approved($user)
+            || (int) $user->role === User::MOBILE_APPLICANT;
     }
 
     private function key(string $role, string $token): string
@@ -78,6 +86,17 @@ final class MobileApplicationController
         return $user;
     }
 
+    public function email(Request $request, string $role, string $step, ApplicantEmail $emails)
+    {
+        $key = $this->key($role, (string) $request->bearerToken());
+        $session = Cache::get($key);
+        abort_unless($session, 401);
+        $user = $this->applicant($session, false);
+        $data = $request->validate(['code' => $step === 'check' ? 'required|string|digits:6' : 'prohibited']);
+        $emails->challenge($user, $key, $step === 'check' ? $data['code'] : null);
+        return response()->noContent();
+    }
+
     public function phone(Request $request, string $role, string $step, ApplicantPhone $phones)
     {
         $key = $this->key($role, (string) $request->bearerToken());
@@ -116,6 +135,12 @@ final class MobileApplicationController
             }
             return response()->json(['data' => [
                 'documents' => $row ? MobileApplications::documents($row->id) : [],
+                'verification_channels' => array_values(array_filter([
+                    StagingOtp::approved($user) ? 'email' : null,
+                    ApplicantPhone::available($user->id) ? 'sms' : null,
+                ])),
+                'email_confirmed' => ApplicantEmail::verified($user, $key)
+                    || hash_equals(ApplicantEmail::binding($user), (string) ($row->email_binding ?? '')),
                 'phone_verified' => !empty($row->phone_verified_at),
                 'app' => $role, 'active' => $active, 'status' => $row->status ?? 'new',
                 'version' => $row->version ?? 0, 'feedback' => $row->feedback ?? null,

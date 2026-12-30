@@ -7,7 +7,8 @@ Each app uses its own base path. Use `/api/v1/mobile/driver/onboarding` in Drive
 | Request | Fields | Result |
 | --- | --- | --- |
 | POST /session | identifier, password | A verified existing login can apply even without an app grant. Admin and branch identities are excluded. |
-| POST /register | name, email, password, invite | An invited synthetic user gets an applicant identity with no operational access. |
+| POST /email/send | None | Sends a code to the staging QA inbox, HTTP 204 |
+| POST /email/check | code | Confirms inbox access for this application session, HTTP 204 |
 | POST /phone/send | phone | Sends a verification code to the configured QA phone for this user, HTTP 204 |
 | POST /phone/check | phone, code | Verifies the applicant phone for this application session, HTTP 204 |
 | POST /documents | version, kind, file | Adds or replaces one document on an editable draft using multipart form data |
@@ -16,11 +17,23 @@ Each app uses its own base path. Use `/api/v1/mobile/driver/onboarding` in Drive
 | PUT /application | action, version, kind, details | New state after a save, submission or withdrawal |
 | DELETE /session | None | Ends the application session with HTTP 204 |
 
-The first two calls return `data.application_token` and `data.expires_in` in seconds. Use that bearer token for all subsequent calls. The token expires after 30 minutes and stops working after password rotation. Keep it separate from operational tokens. Never log the token, invite, verification code, password or submitted personal data.
+The session call returns `data.application_token` and `data.expires_in` in seconds. Use that bearer token for all subsequent calls. The token expires after 30 minutes and stops working after password rotation. Keep it separate from operational tokens. Never log the token, verification code, password or submitted personal data.
 
-Read the application first. The response has `data.app`, `active`, `status`, `version`, `kind`, `details`, `documents`, `phone_verified` and `feedback`. A new application starts at version 0. If active, use the app's normal auth login. The last application decision may remain approved after revocation. Check active for current eligibility.
+Read the application first. The response has `data.app`, `active`, `status`, `version`, `kind`, `details`, `documents`, `verification_channels`, `email_confirmed`, `phone_verified` and `feedback`. A new application starts at version 0. If active, use the app's normal auth login. The last application decision may remain approved after revocation. Check active for current eligibility.
 
-## Verify an applicant phone
+## Use an existing staging identity
+
+Use the Customer account identifier and password on each enabled app. An administrator may grant Agent and Driver access directly through Users → App access. This skips the application and all application verification steps. Check active before showing a wizard. A customer grant does not change the admin login. No application session may authorize an operational request.
+
+The staging Customer API and onboarding sessions require an enrolled database identity. Configure NWC_STAGING_OTP_USERS as a JSON map of approved user IDs to their exact login emails. Preserve the existing customer profile and password. Keep the general mail driver on log. Sensitive customer data copied from production must remain inaccessible to unenrolled users. The legacy invite registration path is not exposed through staging Nginx. Use the existing admin creation workflow to add identities.
+
+## Verify a self-service application
+
+Read verification_channels from GET /application. Choose **one** available channel. Use email when SMS is unavailable. For email, POST /email/send with an empty JSON object followed by POST /email/check with code as a six-digit string. The application session and app must match. Allow one minute between sends. Codes expire in ten minutes or after five incorrect attempts. Save or submit in the same session. Email confirmation records access to the configured QA inbox only. The server leaves the login email verification date and phone verification status unchanged.
+
+Approval remains a separate admin decision. A verified contact does not grant app access. The applicant must still provide a valid phone number. Direct admin grants do not send a code.
+
+### Optional SMS verification
 
 Use the applicant's own international number with a leading plus and 8 to 15 digits, without spaces. Zambian numbers use +260 followed by nine digits beginning with 6, 7 or 9. Pass the same number to both phone endpoints and in details.applicant_phone. Pass the code as a string to preserve leading zeroes. The server limits resends to once per minute per user. Complete the check within ten minutes. The provider may expire a code earlier.
 
@@ -28,7 +41,7 @@ Save or submit with the same application token after verification. A successful 
 
 ## Save and submit
 
-Use action `save` for incomplete drafts. Supply the entire current details object on every save. The server replaces the previous details. Use `submit` after verification and completion of the required fields. The example uses fictional details. Replace the phone with the approved test number. For example, an external Agent can submit the following payload.
+Use action `save` for incomplete drafts. Supply the entire current details object on every save. The server replaces the previous details. Use `submit` after verification and completion of the required fields. The example uses fictional details. Supply the applicant phone and complete either verification channel. For example, an external Agent can submit the following payload.
 
 ```json
 {
@@ -78,8 +91,8 @@ Top administrators use **Users → App access → Review mobile applications**. 
 
 ## Staging deployment
 
-1. Back up staging and inspect migration status. Confirm the staging device grants migration has run. Apply the pending 2026_12_30 migrations in order for access events, device versions, applications and application evidence. Refresh configuration and route caches. Use a persistent shared cache for onboarding sessions.
-2. Registration defaults to disabled. To test it, configure NWC_STAGING_APPLICATION_INVITES as nested JSON keyed by app, then lowercase email ending in @staging.example.test, with the SHA-256 hex digest of a unique 64-character random invitation as the value. Share the original privately with the tester. Remove unused invitations to cancel them. Each digest can be redeemed once. Use a password of 12 to 72 characters. This synthetic flow does not verify ownership of real inboxes or enroll anyone in OTP recovery.
-3. Use a dedicated [Twilio Verify service](https://www.twilio.com/docs/verify/api/verification-check) and set NWC_STAGING_VERIFY_ACCOUNT, NWC_STAGING_VERIFY_TOKEN and NWC_STAGING_VERIFY_SERVICE in staging only. Set NWC_STAGING_VERIFY_RECIPIENTS to a JSON object mapping synthetic user IDs to their approved international test phone numbers. Keep debug disabled. The delivery integration uses dedicated credentials, separate from general SMS and email settings. Without this configuration submissions are blocked, while drafts and direct admin provisioning remain available.
-4. Existing Nginx Basic Auth rules still apply. The current staging script does not exempt onboarding. Before device testing, arrange access for only the specific onboarding methods and paths above and keep the admin dashboard protected. Never embed staging Basic Auth credentials in apps.
-5. Run scripts/identity-regression.sh and scripts/identity-regression.sh --full in a disposable checkout. Verify the review workflow with synthetic data before connecting mobile builds. Do not enable staging routes or invitations in production.
+1. Back up staging and inspect migration status. Confirm that the staging device grants migration and the five 2026_12_30 migrations ran in order. Refresh configuration and route caches. Use a persistent shared cache.
+2. Enroll the intended staging logins and configure the dedicated NWC_STAGING_OTP_* settings. The approved QA inbox receives staging application and recovery codes. Use separate database grants for each operational app. Leave NWC_STAGING_AGENT_USER_IDS and NWC_STAGING_DRIVER_USER_IDS empty for database-only access.
+3. SMS is optional. To enable it use a dedicated [Twilio Verify service](https://www.twilio.com/docs/verify/api/verification-check) and set NWC_STAGING_VERIFY_ACCOUNT, NWC_STAGING_VERIFY_TOKEN and NWC_STAGING_VERIFY_SERVICE in staging only. Set NWC_STAGING_VERIFY_RECIPIENTS to a JSON object mapping user IDs to their approved international test phone numbers. Keep debug disabled.
+4. Exempt only the listed methods and paths on the staging hostname. Keep unknown routes, registration, and the admin dashboard protected. Never embed staging Basic Auth credentials in apps.
+5. Run scripts/identity-regression.sh and scripts/identity-regression.sh --full in a disposable checkout. Never put personal credentials into automated account reset fixtures. Test self-service applications using an enrolled account without an active grant. Use synthetic evidence for file uploads. Do not enable staging routes in production.

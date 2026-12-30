@@ -75,6 +75,8 @@ if (app()->environment('staging', 'testing')) {
     Route::prefix('v1/mobile/{role}/onboarding')->where(['role' => 'agent|driver'])->group(function () {
         Route::post('session', 'Api\MobileApplicationController@session')->middleware('throttle:5,1,application-session');
         Route::post('register', 'Api\MobileApplicationController@register')->middleware('throttle:5,1,application-register');
+        Route::post('email/{step}', 'Api\MobileApplicationController@email')
+            ->where('step', 'send|check')->middleware('throttle:10,10,application-email');
         Route::post('phone/{step}', 'Api\MobileApplicationController@phone')
             ->where('step', 'send|check')->middleware('throttle:10,10,application-phone');
         Route::match(['post', 'delete'], 'documents', 'Api\MobileApplicationController@application')

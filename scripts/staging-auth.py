@@ -49,6 +49,9 @@ def render(source, address):
            '    127.0.0.1 off;\n    ::1 off;\n    '+str(ip)+' off;\n}\n')
     rules = (BEGIN+'\n'+geo+'map "$host:$request_method:$request_uri" $nwc_staging_extra {\n'
              '    default "NWC Staging";\n'
+             r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/onboarding/(session|documents|email/(send|check)|phone/(send|check))(?:\?.*)?$ off;'+'\n'
+             r'    ~^staging\.newworldcargo\.com:(GET|PUT):/api/v1/mobile/(agent|driver)/onboarding/application(?:\?.*)?$ off;'+'\n'
+             r'    ~^staging\.newworldcargo\.com:DELETE:/api/v1/mobile/(agent|driver)/onboarding/(session|documents)(?:\?.*)?$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/auth/password/(forgot|reset)(?:\?.*)?$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/session(?:\?.*)?$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/auth/('+'|'.join(CUSTOMER)+r')(?:\?.*)?$ $nwc_staging_customer_gate;'+'\n'

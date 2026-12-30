@@ -100,6 +100,11 @@ class AuthController extends PortalController
         return $this->startCustomerSession($request, $user, $client, true);
     }
 
+    private function stagingCustomer($user): bool
+    {
+        return \Modules\CustomerPortalApi\Services\Portal\StagingOtp::customer($user);
+    }
+
     public function login(Request $request)
     {
         $validator = Validator::make($request->all(), [
@@ -113,6 +118,9 @@ class AuthController extends PortalController
 
         $identifier = trim($request->input('identifier'));
         $user = app(\Modules\CustomerPortalApi\Services\Portal\PortalAccountIdentifier::class)->find($identifier);
+        if (app()->environment('staging') && $user && !$this->stagingCustomer($user)) {
+            $user = null;
+        }
 
         if (!$user || !Hash::check($request->input('password'), $user->password)) {
             return $this->problem($request, 'UNAUTHENTICATED', 'The supplied credentials are invalid.', 401);
@@ -149,6 +157,9 @@ class AuthController extends PortalController
 
     public function register(Request $request)
     {
+        if (app()->environment('staging')) {
+            return $this->problem($request, 'VALIDATION_FAILED', 'Use the provisioned staging customer.', 422);
+        }
         $validator = Validator::make($request->all(), [
             'firstName' => ['required', 'string', 'min:2', 'max:80'],
             'lastName' => ['nullable', 'string', 'max:80'],
@@ -228,6 +239,9 @@ class AuthController extends PortalController
         }
 
         $user = Auth::guard('web')->user();
+        if (app()->environment('staging') && $user && !$this->stagingCustomer($user)) {
+            return $this->problem($request, 'UNAUTHENTICATED', 'A staging customer session is required.', 401);
+        }
         if (!$user) {
             return $this->problem($request, 'UNAUTHENTICATED', 'Your verification session has expired.', 401);
         }
@@ -252,6 +266,9 @@ class AuthController extends PortalController
     public function resendVerification(Request $request)
     {
         $user = Auth::guard('web')->user();
+        if (app()->environment('staging') && $user && !$this->stagingCustomer($user)) {
+            return $this->problem($request, 'UNAUTHENTICATED', 'A staging customer session is required.', 401);
+        }
         if (!$user) {
             return $this->problem($request, 'UNAUTHENTICATED', 'Your verification session has expired.', 401);
         }
@@ -273,6 +290,9 @@ class AuthController extends PortalController
 
         $identifier = strtolower(trim((string) $request->input('identifier')));
         $user = app(\Modules\CustomerPortalApi\Services\Portal\PortalAccountIdentifier::class)->find($identifier);
+        if (app()->environment('staging') && $user && !$this->stagingCustomer($user)) {
+            $user = null;
+        }
         $client = $user ? app(\Modules\CustomerPortalApi\Services\Portal\PortalCustomerAccess::class)->clientFor($user) : null;
         if ($user && $client) {
             try {
@@ -297,6 +317,9 @@ class AuthController extends PortalController
 
         $identifier = strtolower(trim((string) $request->input('identifier')));
         $user = app(\Modules\CustomerPortalApi\Services\Portal\PortalAccountIdentifier::class)->find($identifier);
+        if (app()->environment('staging') && $user && !$this->stagingCustomer($user)) {
+            $user = null;
+        }
         $client = $user ? app(\Modules\CustomerPortalApi\Services\Portal\PortalCustomerAccess::class)->clientFor($user) : null;
         if (!$user || !$client || !$user->verified) {
             return $this->problem($request, 'OTP_INVALID', 'The verification code is invalid.', 422);
@@ -326,6 +349,9 @@ class AuthController extends PortalController
         $validator = Validator::make($request->all(), ['password' => ['required', 'string']]);
         if ($validator->fails()) return $this->problem($request, 'VALIDATION_FAILED', 'A password is required.', 422, $validator->errors()->toArray());
         $user = Auth::guard('web')->user();
+        if (app()->environment('staging') && $user && !$this->stagingCustomer($user)) {
+            return $this->problem($request, 'UNAUTHENTICATED', 'A staging customer session is required.', 401);
+        }
         if (!$user || !Hash::check($request->input('password'), $user->password)) {
             return $this->problem($request, 'CURRENT_PASSWORD_INVALID', 'The current password is invalid.', 422);
         }
@@ -341,6 +367,9 @@ class AuthController extends PortalController
         ]);
         if ($validator->fails()) return $this->problem($request, 'VALIDATION_FAILED', 'Please correct the password fields.', 422, $validator->errors()->toArray());
         $user = Auth::guard('web')->user();
+        if (app()->environment('staging') && $user && !$this->stagingCustomer($user)) {
+            return $this->problem($request, 'UNAUTHENTICATED', 'A staging customer session is required.', 401);
+        }
         if (!$user || !Hash::check($request->input('currentPassword'), $user->password)) {
             return $this->problem($request, 'CURRENT_PASSWORD_INVALID', 'The current password is invalid.', 422);
         }

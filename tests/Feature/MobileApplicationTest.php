@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Modules\Cargo\Entities\Branch;
 use Modules\Users\Services\MobileAccess;
+use Modules\Users\Services\ApplicantEmail;
 use Tests\TestCase;
 
 class MobileApplicationTest extends TestCase
@@ -259,6 +260,50 @@ class MobileApplicationTest extends TestCase
         $this->deleteJson($base.'documents', ['version' => 5] + $data)->assertStatus(409);
         $this->actingAs($this->user)->get($url)->assertForbidden();
         $this->assertSame($file->get(), $this->actingAs($this->admin)->get($url)->assertOk()->getContent());
+    }
+
+    public function test_email_can_replace_sms_without_verifying_the_phone(): void
+    {
+        $mailer = new class extends ApplicantEmail {
+            public string $otp;
+            protected function deliver(User $user, string $code): void
+            {
+                $this->otp = $code;
+            }
+        };
+        app()->instance(ApplicantEmail::class, $mailer);
+        $url = self::BASE.'driver/onboarding/';
+        $this->withToken($this->sessionFor('driver', false));
+        $this->postJson($url.'email/send')->assertNoContent();
+        $this->postJson($url.'email/send')->assertStatus(429);
+        $this->postJson($url.'email/check', ['code' => '000000'])->assertStatus(422);
+        $this->postJson($url.'email/check', ['code' => $mailer->otp])->assertNoContent();
+        $this->postJson($url.'email/check', ['code' => $mailer->otp])->assertStatus(422);
+        $input = ['version' => 0, 'action' => 'submit', 'kind' => 'driver', 'details' => $this->driver()];
+        $this->putJson($url.'application', $input)->assertOk()
+            ->assertJsonPath('data.email_confirmed', true)->assertJsonPath('data.phone_verified', false);
+        $this->assertDatabaseCount('mobile_access_events', 0);
+        $this->actingAs($this->admin)->postJson($this->review(), $this->approval())->assertRedirect();
+        $this->assertNotNull(app(MobileAccess::class)->version($this->user, 'driver'));
+        $this->assertNull($this->user->refresh()->email_verified_at);
+        $this->assertNull(DB::table('mobile_applications')->value('phone_verified_at'));
+    }
+
+    public function test_staging_admits_only_provisioned_database_customers(): void
+    {
+        $this->app->detectEnvironment(fn () => 'staging');
+        config(['app.debug' => false, 'app.url' => 'https://staging.newworldcargo.com',
+            'mail.driver' => 'log', 'cache.default' => 'file', 'mobile_staging.otp_users' => []]);
+        $url = self::BASE.'driver/onboarding/session';
+        $input = ['identifier' => $this->user->email, 'password' => 'fixture'];
+        $this->postJson($url, $input)->assertUnauthorized();
+        config(['mobile_staging.otp_users' => [$this->user->id => $this->user->email]]);
+        $this->assertTrue(\Modules\CustomerPortalApi\Services\Portal\StagingOtp::customer($this->user));
+        $this->assertFalse(\Modules\CustomerPortalApi\Services\Portal\StagingOtp::customer($this->admin));
+        $token = $this->postJson($url, $input)->assertOk()->json('data.application_token');
+        $this->withToken($token)->getJson(self::BASE.'driver/onboarding/application')
+            ->assertOk()->assertJsonPath('data.verification_channels', ['email']);
+        $this->deleteJson($url)->assertNoContent();
     }
 
     public function test_registration_is_invite_bound_single_use_and_has_no_grant(): void
