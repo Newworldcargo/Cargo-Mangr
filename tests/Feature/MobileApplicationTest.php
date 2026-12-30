@@ -4,7 +4,9 @@ namespace Tests\Feature;
 
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Modules\Cargo\Entities\Branch;
 use Modules\Users\Services\MobileAccess;
@@ -35,16 +37,47 @@ class MobileApplicationTest extends TestCase
             'email' => uniqid().'@example.test', 'password' => bcrypt('fixture')]);
     }
 
-    private function sessionFor(string $app): string
+    private const PHONE = '+260977123456';
+
+    private function sessionFor(string $app, bool $verify = true): string
     {
-        return $this->postJson(self::BASE.$app.'/onboarding/session', [
+        $token = $this->postJson(self::BASE.$app.'/onboarding/session', [
             'identifier' => $this->user->email, 'password' => 'fixture',
         ])->assertOk()->json('data.application_token');
+        if ($verify) {
+            $this->verify($app, $token);
+        }
+        return $token;
+    }
+
+    private function verify(string $app, string $token): void
+    {
+        config(['app.debug' => false, 'mobile_staging.verify' => [
+            'account' => 'fake', 'token' => 'fake', 'service' => 'VA'.str_repeat('a', 32),
+            'recipients' => [$this->user->id => self::PHONE],
+        ]]);
+        $this->withToken($token);
+        Http::fake(function ($request) {
+            $send = str_ends_with($request->url(), '/Verifications');
+            if ($send) {
+                $this->assertSame(self::PHONE, $request['To']);
+            } else {
+                $this->assertSame('fake-sid', $request['VerificationSid']);
+            }
+            return Http::response(['status' => $send || $request['Code'] !== '123456' ? 'pending' : 'approved',
+                'sid' => 'fake-sid', 'to' => self::PHONE]);
+        });
+        $base = self::BASE.$app.'/onboarding/phone/';
+        $this->postJson($base.'send', ['phone' => self::PHONE])->assertNoContent();
+        $this->postJson($base.'check', ['phone' => self::PHONE, 'code' => '000000'])->assertStatus(422);
+        $this->postJson($base.'check', ['phone' => self::PHONE, 'code' => '123456'])->assertNoContent();
     }
 
     private function driver(): array
     {
-        return ['national_id' => 'private-identity', 'responsible_mobile' => '123456789',
+        return ['national_id' => 'private-identity', 'responsible_mobile' => '977123456',
+            'applicant_phone' => self::PHONE, 'licence_number' => 'TEST', 'licence_class' => 'B',
+            'licence_expiry' => today()->addYear()->toDateString(), 'fleet_reference' => 'QA',
             'responsible_name' => 'Test', 'country_code' => '260'];
     }
 
@@ -101,7 +134,8 @@ class MobileApplicationTest extends TestCase
         $url = self::BASE.'agent/onboarding/application';
         $this->withToken($this->sessionFor('agent'));
         $input = ['action' => 'submit', 'version' => 0, 'kind' => 'partner',
-            'details' => ['organization' => 'Agency', 'partner_reference' => 'ABC']];
+            'details' => ['organization' => 'Agency', 'partner_reference' => 'ABC',
+                'applicant_phone' => self::PHONE, 'national_id' => 'QA', 'service_area' => 'Lusaka', 'business_premises' => 'Office']];
         $this->putJson($url, ['details' => ['role' => 1] + $input['details']] + $input)->assertStatus(422);
         $this->putJson($url, $input)->assertOk();
         $this->actingAs($this->admin)->postJson($this->review(), $this->approval())->assertRedirect();
@@ -117,7 +151,8 @@ class MobileApplicationTest extends TestCase
     {
         $url = self::BASE.'agent/onboarding/application';
         $this->withToken($this->sessionFor('agent'))->putJson($url, ['action' => 'submit', 'version' => 0,
-            'kind' => 'staff', 'details' => ['staff_reference' => 'ABC']])->assertOk();
+            'kind' => 'staff', 'details' => ['staff_reference' => 'ABC', 'applicant_phone' => self::PHONE,
+                'national_id' => 'QA', 'service_area' => 'Lusaka']])->assertOk();
         $this->actingAs($this->admin)->postJson($this->review(), $this->approval())->assertStatus(422);
         $this->assertDatabaseCount('mobile_access_events', 0);
         $this->post(route('users.mobile-access.store', [$this->user->id, 'agent']), [
@@ -135,7 +170,7 @@ class MobileApplicationTest extends TestCase
         $this->putJson($url, ['action' => 'withdraw', 'version' => 1])->assertJsonPath('data.status', 'withdrawn');
         $this->deleteJson(self::BASE.'driver/onboarding/session')->assertNoContent();
         $this->getJson($url)->assertUnauthorized();
-        $this->withToken($this->sessionFor('driver'));
+        $this->withToken($this->sessionFor('driver', false));
         $this->user->update(['password' => bcrypt('different')]);
         $this->getJson($url)->assertUnauthorized();
     }
@@ -163,6 +198,67 @@ class MobileApplicationTest extends TestCase
         foreach ([$this->admin, $this->user] as $user) {
             $this->postJson($url, ['identifier' => $user->email, 'password' => 'fixture'])->assertUnauthorized();
         }
+    }
+
+    public function test_phone_is_required_bound_to_session_and_number_and_rate_limited(): void
+    {
+        $base = self::BASE.'driver/onboarding/';
+        $token = $this->sessionFor('driver', false);
+        $input = ['version' => 0, 'action' => 'submit', 'kind' => 'driver', 'details' => $this->driver()];
+        $this->withToken($token)->putJson($base.'application', $input)->assertJsonValidationErrors('details.applicant_phone');
+        $this->postJson($base.'phone/send', ['phone' => '12345'])->assertStatus(422);
+        $this->postJson($base.'phone/send', ['phone' => self::PHONE])->assertStatus(503);
+        $this->verify('driver', $token);
+        $this->postJson($base.'phone/send', ['phone' => self::PHONE])->assertStatus(429);
+        $this->postJson($base.'phone/check', ['phone' => self::PHONE, 'code' => '123456'])->assertStatus(422);
+        $this->postJson($base.'phone/send', ['phone' => '+260977123457'])->assertStatus(503);
+        Http::assertSentCount(3);
+        $this->withToken($this->sessionFor('driver', false))->putJson($base.'application', $input)->assertStatus(422);
+        $input['details']['applicant_phone'] = '+260977123457';
+        $this->withToken($token)->putJson($base.'application', $input)->assertStatus(422);
+    }
+
+    public function test_owner_phone_licence_and_vehicle_validation(): void
+    {
+        $url = self::BASE.'driver/onboarding/application';
+        $this->withToken($this->sessionFor('driver'));
+        $input = ['version' => 0, 'action' => 'submit', 'kind' => 'driver'];
+        foreach (['abc123456', '012345678', '12345', '9771234567'] as $bad) {
+            $this->putJson($url, $input + ['details' => ['responsible_mobile' => $bad] + $this->driver()])
+                ->assertJsonValidationErrors('details.responsible_mobile');
+        }
+        $details = $this->driver();
+        unset($details['fleet_reference']);
+        $this->putJson($url, $input + ['details' => $details])->assertJsonValidationErrors('details.vehicle_registration');
+        $details += ['vehicle_registration' => 'ABC', 'vehicle_type' => 'Van'];
+        $this->putJson($url, $input + ['details' => ['licence_expiry' => '2020-01-01'] + $details])
+            ->assertJsonValidationErrors('details.licence_expiry');
+        $this->putJson($url, $input + ['details' => $details])->assertOk()->assertJsonPath('data.phone_verified', true);
+        $this->travel(370)->days();
+        $this->actingAs($this->admin)->postJson($this->review(), $this->approval())->assertStatus(422);
+        $this->assertDatabaseCount('drivers', 0);
+    }
+
+    public function test_private_documents_are_versioned_and_only_downloadable_during_review(): void
+    {
+        $base = self::BASE.'driver/onboarding/';
+        $this->withToken($this->sessionFor('driver'));
+        $this->putJson($base.'application', ['action' => 'save', 'version' => 0, 'kind' => 'driver', 'details' => []])->assertOk();
+        $file = UploadedFile::fake()->image('identity.png', 10, 10);
+        $data = ['kind' => 'identity', 'version' => 1];
+        $this->postJson($base.'documents', ['file' => UploadedFile::fake()->createWithContent('fake.png', 'plain text')] + $data)
+            ->assertStatus(422);
+        $this->postJson($base.'documents', ['file' => $file] + $data)->assertOk()->assertJsonPath('data.documents', ['identity']);
+        $this->deleteJson($base.'documents', $data)->assertStatus(409);
+        $this->deleteJson($base.'documents', ['version' => 2] + $data)->assertOk()->assertJsonPath('data.documents', []);
+        $this->postJson($base.'documents', ['version' => 3, 'file' => $file] + $data)->assertOk();
+        $this->assertStringNotContainsString($file->get(), DB::table('mobile_application_documents')->value('ciphertext'));
+        $url = route('users.applications.document', [DB::table('mobile_applications')->value('id'), 'identity']);
+        $this->actingAs($this->admin)->get($url)->assertNotFound();
+        $this->putJson($base.'application', ['action' => 'submit', 'version' => 4, 'kind' => 'driver', 'details' => $this->driver()])->assertOk();
+        $this->deleteJson($base.'documents', ['version' => 5] + $data)->assertStatus(409);
+        $this->actingAs($this->user)->get($url)->assertForbidden();
+        $this->assertSame($file->get(), $this->actingAs($this->admin)->get($url)->assertOk()->getContent());
     }
 
     public function test_registration_is_invite_bound_single_use_and_has_no_grant(): void

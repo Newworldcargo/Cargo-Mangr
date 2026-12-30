@@ -38,7 +38,7 @@ class MobileAccessTest extends TestCase
     private function input(): array
     {
         return ['branch_id' => $this->branch->id, 'version' => 0, 'reason' => 'Reviewed test record',
-            'action' => 'grant', 'responsible_mobile' => '123456789', 'country_code' => '260',
+            'action' => 'grant', 'responsible_mobile' => '977123456', 'country_code' => '260',
             'responsible_name' => 'Test', 'national_id' => 'test-only', 'confirm_link' => 1];
     }
 

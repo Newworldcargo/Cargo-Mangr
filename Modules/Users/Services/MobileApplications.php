@@ -5,6 +5,7 @@ namespace Modules\Users\Services;
 use App\Models\User;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 final class MobileApplications
 {
@@ -47,7 +48,7 @@ final class MobileApplications
         }
     }
 
-    public function update(User $user, string $app, array $input): object
+    public function update(User $user, string $app, array $input, string $session): object
     {
         $data = validator($input, [
             'version' => 'required|integer|min:0',
@@ -65,21 +66,93 @@ final class MobileApplications
         abort_if(in_array($row->status, self::PENDING, true), 409);
         $kind = validator($input, ['kind' => $app === 'driver' ? 'required|in:driver' : 'required|in:staff,partner'])
             ->validate()['kind'];
-        $fields = match ($kind) {
-            'driver' => ['national_id' => 'max:100', 'country_code' => 'max:8',
-                'responsible_mobile' => 'min:5|max:30', 'responsible_name' => 'max:100'],
-            'staff' => ['staff_reference' => 'max:100'],
-            'partner' => ['organization' => 'max:120', 'partner_reference' => 'max:100'],
+        $fields = ['national_id' => 'max:100', 'applicant_phone' => ApplicantPhone::RULE] + match ($kind) {
+            'driver' => [
+                'country_code' => 'regex:/^\+?[1-9][0-9]{0,2}$/D', 'responsible_mobile' => 'regex:/^[0-9]{5,14}$/D',
+                'responsible_name' => 'max:100', 'licence_number' => 'max:64', 'licence_class' => 'max:32',
+                'licence_expiry' => ['date_format:Y-m-d', 'after_or_equal:today'],
+                'vehicle_registration' => 'max:32', 'vehicle_type' => 'max:64', 'fleet_reference' => 'max:100',
+            ],
+            'staff' => ['staff_reference' => 'max:100', 'service_area' => 'max:150'],
+            'partner' => ['organization' => 'max:120', 'partner_reference' => 'max:100',
+                'service_area' => 'max:150', 'business_premises' => 'max:500'],
         };
         $submit = $data['action'] === 'submit';
         $rules = ['details' => 'present|array:'.implode(',', array_keys($fields))];
         foreach ($fields as $key => $rule) {
-            $rules['details.'.$key] = ($submit ? 'required' : 'nullable').'|string|'.$rule;
+            $presence = $submit ? 'required' : 'nullable';
+            if ($submit && $kind === 'driver') {
+                $presence = match ($key) {
+                    'vehicle_registration' => 'required_without:details.fleet_reference|nullable',
+                    'vehicle_type' => 'required_with:details.vehicle_registration|nullable',
+                    'fleet_reference' => 'nullable',
+                    default => $presence,
+                };
+            }
+            $rules['details.'.$key] = array_merge(explode('|', $presence), ['string'], (array) $rule);
         }
         $details = validator($input, $rules)->validate()['details'];
+        if ($submit && $kind === 'driver') {
+            ApplicantPhone::validateOwner($details, 'details.');
+        }
+        $phone = $details['applicant_phone'] ?? null;
+        $old = isset($row->id) ? self::details($row) : [];
+        if (($old['applicant_phone'] ?? null) !== $phone || empty($row->phone_verified_at)) {
+            $row->phone_verified_at = $phone ? ApplicantPhone::verifiedAt($session, $phone) : null;
+        }
+        if ($submit && !$row->phone_verified_at) {
+            throw ValidationException::withMessages(['details.applicant_phone' => 'Verify this phone before submitting.']);
+        }
+        if (isset($row->id) && $row->kind !== $kind) {
+            DB::table('mobile_application_documents')->where('application_id', $row->id)->delete();
+        }
         $row->kind = $kind;
         $row->payload = Crypt::encryptString(json_encode($details, JSON_THROW_ON_ERROR));
         self::record($row, $user->id, $submit ? 'submitted' : 'draft');
+        return $row;
+    }
+
+    public static function documents(int $application): array
+    {
+        return DB::table('mobile_application_documents')->where('application_id', $application)
+            ->orderBy('kind')->pluck('kind')->all();
+    }
+
+    public function document(User $user, string $app, array $input, bool $remove): object
+    {
+        $row = self::find($user->id, $app);
+        abort_unless($row && in_array($row->status, ['draft', 'withdrawn', 'changes_requested', 'rejected'], true), 409);
+        $allowed = match ($row->kind) {
+            'driver' => 'identity,licence,vehicle',
+            'partner' => 'identity,business,premises',
+            'staff' => 'identity,employment',
+        };
+        $data = validator($input, [
+            'version' => 'required|integer|min:1', 'kind' => 'required|in:'.$allowed,
+            'file' => $remove ? 'prohibited' : 'required|file|max:1024|mimetypes:image/jpeg,image/png,application/pdf',
+        ])->validate();
+        abort_unless((int) $row->version === (int) $data['version'], 409);
+        $key = ['application_id' => $row->id, 'kind' => $data['kind']];
+        $documents = DB::table('mobile_application_documents');
+        if ($remove) {
+            abort_unless($documents->where($key)->delete(), 404);
+        } else {
+            $file = $data['file'];
+            $bytes = $file->get();
+            $mime = (new \finfo(FILEINFO_MIME_TYPE))->buffer($bytes);
+            $valid = match ($mime) {
+                'application/pdf' => str_starts_with($bytes, '%PDF-') && str_contains(substr($bytes, -1024), '%%EOF'),
+                'image/jpeg', 'image/png' => (@getimagesizefromstring($bytes)['mime'] ?? null) === $mime,
+                default => false,
+            };
+            if (!$valid) {
+                throw ValidationException::withMessages(['file' => 'Upload a valid JPEG, PNG or PDF.']);
+            }
+            $documents->updateOrInsert($key, [
+                'mime' => $mime, 'ciphertext' => Crypt::encryptString($bytes),
+            ]);
+        }
+        self::record($row, $user->id, 'draft');
         return $row;
     }
 
@@ -106,6 +179,9 @@ final class MobileApplications
                 return;
             }
             $details = self::details($row);
+            if (!$row->phone_verified_at || ($row->app === 'driver' && ($details['licence_expiry'] ?? '') < today()->toDateString())) {
+                throw ValidationException::withMessages(['application' => 'Request changes for missing verification or an expired licence.']);
+            }
             $access->decide($actor, $target, $row->app, [
                 'version' => $data['access_version'], 'action' => 'grant', 'reason' => $data['reason'],
                 'branch_id' => $data['branch_id'], 'confirm_link' => 1,

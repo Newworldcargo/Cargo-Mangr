@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Modules\CustomerPortalApi\Services\Portal\PortalAccountIdentifier;
+use Modules\Users\Services\ApplicantPhone;
 use Modules\Users\Services\MobileAccess;
 use Modules\Users\Services\MobileApplications;
 
@@ -70,26 +71,52 @@ final class MobileApplicationController
         return $this->issue($user, $role);
     }
 
+    private function applicant(array $session, bool $lock): User
+    {
+        $user = User::query()->when($lock, fn ($query) => $query->lockForUpdate())->find($session['id']);
+        abort_unless($this->eligible($user) && hash_equals($session['binding'], hash('sha256', $user->password)), 401);
+        return $user;
+    }
+
+    public function phone(Request $request, string $role, string $step, ApplicantPhone $phones)
+    {
+        $key = $this->key($role, (string) $request->bearerToken());
+        $session = Cache::get($key);
+        abort_unless($session, 401);
+        $user = $this->applicant($session, false);
+        $data = $request->validate([
+            'phone' => ['required', 'string', ApplicantPhone::RULE],
+            'code' => $step === 'check' ? 'required|string|regex:/^[0-9]{4,10}$/D' : 'prohibited',
+        ]);
+        $phones->challenge($user->id, $key, $data['phone'], $step === 'check' ? $data['code'] : null);
+        return response()->noContent();
+    }
+
     public function application(Request $request, string $role, MobileApplications $applications, MobileAccess $access)
     {
         $key = $this->key($role, (string) $request->bearerToken());
         $session = Cache::get($key);
         abort_unless($session, 401);
-        if ($request->isMethod('delete')) {
+        $documents = $request->routeIs('mobile.application.documents');
+        if (!$documents && $request->isMethod('delete')) {
             Cache::forget($key);
             return response()->noContent();
         }
-        return DB::transaction(function () use ($request, $role, $session, $applications, $access) {
-            $user = User::lockForUpdate()->find($session['id']);
-            abort_unless($this->eligible($user) && hash_equals($session['binding'], hash('sha256', $user->password)), 401);
+        return DB::transaction(function () use ($request, $role, $session, $applications, $access, $documents, $key) {
+            $user = $this->applicant($session, true);
             $active = $access->version($user, $role) !== null;
-            if ($request->isMethod('put')) {
+            if ($documents) {
                 abort_if($active, 409);
-                $row = $applications->update($user, $role, $request->all());
+                $row = $applications->document($user, $role, $request->all(), $request->isMethod('delete'));
+            } elseif ($request->isMethod('put')) {
+                abort_if($active, 409);
+                $row = $applications->update($user, $role, $request->all(), $key);
             } else {
                 $row = MobileApplications::find($user->id, $role);
             }
             return response()->json(['data' => [
+                'documents' => $row ? MobileApplications::documents($row->id) : [],
+                'phone_verified' => !empty($row->phone_verified_at),
                 'app' => $role, 'active' => $active, 'status' => $row->status ?? 'new',
                 'version' => $row->version ?? 0, 'feedback' => $row->feedback ?? null,
                 'kind' => $row->kind ?? null, 'details' => $row ? MobileApplications::details($row) : null,

@@ -35,7 +35,7 @@
                             @foreach($state['branches'] as $branch)<option value="{{ $branch->id }}">{{ $branch->name }}</option>@endforeach
                         </select>
                         @if($app === 'driver' && $needsDriver)
-                            @foreach(['national_id'=>'National ID','country_code'=>'Country calling code','responsible_mobile'=>'Mobile number','responsible_name'=>'Responsible person'] as $field => $label)
+                            @foreach(['national_id'=>'National ID','country_code'=>'Country calling code','responsible_mobile'=>'Owner mobile','responsible_name'=>'Owner name'] as $field => $label)
                                 <label for="{{ $field }}">{{ $label }}</label>
                                 <input class="form-control mb-2" id="{{ $field }}" name="{{ $field }}" required>
                             @endforeach

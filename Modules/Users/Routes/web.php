@@ -23,6 +23,8 @@ if (\Illuminate\Support\Facades\Schema::hasTable('translations') && check_module
             
         Route::middleware('auth')->prefix(env('PREFIX_ADMIN', 'admin'))->group(function() {
             if (app()->environment('staging', 'testing')) {
+                Route::get('mobile-applications/{id}/documents/{kind}', 'MobileApplicationController@download')
+                    ->whereNumber('id')->name('users.applications.document');
                 Route::get('mobile-applications', 'MobileApplicationController@index')->name('users.applications');
                 Route::post('mobile-applications/{id}', 'MobileApplicationController@review')->whereNumber('id')->name('users.applications.review');
                 Route::match(['get', 'post'], 'mobile-access', 'MobileAccessController@index')->name('users.mobile-access');
@@ -40,6 +42,8 @@ if (\Illuminate\Support\Facades\Schema::hasTable('translations') && check_module
 }else{
     Route::middleware('auth')->prefix(env('PREFIX_ADMIN', 'admin'))->group(function() {
         if (app()->environment('staging', 'testing')) {
+            Route::get('mobile-applications/{id}/documents/{kind}', 'MobileApplicationController@download')
+                ->whereNumber('id')->name('users.applications.document');
             Route::get('mobile-applications', 'MobileApplicationController@index')->name('users.applications');
             Route::post('mobile-applications/{id}', 'MobileApplicationController@review')->whereNumber('id')->name('users.applications.review');
             Route::match(['get', 'post'], 'mobile-access', 'MobileAccessController@index')->name('users.mobile-access');

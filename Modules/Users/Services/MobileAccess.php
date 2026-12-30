@@ -131,6 +131,7 @@ final class MobileAccess
                         'national_id' => 'required|string|max:100',
                         'responsible_name' => 'required|string|max:100',
                     ])->validate();
+                    ApplicantPhone::validateOwner($details);
                     unset($details['confirm_link']);
                     Branch::where('is_archived', 0)->lockForUpdate()->findOrFail($branch);
                     $driver = Driver::create($details + [
