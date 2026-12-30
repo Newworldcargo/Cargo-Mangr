@@ -240,6 +240,8 @@ def probe_browser():
                 'https://'+HOST+'/en/admin/login'), 'Expected Laravel login redirect on '+path)
     status,(_,form),challenge=request('/en/admin/login',browser=True)
     require(status==200 and form and not challenge,'Expected admin sign-in form')
+    status,_,challenge=request('/livewire/livewire.js?id=staging-check',browser=True)
+    require(status==200 and not challenge,'Expected dashboard Livewire script without Basic Auth')
 
 def probe():
     probe_browser()

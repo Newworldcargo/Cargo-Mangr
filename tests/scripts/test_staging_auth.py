@@ -108,11 +108,22 @@ class StagingRunnerTest(unittest.TestCase):
 
     def test_browser_probe_requires_laravel_login_and_rejects_open_dashboard(self):
         def browser(path, browser):
+            if path.startswith('/livewire/livewire.js?'):
+                return 200, ('', False), ''
             if path == '/en/admin/login':
                 return 200, ('', True), ''
             return 302, ('https://staging.newworldcargo.com/admin/login', False), ''
         with patch.dict(scope, request=browser):
             runner['probe_browser']()
+
+        def blocked_script(path, **kwargs):
+            if path.startswith('/livewire/'):
+                return 401, ('', False), 'Basic realm="NWC Staging"'
+            return browser(path, **kwargs)
+
+        with patch.dict(scope, request=blocked_script):
+            with self.assertRaises(runner['Stop']):
+                runner['probe_browser']()
         with patch.dict(scope, request=lambda path, browser: (200, ('', False), '') if path == '/admin/dashboard'
                         else (302, ('https://staging.newworldcargo.com/admin/login', False), '')):
             with self.assertRaises(runner['Stop']):
