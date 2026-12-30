@@ -208,28 +208,46 @@ def migration_report():
         if line.startswith(('PENDING ','PASS Registered','FAIL Registered','FAIL Migration')): print(line)
     require(p.returncode==0, 'Review migration status first. No migrations were applied.')
 
-def request(path, body=None, token=None, csrf=None):
+def request(path, body=None, token=None, csrf=None, browser=False):
     # Connect only to the local TLS virtual host. Never follow redirects.
     import socket
     conn = http.client.HTTPSConnection(HOST,timeout=15,context=ssl.create_default_context())
     conn._create_connection = lambda addr,*args,**kw: socket.create_connection(('127.0.0.1',443),timeout=15)
     headers={'X-NWC-Mobile-Client':'1','Accept':'application/json','Content-Type':'application/json'}
+    if browser: headers={'Accept':'text/html'}
     if token: headers['Authorization']='Bearer '+token
     if csrf: headers['X-CSRF-Token']=csrf
     try:
         conn.request('GET' if body is None else 'POST',path,None if body is None else json.dumps(body),headers)
         r=conn.getresponse()
         raw=r.read(65536)
+        if browser:
+            return r.status, (r.getheader('Location',''), b'type="password"' in raw), r.getheader('WWW-Authenticate','')
         is_json='application/json' in r.getheader('Content-Type','')
         return r.status, json.loads(raw) if is_json and raw else None, r.getheader('WWW-Authenticate','')
     finally:
         conn.close()
 
+def probe_browser():
+    status,_,challenge=request('/',browser=True)
+    if status==401 and 'NWC Staging' in challenge:
+        status,_,challenge=request('/admin',browser=True)
+        require(status==401 and 'NWC Staging' in challenge,'Expected legacy admin challenge')
+        return
+    for path in ('/','/admin','/admin/dashboard','/en/admin/dashboard'):
+        status,(location,_),challenge=request(path,browser=True)
+        require(status==302 and not challenge and location in ('https://'+HOST+'/admin/login',
+                'https://'+HOST+'/en/admin/login'), 'Expected Laravel login redirect on '+path)
+    status,(_,form),challenge=request('/en/admin/login',browser=True)
+    require(status==200 and form and not challenge,'Expected admin sign-in form')
+
 def probe():
-    for path in ('/','/admin',BASE+'readyz',BASE+'auth/login'):
+    probe_browser()
+    print('PASS Browser sign-in and protected admin access')
+    for path in (BASE+'readyz',BASE+'auth/login'):
         status,_,challenge=request(path)
         require(status==401 and 'NWC Staging' in challenge, 'Expected Basic protection on GET '+path)
-    print('PASS Basic protection on homepage, admin, readiness and wrong method')
+    print('PASS Basic protection on readiness and wrong method')
     status,_,challenge=request(BASE+'mobile/dispatch/assignments/1/location/request',{})
     require(status==401 and 'NWC Staging' in challenge, 'Expected Basic protection on dispatch location')
     print('PASS Basic protection on dispatch location')

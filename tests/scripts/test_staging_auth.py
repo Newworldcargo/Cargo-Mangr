@@ -106,6 +106,18 @@ class StagingRunnerTest(unittest.TestCase):
         self.assertIsNone(gate('GET', 'invoices/2/receipt-document'))
         self.assertIsNone(gate('POST', 'mobile/customer/assignments/1/actions'))
 
+    def test_browser_probe_requires_laravel_login_and_rejects_open_dashboard(self):
+        def browser(path, browser):
+            if path == '/en/admin/login':
+                return 200, ('', True), ''
+            return 302, ('https://staging.newworldcargo.com/admin/login', False), ''
+        with patch.dict(scope, request=browser):
+            runner['probe_browser']()
+        with patch.dict(scope, request=lambda path, browser: (200, ('', False), '') if path == '/admin/dashboard'
+                        else (302, ('https://staging.newworldcargo.com/admin/login', False), '')):
+            with self.assertRaises(runner['Stop']):
+                runner['probe_browser']()
+
     def test_no_implicit_removal_of_network_restrictions(self):
         source = 'map "$request_method:$request_uri" $nwc_staging_auth {\n    default "NWC Staging";\n}\n'
         with self.assertRaises(runner['Stop']):
