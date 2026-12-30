@@ -67,14 +67,19 @@
         #team_members .badge { font-size: .8rem; }
         #team-pending { margin-top: 1rem; scroll-margin-top: 6rem; overflow-wrap: anywhere; }
         @media (max-width: 767px) {
+            #team-roster .team-heading h3 { font-size: 1.2rem; font-weight: 600; }
             #team-roster .team-heading, #team-roster .card-header, #team-roster .card-body { padding-inline: 1rem; }
             #team-roster .card-title, #team-roster .card-title > div, #team-roster .card-toolbar,
             #team_members_custom_filter, #team_members_input_search { width: 100% !important; }
-            #team_members_custom_filter { gap: .4rem; margin-top: .5rem; }
-            #team_members_custom_filter .btn.m-1 { margin: 0 !important; padding-inline: .5rem; font-size: .875rem; }
+            #team_members_custom_filter { gap: .35rem; margin-top: .5rem; justify-content: space-between; }
+            #team_members_custom_filter .btn.m-1 { margin: 0 !important; padding-inline: .4rem; font-size: .85rem; min-height: 38px; }
+            #team_members_custom_filter .buttons-export-table svg,
+            #team_members_custom_filter > button[data-kt-menu-trigger] svg { display: none; }
             #team_members_custom_filter > a { flex: 1 0 100%; }
-            #team_members .team-contact { max-width: 47vw; }
+            #team_members .team-contact { max-width: 44vw; }
             #team_members_wrapper .dataTables_scrollHead th { font-size: .8rem; }
+            #team_members .team-contact span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            #team_members tbody td { vertical-align: middle; }
         }
     </style>
 @endsection

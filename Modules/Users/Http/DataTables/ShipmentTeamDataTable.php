@@ -18,7 +18,7 @@ final class ShipmentTeamDataTable extends DataTable
             Column::make('name')->title($app === 'agent' ? 'Agent' : 'Driver')->addClass('all')->responsivePriority(1),
             Column::make('branch')->title('Branch'),
             Column::make('membership')->title($app === 'agent' ? 'Organization' : 'Engagement'),
-            Column::make('status')->title('Status')->responsivePriority(2),
+            Column::make('status')->title('Status')->addClass('min-tablet-p')->responsivePriority(2),
             Column::computed('action')->title(__('view.action'))->addClass('text-center not-export')->responsivePriority(1),
         ];
         return $this->builder()->setTableId('team_members')->columns($columns)
