@@ -83,8 +83,19 @@ class MobileOperationsTest extends TestCase
             ->assertJsonPath('data.revision', 1)->assertJsonPath('data.available', true);
     }
 
-    public function test_native_booking_enters_staff_review_and_dispatch_before_mobile_confirmation(): void
+    public function bookingPricing(): array
     {
+        return ['staff price'=>[false], 'signed local quote'=>[true]];
+    }
+
+    /** @dataProvider bookingPricing */
+    public function test_native_booking_enters_staff_review_and_dispatch_before_mobile_confirmation(bool $priced): void
+    {
+        if ($priced) {
+            \Modules\Cargo\Entities\ShipmentSetting::create(['key'=>'mobile_pricing_local_advance_enabled','value'=>'1']);
+            config(['customerportalapi.booking_pricing.services.local.base_fee'=>55,
+                'customerportalapi.booking_pricing.services.local.per_km'=>6]);
+        }
         $country = Country::create(['name' => 'Zambia', 'iso3' => 'ZMB', 'iso2' => 'ZM',
             'latitude' => 0, 'longitude' => 0, 'covered' => 1]);
         State::create(['name' => 'Lusaka', 'country_id' => $country->id, 'covered' => 1]);
@@ -113,15 +124,98 @@ class MobileOperationsTest extends TestCase
         // Staff approval remains an external prerequisite to dispatch.
         $this->shipment->update(['status_id' => Shipment::APPROVED_STATUS]);
         app(ShipmentDispatchService::class)->send($this->admin, $this->shipment->id, Driver::sole()->id);
-        $this->id = $this->offer();
+        $this->withSession(['_token'=>$this->csrf]);
+        session()->save();
+        $this->withCredentials()->withCookie(config('session.cookie'),session()->getId());
+        $store = route('shipments.dispatch.store',$this->shipment->id);
+        $screen = route('shipments.dispatch.index',['mobile'=>$this->shipment->id]);
+        $summary = app(\Modules\CustomerPortalApi\Services\ShipmentPaymentSummary::class)->forShipment($this->shipment);
+        $this->assertFalse($summary['canPrepareCheckout']);
+        $this->assertSame('ZMW',$summary['total']['currency']);
+        $this->assertSame((int) round($booking->quoted_amount*100),$summary['total']['amountMinor']);
+        $this->assertNull(app(\Modules\CustomerPortalApi\Services\CustomerShipmentBill::class)->quote($this->shipment));
+        $this->actingAs($this->admin)->get($screen)->assertOk()->assertSee('Issue invoice');
+        $price = $priced ? $booking->quoted_amount : '100.00';
+        $this->assertGreaterThan(0,(float) $price);
+        $issue = ['mobile_action'=>'bill','price'=>$price,'confirm'=>1];
+        $offer = ['mobile_action'=>'offer','last_job'=>0,'driver_id'=>Driver::sole()->id,'agent'=>$this->agent->id,
+            'position'=>1,'minutes'=>30,'revision'=>(int) $this->shipment->fresh()->revision];
+        $this->postJson($store,$offer)->assertStatus(409);
+        $this->actingAs($this->driver)->postJson($store,$issue)->assertForbidden();
+        $this->actingAs($this->admin);
+        if ($priced) $this->postJson($store,['price'=>'1.00']+$issue)->assertUnprocessable();
+        $this->post($store,$issue)->assertSessionHasNoErrors()->assertRedirect($screen);
+        $this->postJson($store,$issue)->assertUnprocessable();
+        $bill = \App\Models\Transxn::sole();
+        $this->postJson($store,$offer)->assertStatus(409);
+        config(['customerportalapi.payment_provider'=>'lipila','lipila.base_url'=>'https://api.lipila.dev',
+            'lipila.callback_url'=>'https://staging.newworldcargo.com/api/v1/payments/lipila/webhook','lipila.enabled'=>true,
+            'lipila.secret_key'=>'fixture','lipila.webhook_secret'=>base64_encode(random_bytes(32))]);
+        Http::fake(function ($request) use ($price) {
+            if (isset($request['channels'])) $this->published[] = $request->data();
+            if (isset($request['channels'])) return Http::response(['result'=>['responses'=>array_fill(0,count($request['channels']),['result'=>[]])]]);
+            return Http::response(['referenceId'=>$request['referenceId'],'status'=>'Successful',
+                'amount'=>$price,'currency'=>'ZMW','type'=>'Collection']);
+        });
+        $this->withToken($this->tokens['customer'])->getJson('/api/v1/payments/invoices/'.$bill->id.'/checkout')
+            ->assertOk()->assertJsonPath('data.methods',['mobile-money']);
+        $this->postJson('/api/v1/payments/intents',['invoiceId'=>$bill->id,'method'=>'mobile-money','phone'=>'0977000000',
+            'idempotencyKey'=>(string) \Illuminate\Support\Str::uuid()])->assertCreated()->assertJsonPath('data.status','succeeded');
+        $this->fund($this->terms('agent',['mode'=>'fixed','fee'=>500,'commission_bps'=>1000]),1000);
+        $this->terms('driver',['mode'=>'exempt','engagement'=>'internal','minimum'=>0,'commission'=>250]);
+        $this->actingAs($this->admin);
+        DB::table('shipment_payment_receipts')->where('shipment_id',$this->shipment->id)->update(['refunded'=>true]);
+        $this->postJson($store,$offer)->assertStatus(409);
+        DB::table('shipment_payment_receipts')->where('shipment_id',$this->shipment->id)->update(['refunded'=>false]);
+        $this->get($screen)->assertOk()->assertSee('Send mobile offer');
+        $this->post($store,$offer)->assertSessionHasNoErrors()->assertRedirect($screen);
+        $this->postJson($store,$offer)->assertStatus(409);
+        $this->get(route('shipments.dispatch.index'))->assertOk()->assertSee('Mobile · Agent offer');
+        $this->id = DB::table('mobile_assignments')->where('shipment_id',$this->shipment->id)->sole()->id;
         $this->ready('agent');
         $this->ready('driver');
-        foreach (['agent:accept', 'driver:accept', 'agent:collect', 'agent:release', 'driver:receive', 'driver:present'] as $i => $step) {
-            [$role, $action] = explode(':', $step);
-            $this->action($role, $action, $i + 1, $this->shipment->code)->assertOk();
+        $estimate = $this->send('agent','GET','assignments')->assertOk()->json('data.items');
+        $estimate = collect($estimate)->firstWhere('id',$this->id)['floatQuote'];
+        $this->send('agent','POST',"assignments/$this->id/actions",['revision'=>1,'action'=>'accept','float'=>$estimate])->assertOk();
+        $this->send('agent','GET','wallet')->assertJsonPath('data.reservedMinor',500);
+        $this->action('driver','accept',2)->assertOk();
+        foreach (['agent:collect','agent:release','driver:receive'] as $i=>$step) {
+            [$role,$action] = explode(':',$step);
+            $this->action($role,$action,$i+3,$this->shipment->code)->assertOk();
         }
-        $this->send('customer', 'POST', "assignments/{$this->id}/confirm", ['received' => true, 'revision' => 7])->assertOk();
-        $this->getJson('/api/v1/shipments/'.$this->shipment->id)->assertOk()->assertJsonPath('data.status', 'delivered');
+        $this->configureRealtime();
+        $this->send('driver','POST','current-stop/start',['assignmentId'=>$this->id,'revision'=>6])->assertOk();
+        $path = "assignments/$this->id/location";
+        $requestId = $this->send('customer','POST',"$path/request")->assertOk()->json('data.requestId');
+        $this->send('driver','POST',"$path/reply",compact('requestId')+['decision'=>'share','consent'=>true,
+            'latitude'=>-15.4162,'longitude'=>28.3074,'capturedAt'=>now()->timestamp,'accuracyMeters'=>12,'foreground'=>true])->assertOk();
+        $this->send('customer','POST',"$path/read",['envelope'=>$this->published[1]['data']['envelope']])->assertOk()->assertJsonPath('data.longitude',28.307);
+        $this->action('driver','present',6,$this->shipment->code)->assertOk();
+        for ($i=0;$i<2;$i++) $this->send('customer','POST',"assignments/$this->id/confirm",['received'=>true,'revision'=>7])->assertOk();
+        $this->send('customer','POST',"$path/request")->assertNotFound();
+        $this->getJson('/api/v1/shipments/'.$this->shipment->id)->assertOk()->assertJsonPath('data.status','delivered');
+        $this->send('driver','GET','wallet')->assertJsonPath('data.pendingCommissionMinor',250);
+        $this->send('agent','GET','wallet')->assertJsonPath('data.reservedMinor',0)->assertJsonPath('data.availableMinor',500)
+            ->assertJsonPath('data.pendingCommissionMinor',$estimate['commissionMinor']);
+        $this->assertDatabaseCount('shipment_payment_receipts',1);
+        $this->actingAs($this->admin)->get($screen)->assertOk()->assertSee('Delivered')->assertSee('Accepted terms')->assertDontSee('Send mobile offer');
+    }
+
+    public function test_dispatch_protects_active_driver_and_rechecks_after_expiry(): void
+    {
+        $service = app(ShipmentDispatchService::class);
+        $other = Driver::create(['name'=>'Other driver','email'=>'second@example.test','user_id'=>$this->admin->id,
+            'code'=>903,'branch_id'=>$this->shipment->branch_id]);
+        try {
+            $service->send($this->admin,$this->shipment->id,$other->id);
+            $this->fail('A mobile assignment must not lose its driver.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertArrayHasKey('driver_id',$e->errors());
+        }
+        $this->assertNotEquals($other->id,$this->shipment->fresh()->captain_id);
+        $this->travel(31)->minutes();
+        $service->send($this->admin,$this->shipment->id,$other->id);
+        $this->assertEquals($other->id,$this->shipment->fresh()->captain_id);
     }
 
     public function test_dispatch_to_customer_confirmation_and_receipts(): void

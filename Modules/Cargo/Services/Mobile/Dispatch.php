@@ -37,15 +37,20 @@ final class Dispatch
         // Mission and consignment transitions have their own accounting and status rules.
         return Shipment::query()->whereNull('mission_id')
             ->when(Schema::hasColumn('shipments', 'consignment_id'), fn ($q) => $q->whereNull('consignment_id'))
-            ->where('is_flagged', 0)->where('amount_to_be_collected', 0)
+            ->where('is_flagged', 0)
+            ->where(fn ($q) => $q->where('amount_to_be_collected',0)
+                ->orWhere(fn ($local) => $local->where('booking_source','online_booking')
+                    ->whereExists(fn ($b) => $b->selectRaw('1')->from('online_booking_requests as ob')
+                        ->whereColumn('ob.shipment_id','shipments.id')->where('ob.service','local')
+                        ->whereColumn('ob.quoted_amount','shipments.amount_to_be_collected'))))
             ->whereNotNull('shipments.client_id')->whereNotNull('captain_id');
     }
 
-    public function offer(int $shipment, int $agent, int $driver, int $position, int $minutes): int
+    public function offer(int $shipment, int $agent, int $driver, int $position, int $minutes, ?User $actor = null, ?int $revision = null, ?int $lastJob = null): int
     {
         abort_unless(StagingDeviceGrant::enabled(), 404);
         abort_if($agent === $driver || $minutes < 1 || $minutes > 1440 || $position < 1, 422);
-        return DB::transaction(function () use ($shipment, $agent, $driver, $position, $minutes) {
+        return DB::transaction(function () use ($shipment, $agent, $driver, $position, $minutes, $actor, $revision, $lastJob) {
             $a = Operator::current($agent, 'agent');
             $d = Operator::current($driver, 'driver');
             $s = self::eligible()->whereKey($shipment)->where('branch_id', $a->grant->branch_id)
@@ -54,6 +59,13 @@ final class Dispatch
                 && app(ShipmentDispatchService::class)->eligible($s)
                 && (int) $s->status_id !== Shipment::RECIVED_STATUS && !in_array(strtolower(trim((string) $s->reciver_address)), ['', 'not provided', '-'], true)
                 && preg_match('~^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$~D', (string) $s->code), 409);
+            if ($actor) {
+                abort_unless(app(ShipmentDispatchService::class)->canManage($actor,$s)
+                    && !app(\Modules\Users\Services\ImpersonationService::class)->isActive(),403);
+                $latest = DB::table('mobile_assignments')->where('shipment_id',$shipment)->latest('id')->lockForUpdate()->value('id');
+                abort_unless((int) $s->revision === $revision && (int) $latest === $lastJob,409,'Shipment changed. Refresh dispatch.');
+            }
+            abort_unless(LocalDeliveryBill::cleared($s),409,'Confirm payment before offering this delivery.');
             $dispatch = ShipmentDispatchEntry::where('shipment_id', $shipment)->lockForUpdate()->firstOrFail();
             $customer = Client::whereKey($s->client_id)->where('is_archived', 0)->value('user_id');
             abort_if(!$customer || in_array((int) $customer, [$agent, $driver], true), 409);
@@ -77,7 +89,7 @@ final class Dispatch
                 'created_at' => now(), 'updated_at' => now(),
             ]);
             $job = DB::table('mobile_assignments')->find($id);
-            $this->record($job, 'dispatch', null, 'offer', 'agent_offer', now()->addMinutes($minutes));
+            $this->record($job, 'dispatch', $actor?->id, 'offer', 'agent_offer', now()->addMinutes($minutes));
             return $id;
         }, 3);
     }
@@ -131,6 +143,9 @@ final class Dispatch
             && in_array($action, self::actions($job, $role), true), 409, 'Refresh the assignment.');
 
         $s = $this->lockShipment($job);
+        if ($action === 'accept' || $action === 'collect') {
+            abort_unless(LocalDeliveryBill::cleared($s),409,'Dispatch must verify payment before collection.');
+        }
         if ($action === 'accept') {
             if ($role === 'agent') {
                 $driver = DB::table('mobile_access_events')->find($job->driver_grant);

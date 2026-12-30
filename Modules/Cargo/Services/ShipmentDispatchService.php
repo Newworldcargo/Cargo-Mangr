@@ -47,6 +47,11 @@ class ShipmentDispatchService
             $oldDriver = $shipment->captain_id;
             // An empty choice retains any existing assignment; missions own their driver changes.
             if ($driverId && (int) $oldDriver !== $driverId) {
+                if (\Modules\CustomerPortalApi\Services\Portal\StagingDeviceGrant::enabled()
+                    && DB::table('mobile_assignments')->where('active_shipment',$shipment->id)
+                        ->where(fn ($q) => $q->whereNull('expires_at')->orWhere('expires_at','>',now()))->exists()) {
+                    throw ValidationException::withMessages(['driver_id'=>'Resolve the active mobile assignment before changing drivers.']);
+                }
                 if ($shipment->mission_id) {
                     throw ValidationException::withMessages(['driver_id' => 'Change this driver through the assigned mission.']);
                 }

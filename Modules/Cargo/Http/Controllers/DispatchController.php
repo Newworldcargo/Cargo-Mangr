@@ -3,6 +3,10 @@
 namespace Modules\Cargo\Http\Controllers;
 
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Modules\Cargo\Services\Mobile\{Dispatch, LocalDeliveryBill};
+use Modules\CustomerPortalApi\Services\Portal\StagingDeviceGrant;
+use Modules\Users\Services\ImpersonationService;
 use Illuminate\Routing\Controller;
 use Modules\Cargo\Entities\Driver;
 use Modules\Cargo\Entities\Shipment;
@@ -15,6 +19,34 @@ class DispatchController extends Controller
     public function index(Request $request, ShipmentDispatchService $service, BranchAccessService $branches)
     {
         abort_unless($service->canView($request->user()), 403);
+        $mobileEnabled = StagingDeviceGrant::enabled() && !app(ImpersonationService::class)->isActive();
+        if ($request->has('mobile')) {
+            abort_unless($mobileEnabled,404);
+            $id = $request->validate(['mobile'=>'required|integer|min:1'])['mobile'];
+            $item = ShipmentDispatchEntry::where('shipment_id',$id)->firstOrFail()->shipment;
+            abort_unless($item && $service->canManage($request->user(),$item),403);
+            $booking = LocalDeliveryBill::booking($item);
+            $bill = \App\Models\Transxn::where('shipment_id',$id)->where('status','!=','voided_duplicate')->latest('id')->first();
+            $canIssue = $booking && !$bill && !$item->paid && $service->eligible($item)
+                && !$item->mission_id && !$item->consignment_id && !$item->is_flagged && $item->status_id != Shipment::RECIVED_STATUS
+                && LocalDeliveryBill::portalDraft($item,$booking)
+                && $booking->currency === 'ZMW' && LocalDeliveryBill::canIssue($request->user(),$item);
+            $cleared = LocalDeliveryBill::cleared($item);
+            $job = DB::table('mobile_assignments')->where('shipment_id',$id)->latest('id')->first();
+            $earnings = $job && $branches->isTopAdmin($request->user())
+                ? DB::table('operator_work_terms')->where('assignment_id',$job->id)->orderBy('role')->get()
+                : collect();
+            $events = $job ? DB::table('mobile_dispatch_events')->where('assignment_id',$job->id)->orderBy('revision')->get() : [];
+            $active = $job && $job->active_shipment && !Dispatch::expired($job);
+            $canOffer = !$active && $cleared && $item->captain && $service->eligible($item)
+                && $item->status_id != Shipment::RECIVED_STATUS && Dispatch::eligible()->whereKey($id)->exists();
+            $agents = $canOffer ? DB::table('mobile_access_events as g')->join('users as u','u.id','=','g.user_id')
+                ->whereIn('g.id',DB::table('mobile_access_events')->where('app','agent')->selectRaw('MAX(id)')->groupBy('user_id'))
+                ->where('g.branch_id',$item->branch_id)->where('g.granted',true)->where('u.verified',true)
+                ->where('u.id','!=',$item->captain->user_id)->orderBy('u.name')->get(['u.name','u.id']) : [];
+            return response()->view('cargo::adminLte.pages.dispatch.mobile',compact('item','booking','bill','canIssue',
+                'cleared','job','events','earnings','active','canOffer','agents'))->header('Cache-Control','private, no-store');
+        }
         $data = $request->validate(['search' => ['nullable', 'string', 'max:100'], 'assignment' => ['nullable', 'in:all,assigned,unassigned']]);
         $entries = ShipmentDispatchEntry::with(['shipment.branch', 'shipment.captain'])
             ->whereHas('shipment', function ($query) use ($request, $branches, $data) {
@@ -29,8 +61,14 @@ class DispatchController extends Controller
                 if (($data['assignment'] ?? '') === 'assigned') $query->whereNotNull('captain_id')->where('captain_id', '>', 0);
                 if (($data['assignment'] ?? '') === 'unassigned') $query->where(fn ($q) => $q->whereNull('captain_id')->orWhere('captain_id', 0));
             })->orderBy('created_at')->orderBy('id')->paginate(25)->withQueryString();
+        $states = collect();
+        if ($mobileEnabled && $entries->count()) {
+            $states = DB::table('mobile_assignments')->whereIn('id',DB::table('mobile_assignments')
+                ->whereIn('shipment_id',$entries->pluck('shipment_id'))->groupBy('shipment_id')->selectRaw('MAX(id)'))
+                ->get(['shipment_id','state','expires_at'])->keyBy('shipment_id');
+        }
         breadcrumb([['name' => __('cargo::view.dashboard'), 'path' => fr_route('admin.dashboard')], ['name' => 'Dispatch']]);
-        return view('cargo::adminLte.pages.dispatch.index', compact('entries', 'service'));
+        return view('cargo::adminLte.pages.dispatch.index', compact('entries', 'service', 'mobileEnabled', 'states'));
     }
 
     public function drivers(Request $request, Shipment $shipment, ShipmentDispatchService $service)
@@ -44,6 +82,38 @@ class DispatchController extends Controller
     public function store(Request $request, Shipment $shipment, ShipmentDispatchService $service)
     {
         abort_unless($service->canManage($request->user(), $shipment), 403);
+        if ($request->has('mobile_action')) {
+            abort_unless(StagingDeviceGrant::enabled() && !app(ImpersonationService::class)->isActive(),403);
+            $action = $request->validate(['mobile_action'=>'required|in:bill,offer'])['mobile_action'];
+            if ($action === 'bill') {
+                $price = $request->validate(['price'=>['required','regex:/^[0-9]{1,7}(?:\.[0-9]{1,2})?$/D'],'confirm'=>'accepted'])['price'];
+                LocalDeliveryBill::issue($request->user(),$shipment->id,
+                    (int) \Modules\CustomerPortalApi\Services\PaymentAttemptGuard::minorUnits($price));
+                $message = 'Invoice issued. The customer can pay in Bills.';
+            } else {
+                $data = $request->validate(['agent'=>'required|integer|min:1','driver_id'=>'required|integer|min:1',
+                    'revision'=>'required|integer|min:0','last_job'=>'required|integer|min:0','position'=>'required|integer|between:1,65535','minutes'=>'required|integer|between:1,1440']);
+                $driver = Driver::whereKey($data['driver_id'])->where('branch_id',$shipment->branch_id)
+                    ->where('is_archived',0)->firstOrFail();
+                abort_unless($driver->id == $shipment->captain_id,409);
+                try {
+                    app(Dispatch::class)->offer($shipment->id,$data['agent'],$driver->user_id,
+                        $data['position'],$data['minutes'],$request->user(),$data['revision'],$data['last_job']);
+                } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+                    if ($request->expectsJson() || $e->getStatusCode() !== 409) throw $e;
+                    $message = match ($e->getMessage()) {
+                        'TERMS_REVIEW' => 'An operator needs an approved float plan for this membership.',
+                        'FLOAT_REQUIRED' => 'An operator needs more float to accept this job.',
+                        'DAILY_CONFIRMATION' => 'An operator must confirm daily access before dispatch.',
+                        'LOCAL_QUOTE_REQUIRED' => 'Check the local booking price before sending this offer.',
+                        default => $e->getMessage() ?: 'Check the current shipment, customer and operator assignments.',
+                    };
+                    return redirect()->route('shipments.dispatch.index',['mobile'=>$shipment->id])->withErrors(['offer'=>$message]);
+                }
+                $message = 'Mobile offer sent.';
+            }
+            return redirect()->route('shipments.dispatch.index',['mobile'=>$shipment->id])->with('dispatch_message',$message);
+        }
         $data = $request->validate(['driver_id' => ['nullable', 'integer', 'min:1']]);
         $service->send($request->user(), $shipment->id, isset($data['driver_id']) ? (int) $data['driver_id'] : null);
         return response()->json(['message' => 'Shipment saved to dispatch.', 'url' => fr_route('shipments.dispatch.index')]);

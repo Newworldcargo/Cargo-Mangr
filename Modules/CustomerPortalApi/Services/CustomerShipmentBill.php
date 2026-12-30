@@ -19,6 +19,10 @@ class CustomerShipmentBill
 {
     public function quote(Shipment $shipment): ?array
     {
+        // Local portal quotes are already priced in ZMW. Only the reviewed invoice may be paid.
+        if (\Modules\CustomerPortalApi\Services\Portal\StagingDeviceGrant::enabled()
+            && ($local = \Modules\Cargo\Services\Mobile\LocalDeliveryBill::booking($shipment))
+            && \Modules\Cargo\Services\Mobile\LocalDeliveryBill::portalDraft($shipment,$local)) return null;
         if ($shipment->paid || in_array((int) $shipment->status_id, [Shipment::SAVED_STATUS, Shipment::CLOSED_STATUS], true)
             || (float) $shipment->amount_to_be_collected <= 0
             || NwcReceipt::where('shipment_id', $shipment->id)->exists()

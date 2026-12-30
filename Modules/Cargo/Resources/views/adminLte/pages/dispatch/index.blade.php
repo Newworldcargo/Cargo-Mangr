@@ -28,8 +28,16 @@
                     <td>{{ $item->branch?->name ?: '-' }}</td>
                     <td>{{ $item->captain?->name ?: 'Unassigned' }}</td>
                     <td class="text-nowrap">{{ $entry->created_at->format('d M Y, H:i') }}</td>
-                    <td>{{ $item->getStatus() }}</td>
-                    <td>@if($service->canManage(auth()->user(), $item) && $service->eligible($item))
+                    <td>{{ $item->getStatus() }}
+                        @if($state = $states->get($item->id))
+                            @php($stage = \Modules\Cargo\Services\Mobile\Dispatch::expired($state) ? 'expired' : $state->state)
+                            <div><span class="badge {{ in_array($stage,['declined','expired']) ? 'badge-warning' : 'badge-light' }}">Mobile · {{ ucfirst(str_replace('_',' ',$stage)) }}</span></div>
+                        @endif
+                    </td>
+                    <td>@if($mobileEnabled && $service->canManage(auth()->user(), $item))
+                        <a class="btn btn-sm btn-light-primary" href="{{ route('shipments.dispatch.index',['mobile'=>$item->id]) }}">Mobile delivery</a>
+                    @endif
+                    @if($service->canManage(auth()->user(), $item) && $service->eligible($item))
                         <button type="button" class="btn btn-sm btn-outline-primary" data-dispatch-shipment="{{ $item->id }}" data-dispatch-code="{{ $item->code }}"><i class="fas fa-user-edit mr-1" aria-hidden="true"></i> Assign driver</button>
                     @endif</td>
                 </tr>

@@ -16,7 +16,14 @@ class ShipmentPaymentSummary
         $invoice = $transactions->first();
         $checkoutQuote = !$invoice ? app(CustomerShipmentBill::class)->quote($shipment) : null;
         $currency = strtoupper($invoice?->currency ?: app(BranchAccessService::class)->currencyFor(null, $shipment->branch));
-        $total = $invoice ? (float) $invoice->total : convert_currency((float) $shipment->amount_to_be_collected, 'USD', $currency);
+        $local = !$invoice && Portal\StagingDeviceGrant::enabled()
+            ? \Modules\Cargo\Services\Mobile\LocalDeliveryBill::booking($shipment) : null;
+        if ($local && \Modules\Cargo\Services\Mobile\LocalDeliveryBill::portalDraft($shipment,$local)) {
+            $currency = $local->currency;
+            $total = (float) $local->quoted_amount;
+        } else {
+            $total = $invoice ? (float) $invoice->total : convert_currency((float) $shipment->amount_to_be_collected, 'USD', $currency);
+        }
         if ($checkoutQuote) $total = $checkoutQuote['amountMinor'] / 100;
         $payments = ShipmentPaymentReceipt::where('shipment_id', $shipment->id)
             ->whereIn('status', ['active', 'completed'])->orderBy('created_at')->orderBy('id')->get();

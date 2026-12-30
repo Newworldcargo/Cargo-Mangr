@@ -77,6 +77,10 @@ class ShipmentDispatchTest extends TestCase
         $this->assertFalse($service->canManage($staff, $shipment));
         $staff->givePermissionTo('manage-dispatch');
         $this->assertTrue($service->canManage($staff, $shipment));
+        $this->assertFalse(\Modules\Cargo\Services\Mobile\LocalDeliveryBill::canIssue($staff,$shipment));
+        $this->actingAs($staff)->postJson(route('shipments.dispatch.store',$shipment->id),
+            ['mobile_action'=>'bill','price'=>'20.00','confirm'=>1])->assertForbidden();
+        $this->assertDatabaseCount('transxns',0);
         $shipment->branch_id = 9999;
         $this->assertFalse($service->canManage($staff, $shipment));
     }
@@ -88,6 +92,20 @@ class ShipmentDispatchTest extends TestCase
         $shipment->update(['mission_id' => 123]);
         $this->expectException(ValidationException::class);
         app(ShipmentDispatchService::class)->send($admin, $shipment->id, $driver->id);
+    }
+
+    public function test_mobile_dispatch_excludes_impersonation_and_production(): void
+    {
+        [$admin, , $shipment] = $this->setupShipment();
+        app(ShipmentDispatchService::class)->send($admin,$shipment->id,null);
+        $url = route('shipments.dispatch.index',['mobile'=>$shipment->id]);
+        $post = route('shipments.dispatch.store',$shipment->id);
+        $this->withSession(['impersonator_id'=>77])->get($url)->assertNotFound();
+        $this->postJson($post,['mobile_action'=>'offer'])->assertForbidden();
+        $this->flushSession();
+        $this->app->detectEnvironment(fn () => 'production');
+        $this->actingAs($admin)->get($url)->assertNotFound();
+        $this->assertDatabaseCount('mobile_assignments',0);
     }
 
     public function test_queue_page_and_http_submission(): void
