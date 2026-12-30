@@ -15,7 +15,9 @@ class PortalPasswordChallenge
             return 'customer-profile-reset:'.hash('sha256', json_encode([$user->id, $user->client_id, $user->email, $user->password]));
         }
         if (!app()->environment('staging')) return 'portal-password-challenge:'.$user->id;
-        return 'staging-account-recovery:v2:'.$user->id.':'.hash('sha256', strtolower($user->email));
+        // An outstanding code must stop working after a password change in any app.
+        return 'staging-account-recovery:v3:'.$user->id.':'
+            .hash('sha256', json_encode([strtolower($user->email), $user->password]));
     }
 
     protected function sendStaging(User $user, string $code): void

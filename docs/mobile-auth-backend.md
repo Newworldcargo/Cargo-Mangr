@@ -1,0 +1,29 @@
+# Mobile authentication on staging
+
+## Password and recovery
+
+For a single verified Customer identity with explicit Agent and Driver grants, all three apps use the same password. Enrollment for staging email delivery must match the exact account ID and email. No account is created or merged through sign-in. Privileged owners with an isolated Customer credential keep their separate authentication-only Customer access. Their Customer password cannot recover their administrator account.
+
+Send JSON with `Accept: application/json` and `X-NWC-Mobile-Client: 1`. The app chooses its own path. Password login accepts `identifier` (email or unique phone) and `password`. The Agent and Driver endpoints also accept `email` from older clients.
+
+| App | Password base | Read session | Login token |
+| --- | --- | --- | --- |
+| Customer | /api/v1/auth | GET /api/v1/session | meta.mobileSession.token |
+| Agent | /api/v1/mobile/agent/auth | GET /api/v1/mobile/agent/auth/me | data.access_token |
+| Driver | /api/v1/mobile/driver/auth | GET /api/v1/mobile/driver/auth/me | data.access_token |
+
+Append `/login`, `/password/forgot`, `/password/reset` or `/logout` to the password base and POST. Use a bearer token from the same app to check or end its session. Customer logout also requires `X-CSRF-Token` from `meta.mobileSession.csrfToken`. Agent and Driver share a five-attempt login limit per minute. Respect Retry-After on HTTP 429.
+
+Forgot accepts `identifier` and returns the same response for unknown accounts. A successful response does not confirm delivery. Approved resets go to the account email, including when a phone was entered. Reset accepts `identifier`, a six-digit string `code`, `password` and `password_confirmation`. A successful shared password reset invalidates existing sessions across the three apps. Logging out of one device session leaves the others intact. Changing the password invalidates unused staging codes. The recovery cache key change invalidates pending staging codes at deployment.
+
+## Optional native Google sign-in
+
+The staging routes use GET and POST at `/api/v1/mobile/{app}/auth/google` for customer, agent and driver. They do not use the Customer web Google endpoint. Each app needs its own configured expected server audience. Client IDs can be shared when the apps use the same server audience.
+
+1. Apply only the staging mobile Google links migration after the earlier staging migrations. Configure the relevant NWC_STAGING_GOOGLE_CUSTOMER_CLIENT_ID, NWC_STAGING_GOOGLE_AGENT_CLIENT_ID or NWC_STAGING_GOOGLE_DRIVER_CLIENT_ID. Empty configuration disables that app. Keep the staging proxy protected until configured. Limit any proxy change to those exact staging routes and methods.
+2. GET a fresh challenge. Use data.clientId as the expected ID token audience and data.nonce as the Google nonce. The existing verifier requires azp to equal the audience when present. Confirm compatibility with the actual mobile OAuth configuration before rollout.
+3. POST nonce and credential (Google ID token) within five minutes. On first link also send link=true and the existing NWC password with explicit user consent. Never log the payload. A rejected link needs a fresh challenge. A successful link applies to the same identity across approved apps. Future Google sign-in needs only a fresh challenge and ID token.
+4. Read the same session fields as password login. No admin session or new role is issued. An enrolled verified user with one matching email and current app access is required. Agent and Driver require explicit grants. The hashed Google subject is unique, and a changed email or different subject cannot silently relink the identity. Existing web provider fields are untouched.
+5. Check HTTP 401 for invalid, expired or reused challenges, 403 for denied access or missing ownership proof, and 503 for unavailable configuration. Google availability is independent of password sign-in. Disabling Google stops new Google logins. Existing sessions remain subject to normal revocation.
+
+Run scripts/identity-regression.sh in the isolated test checkout. MobileIdentityTest uses temporary signing keys and captures outgoing codes in memory. It does not prove live Google, email delivery or physical device behavior.

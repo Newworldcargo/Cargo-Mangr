@@ -2,6 +2,8 @@
 
 namespace Modules\CustomerPortalApi\Services\Portal;
 
+use App\Models\User;
+use Illuminate\Support\Str;
 use Illuminate\Support\Facades\DB;
 
 final class StagingDeviceGrant
@@ -28,6 +30,18 @@ final class StagingDeviceGrant
             'portal_session_id' => $portalId, 'access_version' => $version,
             'created_at' => now(), 'updated_at' => now(),
         ]), 503);
+    }
+
+    public static function issueOperational(string $role, User $user, int $version): array
+    {
+        abort_unless(in_array($role, ['agent', 'driver'], true), 404);
+        $token = Str::random(64);
+        self::issue($role, $token, $user, null, $version);
+
+        return [
+            'role' => $role, 'access_token' => $token, 'token_type' => 'Bearer',
+            'expires_in' => null, 'remembered' => true,
+        ];
     }
 
     public static function lookup(string $role, string $token)

@@ -45,15 +45,11 @@ final class MobileStagingController
         $user = app(PortalAccountIdentifier::class)->find($input['identifier']);
         $version = $this->access->version($user, $role);
         if ($version === null || !Hash::check($input['password'], $user->password)) {
-            return response()->json(['message' => 'Invalid staging credentials or role.'], 401);
+            return response()->json(['message' => 'Invalid credentials or access unavailable for this app.'], 401);
         }
 
-        $token = Str::random(64);
-        StagingDeviceGrant::issue($role, $token, $user, null, $version);
-
-        return response()->json(['data' => [
-            'role' => $role, 'access_token' => $token, 'token_type' => 'Bearer', 'expires_in' => null, 'remembered' => true,
-        ]])->header('Cache-Control', 'no-store');
+        return response()->json(['data' => StagingDeviceGrant::issueOperational($role, $user, $version)])
+            ->header('Cache-Control', 'no-store');
     }
 
     private function recoveryUser(string $identifier, string $role)
