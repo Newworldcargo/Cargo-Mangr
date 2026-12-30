@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""From the staging Laravel root run python3 scripts/staging-auth.py --apply.
+"""From the staging Laravel root run python3 scripts/staging-auth.py for read-only checks.
 No git, migrations, account creation or production calls. Only --otp-reset changes a test password.
 Only for a directly exposed staging Nginx with a dedicated Basic auth map.
 """
@@ -10,7 +10,6 @@ HOST = 'staging.newworldcargo.com'
 BASE = '/api/v1/'
 APP = Path(__file__).resolve().parents[1]
 ROOT = Path('/srv/nwc-staging')
-CREDS = ROOT / 'shared/mobile-test-credentials.json'
 BEGIN = '# BEGIN NWC staging auth tests'
 END = '# END NWC staging auth tests'
 MAP = re.compile(r'(?m)^[ \t]*map\s+"?\$request_method:\$request_uri"?\s+(\$[\w]+)\s*\{[^{}]*?\}', re.S)
@@ -25,6 +24,8 @@ def require(condition, message):
         raise Stop(message)
 
 def run(*cmd, body=None, must=True):
+    if cmd[0]=='php' and Path('/usr/bin/php8.3').exists():
+        cmd=('/usr/bin/php8.3', *cmd[1:])
     p = subprocess.run(cmd, input=body, capture_output=True, text=True, timeout=100)
     if must:
         require(p.returncode == 0, 'Command failed: '+cmd[0]+' '+cmd[1])
@@ -34,8 +35,8 @@ def root(*cmd, **kwargs):
     return run(*([] if os.geteuid()==0 else ['sudo','-n']), *cmd, **kwargs)
 
 def render(source, address):
-    ip = ipaddress.ip_address(address)
-    require(ip.is_global and not ip.is_multicast, 'Use a single public tester IP.')
+    ip = ipaddress.ip_address(address) if address else None
+    require(ip is None or (ip.is_global and not ip.is_multicast), 'Use a single public tester IP.')
     clean = re.sub(r'(?ms)^# BEGIN NWC staging auth tests\n.*?^# END NWC staging auth tests\n', '', source)
     matches = [m for m in MAP.finditer(clean) if re.search(r'default\s+["\']NWC Staging["\']\s*;', m[0])]
     require(len(matches)==1, 'Expected one dedicated NWC Staging method/URI map.')
@@ -47,6 +48,11 @@ def render(source, address):
     # Restrict new exceptions to this hostname, including after internal redirects.
     geo = ('geo $nwc_staging_customer_gate {\n    default "NWC Staging";\n'
            '    127.0.0.1 off;\n    ::1 off;\n    '+str(ip)+' off;\n}\n')
+    if not ip:
+        require('default $nwc_staging_extra;' not in source and BEGIN in source and
+                '$nwc_staging_customer_gate' not in source,
+                'Supply --tester-ip for a new or IP-restricted installation.')
+        geo = ''
     rules = (BEGIN+'\n'+geo+'map "$host:$request_method:$request_uri" $nwc_staging_extra {\n'
              '    default "NWC Staging";\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/onboarding/(session|documents|email/(send|check)|phone/(send|check))(?:\?.*)?$ off;'+'\n'
@@ -56,6 +62,8 @@ def render(source, address):
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/session(?:\?.*)?$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/auth/('+'|'.join(CUSTOMER)+r')(?:\?.*)?$ $nwc_staging_customer_gate;'+'\n'
              '}\n'+END+'\n')
+    if not ip:
+        rules = rules.replace('$nwc_staging_customer_gate;', 'off;')
     block = m[0]
     block = re.sub(r'default\s+["\']NWC Staging["\']\s*;', 'default $nwc_staging_extra;', block)
     return clean[:m.start()]+rules+block+clean[m.end():], var
@@ -90,8 +98,6 @@ def preflight():
     require(sys.version_info >= (3,9), 'Python 3.9 or later required.')
     require(ROOT in APP.parents and Path.cwd().resolve()==APP, 'Run in the staging Laravel root under /srv/nwc-staging.')
     require((APP/'.env').resolve().is_relative_to(ROOT), 'Environment outside staging.')
-    if os.geteuid()!=0:
-        subprocess.run(['sudo','-v'],check=True)
     check = r"""
 require 'vendor/autoload.php';
 $app=require 'bootstrap/app.php';
@@ -99,7 +105,7 @@ $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 if (!$app->environment('staging') || rtrim(config('app.url'),'/')!=='https://staging.newworldcargo.com'
     || config('app.debug') || !in_array((config('mail.driver') ?? config('mail.default')),['log','array'],true)
     || in_array(config('cache.default'),['array','null'],true)) exit(1);
-foreach (['users','drivers','customer_portal_bff_sessions','staging_mobile_grants'] as $name)
+foreach (['users','drivers','customer_portal_bff_sessions','staging_mobile_grants','mobile_access_events','mobile_applications'] as $name)
     if (!Illuminate\Support\Facades\Schema::hasTable($name)) exit(2);
 echo 'SAFE';
 """
@@ -110,35 +116,68 @@ echo 'SAFE';
             'Check staging APP_ENV, HTTPS APP_URL, debug off, log/array mail, persistent cache and session tables.')
     print('PASS staging environment. Confirm the isolated DB and cache before applying.')
     migration_report()
-    otp_test = r"""
+
+
+def enrolled_user(user_id, roles):
+    # The subprocess pipe is private. Never print its output, even on failure.
+    check = r"""
+use Modules\CustomerPortalApi\Services\Portal\StagingOtp;
+use Modules\CustomerPortalApi\Services\Portal\PortalCustomerAccess;
+use Modules\CustomerPortalApi\Services\Portal\PortalAccountIdentifier;
+use Modules\Users\Services\MobileAccess;
 require 'vendor/autoload.php';
 $app=require 'bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 if (!$app->environment('staging')) exit(1);
-config(['cache.default'=>'array','mobile_staging.otp_users'=>[999999999=>'otp-smoke@example.test']]);
-$u = new App\Models\User();
-$u->forceFill(['id'=>999999999,'role'=>4,'email'=>'otp-smoke@example.test','name'=>'Staging OTP','verified'=>true]);
+$ids=array_keys(config('mobile_staging.otp_users', []));
+$input=trim(stream_get_contents(STDIN));
+if ($input==='' && count($ids)!==1) exit(2);
+$id=$input==='' ? $ids[0] : $input;
+$u=App\Models\User::find($id);
+if (!$u || !$u->verified || !StagingOtp::approved($u)
+    || app(PortalAccountIdentifier::class)->find($u->email)?->id !== $u->id) exit(3);
+$access=app(MobileAccess::class);
+$result=['uid'=>(string)$u->id,'email'=>$u->email,
+    'customer'=>StagingOtp::customer($u) && app(PortalCustomerAccess::class)->canAccess($u)];
+foreach (['agent','driver'] as $role) {
+    $result[$role]=($access->version($u,$role) ?? 0)>0;
+}
+try {
+    StagingOtp::settings();
+    $result['smtp']=class_exists('Swift_SmtpTransport');
+} catch (Throwable $e) { $result['smtp']=false; }
+// Exercise the challenge with the enrolled identity, isolated cache and no delivery.
+config(['cache.default'=>'array']);
 $challenge = new class extends Modules\CustomerPortalApi\Services\Portal\PortalPasswordChallenge {
     public $sent = [];
     protected function sendStaging(App\Models\User $user, string $code): void { $this->sent[] = $code; }
 };
 $challenge->send($u);
 $challenge->send($u);
-if (count($challenge->sent) !== 1) exit(2);
-$code = $challenge->sent[0];
-$u->role=1;
-if ($challenge->consume($u,$code)) exit(4);
-$u->role=4;
-$u->email='different@example.test';
-if ($challenge->consume($u,$code)) exit(5);
-$u->email='otp-smoke@example.test';
-if (!preg_match('/^[0-9]{6}$/D',$code) || $challenge->consume($u,'000000') ||
-    !$challenge->consume($u,$code) || $challenge->consume($u,$code)) exit(3);
-echo 'OTP_OK';
+if (count($challenge->sent)!==1) exit(4);
+$code=$challenge->sent[0];
+$admin=clone $u;
+$admin->role=1;
+$changed=clone $u;
+$changed->email='changed@example.invalid';
+if ($challenge->consume($admin,$code) || $challenge->consume($changed,$code) ||
+    !preg_match('/^[0-9]{6}$/D',$code) || $challenge->consume($u,'000000') ||
+    !$challenge->consume($u,$code) || $challenge->consume($u,$code)) exit(4);
+echo json_encode($result, JSON_THROW_ON_ERROR);
 """
-    test=run('php','-r',otp_test,must=False)
-    require(test.returncode==0 and test.stdout.endswith('OTP_OK'),'OTP service test failed using in-memory cache and fake mail.')
-    print('PASS in-memory OTP generation, resend limit, wrong code and single use')
+    result=run('php','-r',check,body=str(user_id or ''),must=False)
+    require(result.returncode!=2, 'Specify --user-id for one enrolled staging login.')
+    require(result.returncode!=3, 'Expected a unique verified login matching the enrolled ID and email.')
+    require(result.returncode==0, 'Database or in-memory OTP check failed.')
+    account=json.loads(result.stdout)
+    print('PASS enrolled staging identity and unique login email')
+    print('PASS in-memory OTP resend limit, wrong code, identity binding and single use')
+    for role in roles:
+        require(account[role], role+' access is missing, inactive or using a legacy fixture grant.')
+        print('PASS '+role+' database access')
+    require(account['smtp'], 'Check dedicated staging OTP SMTP settings.')
+    print('PASS staging SMTP configuration (no message sent)')
+    return account
 
 def migration_report():
     p=run('php','scripts/mobile-auth-smoke.php','--migrations-only',must=False)
@@ -173,6 +212,9 @@ def probe():
     for role in ROLES:
         for action,code in [('login',422),('me',401),('logout',204),('password/forgot',422),('password/reset',422)]:
             checks.append(('mobile/'+role+'/auth/'+action,None if action=='me' else {},code))
+        for action in ['session','application','documents','email/send','phone/send']:
+            body=None if action=='application' else {}
+            checks.append(('mobile/'+role+'/onboarding/'+action,body,422 if action=='session' else 401))
     for route,body,expected in checks:
         status,data,challenge=request(BASE+route,body)
         require(status==expected and not challenge and (status==204 or isinstance(data,dict)),
@@ -209,11 +251,8 @@ def install(path,source,updated):
         print('Previous Nginx configuration restored.')
         raise
 
-def customer(data):
-    account=data.get('customer') or data.get('accounts',{}).get('customer') or {}
-    email=account.get('email') or data.get('customer_email')
-    password=account.get('password') or data.get('customer_password')
-    require(email and password,'Missing synthetic customer email/password in protected fixture.')
+def customer(account):
+    email,password=account['email'],account['password']
     status,result,_=request(BASE+'auth/login',{'identifier':email,'password':password})
     require(status==200 and isinstance(result,dict),'Customer login HTTP '+str(status))
     session=result.get('meta',{}).get('mobileSession',{})
@@ -241,57 +280,34 @@ exit($n===1?0:4);
                         'Customer test grant missing or unable to age this test session.')
             status,info,_=request(BASE+'session',token=token)
             require(status==200 and info.get('data',{}).get('id') is not None and
-                    info['data']['id']==result['data']['id'],'Customer session identity mismatch.')
+                    str(info['data']['id'])==str(result['data']['id'])==account['uid'],'Customer session identity mismatch.')
     finally:
         require(request(BASE+'auth/logout',{},token,csrf)[0]==204,'Customer logout failed.')
         status,info,_=request(BASE+'session',token=token)
         require(status==401 and isinstance(info,dict),'Customer token remained active.')
     print('PASS customer login, renewal after forced expiry, logout and revocation')
 
-def sessions():
-    require(root('stat','-c','%u:%a',str(CREDS)).stdout.strip() in ('0:400','0:600'),
-            'Expected a root-owned synthetic fixture with mode 400 or 600.')
-    raw=root('cat',str(CREDS)).stdout
-    p=run('php','scripts/mobile-auth-smoke.php','--stdin',body=raw,must=False)
-    for line in p.stdout.splitlines():
-        if line.startswith(('PASS ','FAIL ','PENDING ')): print(line)
-    data=json.loads(raw)
-    customer(data)
-    require(p.returncode==0,'Agent or driver checks incomplete.')
-    print('PASS all three session tests. Actual OTP delivery and reset still need a controlled fixture.')
+def secret(prompt):
+    import getpass, warnings
+    require(sys.stdin.isatty(), 'Use a private terminal for live session and reset checks.')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error',getpass.GetPassWarning)
+        return getpass.getpass(prompt)
 
+def sessions(account, roles):
+    mobile=[role for role in roles if role in ROLES]
+    if mobile:
+        raw=json.dumps({role: {'email':account['email'],'password':account['password']} for role in mobile})
+        p=run('php','scripts/mobile-auth-smoke.php','--stdin',*mobile,body=raw,must=False)
+        for line in p.stdout.splitlines():
+            if line.startswith(('PASS ','FAIL ','PENDING ')): print(line)
+        require(p.returncode==0,'Mobile session checks incomplete.')
+    if 'customer' in roles:
+        customer(account)
+    print('PASS requested session tests')
 
-def otp_account(role):
-    require(root('stat','-c','%u:%a',str(CREDS)).stdout.strip() in ('0:400','0:600'),
-            'Expected root-only synthetic fixture.')
-    raw = root('cat',str(CREDS)).stdout
-    data = json.loads(raw)
-    account = data.get(role) or data.get('accounts',{}).get(role)
-    if account is None:
-        account = {'email':data.get(role+'_email'), 'password':data.get(role+'_password')}
-    require(account.get('email') and account.get('password'), 'Missing synthetic '+role+' credentials.')
-    code = r"""
-require 'vendor/autoload.php';
-$app=require 'bootstrap/app.php';
-$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
-if (!$app->environment('staging')) exit(1);
-$a=json_decode(stream_get_contents(STDIN),true);
-$u=app(Modules\CustomerPortalApi\Services\Portal\PortalAccountIdentifier::class)->find($a['email']);
-if (!$u || !$u->verified || !Illuminate\Support\Facades\Hash::check($a['password'],$u->password)) exit(2);
-if (!Modules\CustomerPortalApi\Services\Portal\StagingOtp::approved($u)) exit(3);
-Modules\CustomerPortalApi\Services\Portal\StagingOtp::settings();
-if (!class_exists('Swift_SmtpTransport')) exit(4);
-echo 'READY:'.$u->id;
-"""
-    result=run('php','-r',code,body=json.dumps(account),must=False)
-    require(result.returncode==0 and re.fullmatch(r'READY:\d+',result.stdout),
-            'Check synthetic credentials, verified status, exact ID/email allowlist and staging OTP SMTP settings.')
-    return raw,data,account,result.stdout.split(':')[1]
-
-def otp_reset(role):
-    import getpass
-    require(sys.stdin.isatty(), 'Use an interactive terminal.')
-    raw,data,account,uid=otp_account(role)
+def otp_reset(role, account):
+    uid=account['uid']
     customer_role=role=='customer'
     auth=BASE+('auth/' if customer_role else 'mobile/'+role+'/auth/')
     me=BASE+'session' if customer_role else auth+'me'
@@ -309,13 +325,7 @@ def otp_reset(role):
         require(request(auth+'logout',{},token,csrf)[0]==204,'Logout failed.')
         status,body,_=request(me,token=token)
         require(status==401 and isinstance(body,dict),'Token remained usable after logout.')
-    def secret(prompt):
-        import warnings
-        with warnings.catch_warnings():
-            warnings.simplefilter('error',getpass.GetPassWarning)
-            return getpass.getpass(prompt)
-    print('This sends a real code to the configured QA inbox and changes the synthetic '+role+
-          ' password. Its entry in the protected credential file will be updated.')
+    print('This sends a code to the QA inbox and changes the shared staging password for every app.')
     require(input('Type RESET '+role+' to proceed: ')=='RESET '+role,'Cancelled.')
     old=account['password']
     new=secret('New unique staging test password (12-64 ASCII characters): ')
@@ -332,26 +342,9 @@ def otp_reset(role):
         otp=secret('Enter the six-digit code from the QA inbox within 10 minutes: ')
         require(re.fullmatch('[0-9]{6}',otp),'Expected six digits.')
         body=dict(identifier,code=otp,password=new,password_confirmation=new)
-        # Stage a root-only recovery copy before the HTTP write, then atomically rename.
-        for name in ('customer','agent','driver'):
-            item=data.get(name) or data.get('accounts',{}).get(name)
-            if item and item.get('email','').lower()==account['email'].lower():
-                item['password']=new
-            if str(data.get(name+'_email','')).lower()==account['email'].lower():
-                data[name+'_password']=new
-        require(root('cat',str(CREDS)).stdout==raw,'Fixture changed. Retry.')
-        pending=str(CREDS)+'.pending'
-        require(root('test','-e',pending,must=False).returncode==1,'Review the existing root-only .pending file first.')
-        temp=root('mktemp',str(CREDS)+'.tmp.XXXXXXXX').stdout.strip()
-        root('tee',temp,body=json.dumps(data,indent=2)+'\n')
-        root('mv','-T',temp,pending)
-        print('If interrupted during reset, reconcile the protected .pending file before retrying.')
         status,response,_=request(auth+'password/reset',body)
-        if status in (409,422,429):
-            root('rm','-f',pending)
-        require(status==200 and isinstance(response,dict),'Reset HTTP '+str(status)+'. Check any .pending file before retrying.')
-        root('mv','-T',pending,str(CREDS))
-        print('PASS '+role+' email OTP accepted, password and synthetic fixture updated')
+        require(status==200 and isinstance(response,dict),'Reset HTTP '+str(status))
+        print('PASS '+role+' OTP accepted and shared staging password changed')
         status,info,_=request(me,token=token)
         require(status==401 and isinstance(info,dict),'Pre-reset token remained usable.')
         token=None
@@ -377,17 +370,28 @@ def main():
     parser.add_argument('--tester-ip')
     parser.add_argument('--sessions',action='store_true')
     parser.add_argument('--otp-reset',choices=['customer','agent','driver'])
+    parser.add_argument('--user-id',type=int,help='Enrolled users.id when multiple accounts exist')
+    parser.add_argument('--role',choices=['customer',*ROLES],help='Check one app instead of all three')
     args=parser.parse_args()
+    require(args.user_id is None or args.user_id>0,'Expected a positive user ID.')
+    require(not args.otp_reset or not (args.apply or args.sessions or args.role),'Run --otp-reset separately.')
+    require(not args.tester_ip or args.apply,'--tester-ip requires --apply.')
     preflight()
+    selected=args.otp_reset or args.role
+    roles=[selected] if selected else ['customer',*ROLES]
+    account=enrolled_user(args.user_id,roles)
+    if args.otp_reset or args.sessions:
+        account['password']=secret('Current staging password (hidden): ')
+        require(account['password'],'A password is required.')
     if args.otp_reset:
-        require(not args.apply and not args.sessions,'Run --otp-reset separately.')
-        otp_reset(args.otp_reset)
+        otp_reset(args.otp_reset,account)
         return
     if args.apply:
-        address=args.tester_ip or input('Public IP of test phone or its Wi-Fi network: ').strip()
+        if os.geteuid()!=0:
+            subprocess.run(['sudo','-v'],check=True)
         path,source=locate()
-        updated,_=render(original(source),address)
-        require(input('Direct staging Nginx, isolated DB/cache, no proxy sharing loopback? Type STAGING: ')=='STAGING','Cancelled.')
+        updated,_=render(original(source),args.tester_ip)
+        require(input('Direct staging Nginx and isolated DB/cache confirmed? Type STAGING: ')=='STAGING','Cancelled.')
         run('php','artisan','route:clear')
         routes=run('php','artisan','route:list','--path=api/v1','--no-ansi').stdout
         require(all('api/v1/mobile/{role}/auth/'+action in routes for action in
@@ -396,7 +400,10 @@ def main():
         install(path,source,updated)
     else:
         probe()
-    if args.sessions or args.apply: sessions()
+    if args.sessions:
+        sessions(account,roles)
+    else:
+        print('PENDING authenticated login and logout checks require --sessions in a private terminal.')
 
 if __name__=='__main__':
     try: main()

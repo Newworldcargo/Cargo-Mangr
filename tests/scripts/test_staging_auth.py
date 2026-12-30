@@ -1,0 +1,71 @@
+import contextlib
+import io
+import json
+import runpy
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch, Mock
+
+runner = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'scripts/staging-auth.py'))
+scope = runner['main'].__globals__
+
+
+class StagingRunnerTest(unittest.TestCase):
+    def setUp(self):
+        self.account = {'uid': '44', 'email': 'login@example.invalid',
+                        'customer': True, 'driver': True, 'agent': True, 'smtp': True}
+
+    def test_default_never_asks_for_credentials_or_changes_password(self):
+        secret, sessions, reset, probe = Mock(), Mock(), Mock(), Mock()
+        output = io.StringIO()
+        with patch.dict(scope, preflight=Mock(), enrolled_user=Mock(return_value=self.account),
+                        secret=secret, sessions=sessions, otp_reset=reset, probe=probe), \
+                patch.object(sys, 'argv', ['runner']), contextlib.redirect_stdout(output):
+            runner['main']()
+        probe.assert_called_once()
+        secret.assert_not_called()
+        sessions.assert_not_called()
+        reset.assert_not_called()
+        self.assertIn('PENDING', output.getvalue())
+
+    def test_multiple_users_and_missing_access_fail_closed(self):
+        call = Mock(return_value=Mock(returncode=2))
+        with patch.dict(scope, run=call), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(runner['Stop'], 'user-id'):
+                runner['enrolled_user'](None, ['driver'])
+            self.account['driver'] = False
+            call.return_value = Mock(returncode=0, stdout=json.dumps(self.account))
+            with self.assertRaisesRegex(runner['Stop'], 'driver access'):
+                runner['enrolled_user'](44, ['driver'])
+            runner['enrolled_user'](44, ['customer'])
+            self.assertEqual(call.call_args.kwargs['body'], '44')
+
+    def test_role_selection_keeps_password_out_of_argv_and_output(self):
+        call = Mock(return_value=Mock(returncode=0, stdout='PASS driver'))
+        output = io.StringIO()
+        account = dict(self.account, password='private-input')
+        with patch.dict(scope, run=call, customer=Mock(side_effect=AssertionError)), \
+                contextlib.redirect_stdout(output):
+            runner['sessions'](account, ['driver'])
+        self.assertEqual(call.call_args.args, ('php', 'scripts/mobile-auth-smoke.php', '--stdin', 'driver'))
+        self.assertEqual(list(json.loads(call.call_args.kwargs['body'])), ['driver'])
+        self.assertNotIn(account['password'], output.getvalue())
+        self.assertNotIn(account['email'], output.getvalue())
+
+    def test_reset_requires_separate_invocation(self):
+        with patch.object(sys, 'argv', ['runner', '--sessions', '--otp-reset', 'driver']):
+            with self.assertRaisesRegex(runner['Stop'], 'separately'):
+                runner['main']()
+
+    def test_no_implicit_removal_of_network_restrictions(self):
+        source = 'map "$request_method:$request_uri" $nwc_staging_auth {\n    default "NWC Staging";\n}\n'
+        with self.assertRaises(runner['Stop']):
+            runner['render'](source, None)
+        restricted, _ = runner['render'](source, '8.8.8.8')
+        with self.assertRaises(runner['Stop']):
+            runner['render'](runner['original'](restricted), None)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,7 +1,7 @@
 <?php
 
 // Run as the staging deploy user from the Laravel root.
-// sudo cat /srv/nwc-staging/shared/mobile-test-credentials.json | php scripts/mobile-auth-smoke.php --stdin
+// Use python3 scripts/staging-auth.py --sessions for a hidden password prompt.
 // Or use --migrations-only. No migrations are executed.
 // JSON format: {"agent":{"email":"...","password":"..."},"driver":{"email":"...","password":"..."}}
 
@@ -24,7 +24,8 @@ function smokeRequest(string $role, string $action, string $token = '', array $b
     $url = 'https://staging.newworldcargo.com/api/v1/mobile/'.$role.'/auth/'.$action;
     $client = Http::acceptJson()->withHeaders([
         'X-NWC-Mobile-Client' => '1', 'Cache-Control' => 'no-store',
-    ])->withOptions(['allow_redirects' => false, 'verify' => true, 'connect_timeout' => 5])->timeout(15);
+    ])->withOptions(['allow_redirects' => false, 'verify' => true, 'connect_timeout' => 5,
+        'curl' => [CURLOPT_RESOLVE => ['staging.newworldcargo.com:443:127.0.0.1'], CURLOPT_PROXY => '']])->timeout(15);
     if ($token !== '') {
         $client->withToken($token);
     }
@@ -37,7 +38,7 @@ function smokeRole(string $role, array $account): bool
     $password = $account['password'] ?? null;
     if (!is_string($email) || !filter_var($email, FILTER_VALIDATE_EMAIL) ||
         !is_string($password) || $password === '') {
-        return smokeCheck(false, "$role needs email and password in the protected account file");
+        return smokeCheck(false, "$role needs email and password in the private input stream");
     }
     $user = \App\Models\User::where('email', $email)->first();
     if (app(\Modules\Users\Services\MobileAccess::class)->version($user, $role) === null) {
@@ -116,18 +117,20 @@ if (($argv[1] ?? '') === '--migrations-only') {
     exit($ok ? 0 : 1);
 }
 try {
-    $raw = ($argv[1] ?? '') === '--stdin'
-        ? stream_get_contents(STDIN, 65537)
-        : file_get_contents('/srv/nwc-staging/shared/mobile-test-credentials.json', false, null, 0, 65537);
+    $roles = array_slice($argv, 2) ?: ['agent', 'driver'];
+    if (!$ok || ($argv[1] ?? '') !== '--stdin' || array_diff($roles, ['agent', 'driver'])) {
+        throw new RuntimeException();
+    }
+    $raw = stream_get_contents(STDIN, 65537);
     $data = json_decode($raw, true, 16, JSON_THROW_ON_ERROR);
     if (!is_array($data) || strlen($raw) > 65536) {
         throw new RuntimeException();
     }
 } catch (Throwable $error) {
-    fwrite(STDERR, "FAIL Cannot read synthetic JSON. Use --stdin with the protected file.\n");
+    fwrite(STDERR, "FAIL Use --stdin with private JSON and optional agent or driver argument.\n");
     exit(2);
 }
-foreach (['agent', 'driver'] as $role) {
+foreach (array_unique($roles) as $role) {
     try {
         $account = $data[$role] ?? $data['accounts'][$role] ?? [
             'email' => $data[$role.'_email'] ?? null, 'password' => $data[$role.'_password'] ?? null,
