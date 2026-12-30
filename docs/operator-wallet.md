@@ -1,5 +1,7 @@
 # Operator float and earnings on staging
 
+[Phase 3 mobile handoff and statement pagination](mobile-phase-3.md)
+
 ## Administration
 
 Open Shipment Team → Agents & Partners or Drivers → Driver approvals. A top administrator can open **Float & earnings** for an approved mobile membership. Propose terms and have a different top administrator approve them. The operator cannot administer their own terms. Impersonation is blocked. Approval resets availability for new work. It leaves accepted jobs and their terms intact.

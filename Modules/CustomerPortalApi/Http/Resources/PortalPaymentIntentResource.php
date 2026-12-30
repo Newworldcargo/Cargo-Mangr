@@ -10,6 +10,7 @@ class PortalPaymentIntentResource extends JsonResource
     {
         return [
             'id' => (string) $this->intent_id,
+            'invoiceId' => (string) $this->invoice_id,
             'status' => $this->status,
             'providerReference' => $this->provider_reference,
             'clientToken' => $this->client_token,
@@ -18,7 +19,8 @@ class PortalPaymentIntentResource extends JsonResource
             'network' => $this->billing_snapshot['network'] ?? null,
             'checkoutUrl' => $this->status === 'requires_action' ? $this->checkout_url : null,
             'canRetry' => $this->status === 'failed',
-            'canRestart' => app(\Modules\CustomerPortalApi\Services\LipilaPayments::class)->customerCanRestart($this->resource),
+            'canRestart' => !app(\Modules\CustomerPortalApi\Services\Portal\PortalBffService::class)->isMobileRequest($request)
+                && app(\Modules\CustomerPortalApi\Services\LipilaPayments::class)->customerCanRestart($this->resource),
             'retryAvailableAt' => $this->provider === 'lipila' && $this->method === 'mobile-money' && !$this->initiated_by && $this->created_at
                 ? $this->created_at->copy()->addSeconds(\Modules\CustomerPortalApi\Services\LipilaPayments::CUSTOMER_RETRY_SECONDS)->toIso8601String() : null,
             'message' => [

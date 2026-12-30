@@ -12,7 +12,7 @@ final class OperatorWalletController
 {
     private function sandbox(): bool
     {
-        return config('lipila.base_url') === 'https://api.lipila.dev'
+        return app()->environment('staging','testing') && config('lipila.base_url') === 'https://api.lipila.dev'
             && parse_url((string) config('lipila.callback_url'), PHP_URL_HOST) === 'staging.newworldcargo.com'
             && parse_url((string) config('lipila.callback_url'), PHP_URL_SCHEME) === 'https';
     }
@@ -26,17 +26,25 @@ final class OperatorWalletController
     {
         $wallet = new OperatorWallet(Operator::session($request,$role));
         $state = $wallet->summary();
-        $entries = $wallet->entries()->latest('id')->limit(50)->get(['id','kind','amount_minor as amountMinor','created_at as createdAt']);
-        $pending = DB::table('operator_purchases')->where(['user_id'=>$wallet->user,'role'=>$role,'status'=>'pending'])
-            ->first(['id','amount_minor as amountMinor']);
-        return $this->response($state + ['entries'=>$entries,'pendingPurchase'=>$pending,
-            'purchasesEnabled'=>$this->sandbox() && $gateway->ready() && $wallet->terms
+        $page = $request->validate(['before'=>'sometimes|integer|min:1','limit'=>'sometimes|integer|between:1,50']);
+        $limit = (int) ($page['limit'] ?? 50);
+        $entries = $wallet->statement($page['before'] ?? null, $limit + 1);
+        $more = $entries->count() > $limit;
+        $entries = $entries->take($limit)->values();
+        $open = DB::table('operator_purchases')->where(['user_id'=>$wallet->user,'role'=>$role])
+            ->whereIn('status',['pending','review'])->orderBy('created_at')->orderBy('id')
+            ->get(['id','amount_minor as amountMinor','status','created_at as createdAt']);
+        return $this->response($state + ['entries'=>$entries,'nextBefore'=>$more ? $entries->last()->id : null,
+            'pendingPurchase'=>$open->firstWhere('status','pending'),
+            'reviewPurchases'=>$open->where('status','review')->values(),
+            'purchasesEnabled'=>$open->isEmpty() && $this->sandbox() && $gateway->ready() && $wallet->terms
                 && $state['mode'] !== 'exempt' && $state['reasonCode'] !== 'TERMS_REVIEW']);
     }
 
     public function purchase(Request $request, string $role, LipilaGateway $gateway)
     {
         Operator::session($request,$role);
+        abort_unless(is_int($request->input('amountMinor')) || is_string($request->input('amountMinor')),422);
         $request->merge(['phone'=>LipilaGateway::normalizePhone($request->input('phone'))]);
         $input = $request->validate(LipilaGateway::collectionInputRules('mobile-money') + [
             'amountMinor'=>'required|integer|min:1|max:100000000','requestId'=>'required|uuid']);
@@ -50,10 +58,12 @@ final class OperatorWalletController
                 abort_unless(hash_equals($old->fingerprint,$hash),409,'PURCHASE_MISMATCH');
                 return [$old,false];
             }
+            $open = DB::table('operator_purchases')->where(['user_id'=>$wallet->user,'role'=>$role]);
+            abort_if((clone $open)->where('status','review')->exists(),409,'PURCHASE_REVIEW');
+            abort_if($open->where('status','pending')->exists(),409,'PURCHASE_PENDING');
             abort_unless($this->sandbox() && $gateway->ready(),503,'PURCHASE_DISABLED');
             abort_unless($wallet->terms && $wallet->terms->grant_id == $op->grant->id && $wallet->rules['mode'] !== 'exempt',409);
             abort_unless($input['amountMinor'] >= $wallet->rules['topup_min'] && $input['amountMinor'] <= $wallet->rules['topup_max'],422);
-            abort_if(DB::table('operator_purchases')->where(['user_id'=>$wallet->user,'role'=>$role,'status'=>'pending'])->exists(),409,'PURCHASE_PENDING');
             $row = $key + ['id'=>(string) Str::uuid(),'terms_id'=>$wallet->terms->id,'amount_minor'=>$input['amountMinor'],
                 'fingerprint'=>$hash,'status'=>'pending','created_at'=>now(),'updated_at'=>now()];
             DB::table('operator_purchases')->insert($row);

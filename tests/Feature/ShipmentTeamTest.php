@@ -275,6 +275,46 @@ class ShipmentTeamTest extends TestCase
         $this->get($url)->assertOk()->assertSee('FLOAT_REQUIRED');
     }
 
+    public function test_finance_cases_are_scoped_dual_controlled_and_never_execute_cash(): void
+    {
+        $agent = $this->loginUser(4);
+        $access = app(MobileAccess::class);
+        $access->decide($this->admin,$agent->id,'agent',['action'=>'grant','version'=>0]+$this->input($agent));
+        $grant = $access->version($agent,'agent');
+        $url = route('shipment.float',['user'=>$agent->id,'app'=>'agent']);
+        $terms = DB::table('operator_terms')->insertGetId(['user_id'=>$agent->id,'role'=>'agent','grant_id'=>$grant,
+            'previous'=>0,'rules'=>json_encode(['engagement'=>'external','mode'=>'balance','minimum'=>1,'fee'=>0,
+            'fee_bps'=>0,'commission'=>250,'commission_bps'=>0,'alert'=>100,'topup_min'=>100,'topup_max'=>100000]),
+            'author'=>$this->admin->id,'reason'=>'Test','status'=>'approved']);
+        $entries = [];
+        foreach (['purchase'=>900,'commission_pending'=>250,'delivery'=>-200] as $kind=>$amount) {
+            $entries[$kind] = DB::table('operator_entries')->insertGetId(['user_id'=>$agent->id,'role'=>'agent','terms_id'=>$terms,
+                'kind'=>$kind,'amount_minor'=>$amount,'reference'=>$kind.':fixture','created_at'=>now()]);
+        }
+        $this->get($url)->assertOk()->assertSee('Operator statement')->assertSee('purchase:fixture');
+        $input = ['action'=>'submit_case','reason'=>'Reconcile','grant'=>$grant];
+        $this->postJson($url,['kind'=>'payout','entry'=>$entries['purchase']]+$input)->assertUnprocessable();
+        $this->postJson($url,['kind'=>'refund','entry'=>9999]+$input)->assertNotFound();
+        foreach (['purchase'=>'refund','commission_pending'=>'payout','delivery'=>'reversal'] as $entryKind=>$kind) {
+            $entry = $entries[$entryKind];
+            $body = compact('kind','entry')+$input;
+            $this->actingAs($this->admin)->post($url,$body)->assertRedirect();
+            $this->postJson($url,$body)->assertStatus(409);
+            $case = DB::table('operator_settlement_cases')->where('open_entry',$entry)->value('id');
+            $review = ['action'=>'approve_case','entry'=>$entry,'case'=>$case];
+            $this->postJson($url,$review)->assertForbidden();
+            $this->actingAs($this->reviewer)->get($url)->assertOk()->assertSee('Approve '.$kind);
+            $this->post($url,$review)->assertRedirect();
+            $this->postJson($url,$review)->assertStatus(409);
+            $this->postJson($url,$body)->assertStatus(409);
+        }
+        $wallet = new \Modules\Cargo\Services\Mobile\OperatorWallet(\Modules\Cargo\Services\Mobile\Operator::current($agent->id,'agent'));
+        $this->assertSame(900,$wallet->summary()['availableMinor']);
+        $this->assertSame(250,$wallet->summary()['pendingCommissionMinor']);
+        $this->assertSame('approved',$wallet->statement(null,50)->firstWhere('kind','purchase')->settlement->status);
+        $this->assertDatabaseCount('operator_entries',4);
+    }
+
     public function test_roster_search_filters_and_member_details_are_scoped(): void
     {
         $url = route('shipment.team','partners');

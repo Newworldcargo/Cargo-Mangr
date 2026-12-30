@@ -20,7 +20,7 @@ class LipilaPayments
 
     public function __construct(private LipilaGateway $gateway) {}
 
-    public function create(Transxn $invoice, int $clientId, array $input, ?int $initiatedBy = null): PortalPaymentIntent
+    public function create(Transxn $invoice, int $clientId, array $input, ?int $initiatedBy = null, ?int $reviewedMinor = null): PortalPaymentIntent
     {
         $input = $this->validateInput($input);
         if (!$this->gateway->ready()) throw ValidationException::withMessages(['payment' => 'Online payments are currently unavailable.']);
@@ -48,7 +48,7 @@ class LipilaPayments
         $fingerprint = hash('sha256', json_encode([$invoice->id, $input['method'], $input['phone'], $input['billing'] ?? null]));
         if (isset($input['network'])) $fingerprint = hash('sha256', $fingerprint . ':' . $input['network']);
         $created = false;
-        $intent = DB::transaction(function () use ($invoice, $clientId, $input, $requestKey, $fingerprint, $initiatedBy, &$created) {
+        $intent = DB::transaction(function () use ($invoice, $clientId, $input, $requestKey, $fingerprint, $initiatedBy, $reviewedMinor, &$created) {
             \Modules\Cargo\Entities\Client::whereKey($clientId)->lockForUpdate()->firstOrFail();
             $shipment = Shipment::whereKey($invoice->shipment_id)->lockForUpdate()->firstOrFail();
             $invoice = Transxn::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
@@ -94,6 +94,9 @@ class LipilaPayments
             }
             $currency = strtoupper((string) $invoice->currency);
             $amountMinor = PaymentAttemptGuard::minorUnits($invoice->total);
+            if ($reviewedMinor !== null && ($reviewedMinor !== $amountMinor || $currency !== 'ZMW')) {
+                throw ValidationException::withMessages(['invoiceId' => 'Review the current invoice total before paying.']);
+            }
             if (!$amountMinor || $amountMinor !== $summary['remaining']['amountMinor']) throw ValidationException::withMessages(['invoiceId' => 'Please contact your branch to confirm the bill.']);
             if (!in_array($currency, ['USD', 'ZMW'], true) || ($input['method'] === 'mobile-money' && $currency !== 'ZMW')) {
                 throw ValidationException::withMessages(['method' => 'Please use a card for this currency, or contact your branch.']);

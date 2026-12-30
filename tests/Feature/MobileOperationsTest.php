@@ -735,9 +735,95 @@ class MobileOperationsTest extends TestCase
         $this->assertDatabaseCount('operator_entries',3);
     }
 
+    public function test_phase_three_customer_wallet_is_read_only_and_checkout_is_price_bound(): void
+    {
+        $this->withToken($this->tokens['customer'])->withHeader('X-CSRF-Token',$this->csrf);
+        $this->getJson('/api/v1/wallet')->assertOk();
+        $this->postJson('/api/v1/wallet/top-ups',['amount'=>500])->assertForbidden();
+        $this->assertDatabaseCount('customer_portal_wallet_ledger',0);
+        $this->getJson('/api/v1/wallet/transactions')->assertOk()->assertJsonCount(0,'data');
+        $bill = \App\Models\Transxn::create(['shipment_id'=>$this->shipment->id,'receipt_number'=>'TEST-3',
+            'total'=>100,'currency'=>'ZMW','status'=>'pending']);
+        $checkout = '/api/v1/payments/invoices/'.$bill->id.'/checkout';
+        $url = '/api/v1/payments/intents';
+        $input = ['invoiceId'=>$bill->id,'method'=>'mobile-money','phone'=>'0977000000',
+            'idempotencyKey'=>(string) \Illuminate\Support\Str::uuid()];
+        config(['customerportalapi.payment_provider'=>'lipila','lipila.base_url'=>'https://api.lipila.io',
+            'lipila.callback_url'=>'https://staging.newworldcargo.com/callback','lipila.enabled'=>true,
+            'lipila.secret_key'=>'fixture','lipila.webhook_secret'=>base64_encode(random_bytes(32))]);
+        $provider = 'Pending';
+        Http::fake(function ($request) use (&$provider) {
+            return Http::response(['referenceId'=>$request['referenceId'],'status'=>$provider,
+                'amount'=>'105.00','currency'=>'ZMW','type'=>'Collection']);
+        });
+        $this->getJson($checkout)->assertOk()->assertJsonPath('data.methods',[]);
+        $this->postJson($url,$input)->assertStatus(503);
+        config(['lipila.base_url'=>'https://api.lipila.dev']);
+        $this->postJson($url,['method'=>'wallet']+$input)->assertStatus(422);
+        $this->postJson($url,['method'=>'card']+$input)->assertStatus(422);
+        $this->postJson($url,$input)->assertStatus(422);
+        $this->getJson($checkout)->assertOk()->assertJsonPath('data.methods',['mobile-money']);
+        $bill->update(['total'=>105]);
+        $this->postJson($url,$input)->assertStatus(422);
+        Http::assertNothingSent();
+        $this->getJson($checkout)->assertJsonPath('data.amount.amountMinor',10500);
+        for ($i=0;$i<2;$i++) $this->postJson($url,$input)->assertCreated()->assertJsonPath('data.amount.amountMinor',10500);
+        $latest = '/api/v1/payments/invoices/'.$bill->id.'/intent';
+        $receipt = '/api/v1/invoices/'.$bill->id.'/receipt-document';
+        $this->getJson($receipt)->assertStatus(409);
+        $id = $this->getJson($latest)->assertOk()->assertJsonPath('data.status','processing')
+            ->assertJsonPath('data.invoiceId',(string) $bill->id)->json('data.id');
+        $provider = 'Successful';
+        \Modules\CustomerPortalApi\Models\PortalPaymentIntent::where('intent_id',$id)->update(['last_checked_at'=>null]);
+        $this->getJson($url.'/'.$id)->assertOk()->assertJsonPath('data.status','succeeded');
+        $this->getJson($latest)->assertOk()->assertJsonPath('data.status','succeeded');
+        $this->getJson('/api/v1/invoices/'.$bill->id)->assertOk()->assertJsonPath('data.status','paid');
+        $this->getJson($receipt)->assertOk()->assertSee('105.00');
+        $this->assertDatabaseCount('shipment_payment_receipts',1);
+        $this->assertCount(1,Http::recorded(fn ($request) => $request->method()==='POST'));
+    }
+
+    public function test_phase_three_purchase_limits_and_pending_recovery(): void
+    {
+        $this->terms('agent',['topup_min'=>500,'topup_max'=>1500]);
+        config(['lipila.base_url'=>'https://api.lipila.dev','lipila.callback_url'=>'https://staging.newworldcargo.com/callback',
+            'lipila.enabled'=>true,'lipila.secret_key'=>'fixture','lipila.webhook_secret'=>base64_encode(random_bytes(32))]);
+        Http::fake(fn () => Http::response([],504));
+        $input = ['phone'=>'0977000000','requestId'=>(string) \Illuminate\Support\Str::uuid()];
+        foreach ([499,1501,500.5] as $amount) {
+            $this->send('agent','POST','wallet/purchases',['amountMinor'=>$amount]+$input)->assertUnprocessable();
+        }
+        Http::assertNothingSent();
+        $id = $this->send('agent','POST','wallet/purchases',['amountMinor'=>500]+$input)->assertOk()->json('data.id');
+        $this->send('agent','POST','wallet/purchases',['amountMinor'=>1500,'requestId'=>(string) \Illuminate\Support\Str::uuid()]+$input)->assertStatus(409);
+        $this->send('agent','GET','wallet')->assertJsonPath('data.pendingPurchase.id',$id)
+            ->assertJsonPath('data.purchasesEnabled',false)->assertJsonPath('data.availableMinor',0);
+        Http::assertSentCount(1);
+    }
+
+    public function test_phase_three_statement_cursor_survives_new_activity(): void
+    {
+        $terms = $this->terms('agent',[]);
+        foreach ([100,200,300] as $amount) $this->fund($terms,$amount);
+        $first = $this->send('agent','GET','wallet?limit=2')->assertOk()->assertJsonCount(2,'data.entries')->json('data');
+        $this->assertSame([300,200],array_column($first['entries'],'amountMinor'));
+        $this->assertNotEmpty($first['entries'][0]['reference']);
+        $this->fund($terms,400);
+        $this->send('agent','GET','wallet?before='.$first['nextBefore'])->assertOk()
+            ->assertJsonCount(1,'data.entries')->assertJsonPath('data.entries.0.amountMinor',100)->assertJsonPath('data.nextBefore',null);
+        $this->send('driver','GET','wallet')->assertJsonCount(0,'data.entries');
+        $this->send('agent','GET','wallet?limit=51')->assertUnprocessable();
+    }
+
     public function test_float_purchase_is_verified_scoped_and_idempotent(): void
     {
         $this->terms('agent',[]);
+        app(MobileAccess::class)->decide($this->admin,$this->agent->id,'driver',[
+            'branch_id'=>$this->shipment->branch_id,'action'=>'grant','version'=>0,'reason'=>'Verify dual membership',
+            'confirm_link'=>1,'responsible_mobile'=>'970000001','country_code'=>'260',
+            'responsible_name'=>'Owner','national_id'=>'test-dual']);
+        $this->tokens['driver'] = $this->postJson('/api/v1/mobile/driver/auth/login',[
+            'identifier'=>$this->agent->email,'password'=>'fixture'])->assertOk()->json('data.access_token');
         config(['lipila.base_url'=>'https://api.lipila.dev','lipila.callback_url'=>'https://staging.newworldcargo.com/callback',
             'lipila.enabled'=>true,'lipila.secret_key'=>'fixture','lipila.webhook_secret'=>base64_encode(random_bytes(32))]);
         Http::fake(function ($request) {
@@ -753,6 +839,8 @@ class MobileOperationsTest extends TestCase
         $this->send('driver','POST',"wallet/purchases/$id/verify")->assertNotFound();
         for ($i=0;$i<2;$i++) $this->send('agent','POST',"wallet/purchases/$id/verify")->assertOk()->assertJsonPath('data.status','credited');
         Http::assertSentCount(2);
+        $this->send('driver','GET','wallet')->assertOk()->assertJsonCount(0,'data.entries');
+        $this->send('agent','GET','wallet')->assertOk()->assertJsonPath('data.availableMinor',2000);
         $this->assertDatabaseCount('operator_entries',1);
     }
 
@@ -786,6 +874,12 @@ class MobileOperationsTest extends TestCase
             'currency'=>'ZMW','type'=>'Collection']));
         $id = $this->send('agent','POST','wallet/purchases',$input)->assertOk()->json('data.id');
         $this->send('agent','POST',"wallet/purchases/$id/verify")->assertJsonPath('data.status','review');
+        $this->send('agent','GET','wallet')->assertJsonPath('data.reviewPurchases.0.id',$id)
+            ->assertJsonPath('data.purchasesEnabled',false)->assertJsonPath('data.pendingPurchase',null);
+        $this->send('driver','GET','wallet')->assertJsonCount(0,'data.reviewPurchases');
+        $this->send('agent','POST','wallet/purchases',$input)->assertJsonPath('data.status','review');
+        $this->send('agent','POST','wallet/purchases',['requestId'=>(string) \Illuminate\Support\Str::uuid()]+$input)->assertStatus(409);
+        Http::assertSentCount(2);
         $this->assertDatabaseCount('operator_entries',0);
     }
 

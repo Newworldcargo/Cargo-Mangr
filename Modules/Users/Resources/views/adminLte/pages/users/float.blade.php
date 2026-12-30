@@ -92,6 +92,71 @@
             Another administrator must manage your terms.
         @endif
     </div></div>
+    @foreach($reviews as $review)
+        <div class="alert alert-warning text-break">
+            Purchase {{ $review->id }} · ZMW {{ number_format($review->amount_minor/100,2) }} needs provider reconciliation.
+            New purchases are on hold for this role.
+        </div>
+    @endforeach
+    <div class="card mb-3"><div class="card-body p-4">
+        <h4>Operator statement</h4>
+        <p>Refunds and payouts stop at approval. Only fee and commission reversals post a correcting entry on staging.</p>
+        <div class="table-responsive">
+            <table class="table align-middle table-row-dashed">
+                <thead><tr><th>Activity</th><th>Reference</th><th>ZMW</th><th>Review</th></tr></thead>
+                <tbody>
+                @forelse($statement as $entry)
+                    @php
+                        $options = \Modules\Cargo\Services\Mobile\OperatorSettlement::OPTIONS[$entry->kind] ?? [];
+                        $decisions = $cases->get($entry->id, collect());
+                        $active = $decisions->firstWhere('open_entry',$entry->id);
+                    @endphp
+                    <tr>
+                        <td>{{ ucfirst(str_replace('_',' ',$entry->kind)) }}<br><small>{{ $entry->created_at }}</small></td>
+                        <td class="text-break">{{ $entry->reference }}</td>
+                        <td>{{ number_format($entry->amount_minor/100,2) }}</td>
+                        <td>
+                            @foreach($decisions as $case)
+                                <details><summary>{{ ucfirst($case->kind) }} · {{ $case->status }}</summary>
+                                    {{ $case->id }} · {{ $case->reason }} · Requested by #{{ $case->author }}
+                                    @if($case->reviewer) · Reviewed by #{{ $case->reviewer }} @endif
+                                </details>
+                            @endforeach
+                            @if($actor->id != $wallet->user && $options)
+                                @if(!$active)
+                                    <details><summary>Request review</summary>
+                                        <form method="post" action="{{ $url }}">@csrf
+                                            <input type="hidden" name="entry" value="{{ $entry->id }}">
+                                            <input type="hidden" name="grant" value="{{ $operator->grant->id }}">
+                                            <select class="form-control" name="kind" aria-label="Review type" required>
+                                                <option value="">Select action</option>
+                                                @foreach($options as $kind)<option value="{{ $kind }}">{{ ucfirst($kind) }}</option>@endforeach
+                                            </select>
+                                            <label>Reason<input class="form-control" name="reason" required maxlength="255"></label>
+                                            <button class="btn btn-sm btn-primary" name="action" value="submit_case">Submit for review</button>
+                                        </form>
+                                    </details>
+                                @elseif($active->status === 'pending' && $actor->id != $active->author)
+                                    <form method="post" action="{{ $url }}">@csrf
+                                        <input type="hidden" name="entry" value="{{ $entry->id }}">
+                                        <input type="hidden" name="case" value="{{ $active->id }}">
+                                        @if($active->grant_id == $operator->grant->id)
+                                            <button class="btn btn-sm btn-primary" name="action" value="approve_case">Approve {{ $active->kind }}</button>
+                                        @endif
+                                        <button class="btn btn-sm btn-light" name="action" value="reject_case">Reject</button>
+                                    </form>
+                                @endif
+                            @endif
+                        </td>
+                    </tr>
+                @empty
+                    <tr><td colspan="4">No wallet activity yet.</td></tr>
+                @endforelse
+                </tbody>
+            </table>
+        </div>
+        {{ $statement->links() }}
+    </div></div>
     <div class="card mb-3"><div class="card-body p-4"><h4>Recent decisions</h4>
         @foreach($history as $item)<p>#{{ $item->id }} · {{ $item->updated_at }} · {{ $item->status }} · {{ $item->reason }}</p>@endforeach
     </div></div>

@@ -3,6 +3,8 @@
 namespace Modules\CustomerPortalApi\Http\Controllers\Api\V1;
 
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Modules\CustomerPortalApi\Services\Portal\PortalBffService;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
@@ -15,6 +17,19 @@ use Modules\CustomerPortalApi\Services\LipilaPayments;
 
 class PaymentController extends PortalController
 {
+    private function mobileCheckoutKey(Request $request, int $client, int $invoice): string
+    {
+        return 'mobile-checkout:'.$client.':'.$invoice.':'.hash('sha256', (string) $request->bearerToken());
+    }
+
+    private function mobileProviderAllowed(): bool
+    {
+        return app()->environment('staging', 'testing')
+            && config('lipila.base_url') === 'https://api.lipila.dev'
+            && parse_url((string) config('lipila.callback_url'), PHP_URL_HOST) === 'staging.newworldcargo.com'
+            && parse_url((string) config('lipila.callback_url'), PHP_URL_SCHEME) === 'https';
+    }
+
     public function checkout(Request $request, $invoice)
     {
         $client = $this->customerContext->requireClient();
@@ -31,6 +46,15 @@ class PaymentController extends PortalController
         $currency = strtoupper((string) $bill->currency);
         $methods = $ready && $payable && in_array($currency, ['ZMW', 'USD'], true)
             ? ($currency === 'ZMW' ? ['mobile-money', 'card'] : ['card']) : [];
+        if (app(PortalBffService::class)->isMobileRequest($request)) {
+            $methods = $this->mobileProviderAllowed() && in_array('mobile-money', $methods, true) ? ['mobile-money'] : [];
+            $key = $this->mobileCheckoutKey($request, $client->id, $bill->id);
+            if ($methods) {
+                Cache::put($key, $summary['remaining']['amountMinor'], 300);
+            } else {
+                Cache::forget($key);
+            }
+        }
         return $this->success($request, [
             'invoiceId' => (string) $bill->id,
             'amount' => ['currency' => $currency, 'amountMinor' => \Modules\CustomerPortalApi\Services\PaymentAttemptGuard::minorUnits($bill->total) ?? 0],
@@ -42,6 +66,13 @@ class PaymentController extends PortalController
 
     public function createIntent(Request $request)
     {
+        $mobile = app(PortalBffService::class)->isMobileRequest($request);
+        if ($mobile && ($request->input('method') !== 'mobile-money' || $request->has('restartIntentId'))) {
+            return $this->problem($request, 'VALIDATION_FAILED', 'Use mobile money for a ZMW invoice.', 422);
+        }
+        if ($mobile && (!$this->mobileProviderAllowed() || config('customerportalapi.payment_provider') !== 'lipila')) {
+            return $this->problem($request, 'PAYMENTS_UNAVAILABLE', 'Mobile payments are unavailable.', 503);
+        }
         $validator = Validator::make($request->all(), [
             'invoiceId' => ['required', 'integer'],
             'method' => ['required', 'in:mobile-money,card'],
@@ -67,14 +98,16 @@ class PaymentController extends PortalController
             $input = $request->all();
             $input['phone'] = $phone;
             $input['idempotencyKey'] = $request->header('Idempotency-Key', $request->input('idempotencyKey'));
-            $rules = ['idempotencyKey' => ['nullable', 'uuid']]
+            $rules = ['idempotencyKey' => [$mobile ? 'required' : 'nullable', 'uuid']]
                 + LipilaGateway::collectionInputRules($request->input('method') === 'card' ? 'card' : 'mobile-money');
             $rules['restartIntentId'] = ['sometimes', 'required', 'uuid'];
             $rules['restartAcknowledged'] = [$request->has('restartIntentId') ? 'required' : 'sometimes', 'accepted'];
             $validation = Validator::make($input, $rules);
             if ($validation->fails()) return $this->problem($request, 'VALIDATION_FAILED', 'Please check your payment details.', 422, $validation->errors()->toArray());
             try {
-                $intent = app(LipilaPayments::class)->create($invoice, (int) $client->id, array_merge($validation->validated(), ['method' => $request->input('method')]));
+                $reviewedMinor = $mobile ? (int) Cache::get($this->mobileCheckoutKey($request, $client->id, $invoice->id), 0) : null;
+                $intent = app(LipilaPayments::class)->create($invoice, (int) $client->id,
+                    array_merge($validation->validated(), ['method' => $request->input('method')]), null, $reviewedMinor);
                 return $this->success($request, (new PortalPaymentIntentResource($intent))->resolve($request), 201);
             } catch (\Illuminate\Validation\ValidationException $e) {
                 return $this->problem($request, 'INVOICE_NOT_PAYABLE', collect($e->errors())->flatten()->first(), 422, $e->errors());
@@ -144,7 +177,8 @@ class PaymentController extends PortalController
             ->whereHas('shipment', function ($query) use ($model) { $query->where('client_id', $model->client_id); })->exists()) {
             return $this->problem($request, 'NOT_FOUND', 'Payment intent not found.', 404);
         }
-        if ($model->provider === 'lipila' && app(LipilaGateway::class)->configured()) {
+        if ($model->provider === 'lipila' && app(LipilaGateway::class)->configured()
+            && (!app(PortalBffService::class)->isMobileRequest($request) || $this->mobileProviderAllowed())) {
             try {
                 $model = app(LipilaPayments::class)->refresh($model);
             } catch (\Throwable $e) {

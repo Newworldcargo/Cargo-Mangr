@@ -107,7 +107,17 @@ class StagingRunnerTest(unittest.TestCase):
         self.assertIsNone(gate('GET', 'mobile/driver/realtime/token'))
         self.assertIsNone(gate('POST', 'mobile/admin/realtime/token'))
         self.assertIsNone(gate('PATCH', 'profile'))
-        self.assertIsNone(gate('GET', 'invoices/2/receipt-document'))
+        for path in ('invoices/2/receipt-document', 'wallet', 'wallet/transactions',
+                     'payments/invoices/2/intent', 'payments/invoices/2/checkout', 'payments/intents/ab12-cd34'):
+            self.assertEqual('$nwc_staging_customer_gate', gate('GET', path))
+            self.assertIsNone(gate('POST', path))
+        self.assertEqual('$nwc_staging_customer_gate', gate('POST', 'payments/intents'))
+        self.assertIsNone(gate('GET', 'payments/intents'))
+        self.assertEqual('off', gate('POST', 'payments/lipila/webhook'))
+        self.assertIsNone(gate('GET', 'payments/lipila/webhook'))
+        self.assertIsNone(gate('POST', 'payments/lipila/webhook','admin.newworldcargo.com'))
+        self.assertIsNone(gate('POST', 'wallet/top-ups'))
+        self.assertIsNone(gate('GET', 'payments/intents/ab12/refund'))
         self.assertIsNone(gate('POST', 'mobile/customer/assignments/1/actions'))
 
     def test_browser_probe_requires_laravel_login_and_rejects_open_dashboard(self):

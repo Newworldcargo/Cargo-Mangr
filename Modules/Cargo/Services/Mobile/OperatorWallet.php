@@ -31,6 +31,24 @@ final class OperatorWallet
         return $this->scope('operator_entries');
     }
 
+    public function statement(?int $before, int $limit)
+    {
+        $latest = DB::table('operator_settlement_cases as sc')
+            ->select('sc.id')->whereColumn('sc.entry_id','operator_entries.id')
+            ->orderByRaw('CASE WHEN sc.open_entry IS NULL THEN 1 ELSE 0 END')
+            ->latest('sc.created_at')->latest('sc.id')->limit(1);
+        $rows = $this->entries()->when($before, fn ($q) => $q->where('id','<',$before))
+            ->latest('id')->limit($limit)->select(['id','kind','reference','amount_minor as amountMinor','created_at as createdAt'])
+            ->selectSub($latest,'caseId')->get();
+        $cases = DB::table('operator_settlement_cases')->whereIn('id',$rows->pluck('caseId')->filter())
+            ->get(['id','kind','status'])->keyBy('id');
+        foreach ($rows as $row) {
+            $row->settlement = $cases->get($row->caseId);
+            unset($row->caseId);
+        }
+        return $rows;
+    }
+
     private function dayEnd()
     {
         $now = now('Africa/Lusaka');
@@ -46,8 +64,8 @@ final class OperatorWallet
             return ['mode'=>$type === 'internal' ? 'exempt' : 'unconfigured', 'canGoOnline'=>$allowed,
                 'eligible'=>$allowed, 'reasonCode'=>$allowed ? null : 'TERMS_REVIEW'];
         }
-        $totals = $this->entries()->selectRaw("SUM(CASE WHEN kind='commission_pending' THEN 0 ELSE amount_minor END) AS balance,
-            SUM(CASE WHEN kind='commission_pending' THEN amount_minor ELSE 0 END) AS pending, MAX(covered_until) AS coverage")->first();
+        $totals = $this->entries()->selectRaw("SUM(CASE WHEN kind IN ('commission_pending','commission_reversal') THEN 0 ELSE amount_minor END) AS balance,
+            SUM(CASE WHEN kind IN ('commission_pending','commission_reversal') THEN amount_minor ELSE 0 END) AS pending, MAX(covered_until) AS coverage")->first();
         $reserved = (int) DB::table('operator_work_terms as w')->join('mobile_assignments as a','a.id','=','w.assignment_id')
             ->where('w.user_id',$this->user)->where('w.role',$this->role)->whereNotNull('a.active_shipment')
             ->where(fn ($q) => $q->whereNull('a.expires_at')->orWhere('a.expires_at','>',now()))->sum('w.fee_minor');

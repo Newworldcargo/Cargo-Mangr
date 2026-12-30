@@ -4,7 +4,7 @@ namespace Modules\Users\Http\Controllers;
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Modules\Cargo\Services\Mobile\{Operator, OperatorWallet};
+use Modules\Cargo\Services\Mobile\{Operator, OperatorWallet, OperatorSettlement};
 use Modules\Users\Services\MobileAccess;
 use Illuminate\Validation\ValidationException;
 
@@ -20,10 +20,14 @@ final class FloatSettingsController
         $query = fn () => DB::table('operator_terms')->where('user_id',$id)->where('role',$role);
         if ($request->isMethod('post')) {
             abort_if($actor->id == $id,403);
-            $action = $request->validate(['action'=>'required|in:propose,approve,reject'])['action'];
+            $action = $request->validate(['action'=>'required|in:propose,approve,reject,submit_case,approve_case,reject_case'])['action'];
             DB::transaction(function () use ($request,$actor,$id,$role,$action,$query) {
                 $operator = Operator::current($id,$role);
                 $wallet = new OperatorWallet($operator);
+                if (str_ends_with($action,'_case')) {
+                    OperatorSettlement::decide($request,$wallet,$operator->grant->id,$actor->id,$action);
+                    return;
+                }
                 $pending = $query()->where('status','pending')->lockForUpdate()->first();
                 if ($action === 'propose') {
                     abort_if($pending,409,'Review the pending change first.');
@@ -52,8 +56,12 @@ final class FloatSettingsController
         $wallet = new OperatorWallet($operator);
         $summary = $wallet->summary();
         $pending = $query()->where('status','pending')->first();
+        $statement = $wallet->entries()->latest('id')->paginate(20,['*'],'ledger')->withQueryString();
+        $cases = DB::table('operator_settlement_cases')->whereIn('entry_id',$statement->pluck('id'))
+            ->latest('created_at')->get()->groupBy('entry_id');
+        $reviews = DB::table('operator_purchases')->where(['user_id'=>$id,'role'=>$role,'status'=>'review'])->get();
         $history = $query()->latest('id')->limit(20)->get();
-        return response()->view('users::adminLte.pages.users.float', compact('operator','wallet','summary','pending','history','actor'))
+        return response()->view('users::adminLte.pages.users.float', compact('operator','wallet','summary','pending','history','actor','statement','cases','reviews'))
             ->header('Cache-Control','private, no-store');
     }
 
