@@ -1,0 +1,790 @@
+openapi: 3.0.3
+info:
+  title: Newworld Cargo staging mobile operations
+  version: 1.0.0
+servers:
+- url: https://staging.newworldcargo.com/api/v1/mobile
+security:
+- device: []
+paths:
+  /{role}/dashboard:
+    get:
+      operationId: dashboard
+      parameters:
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema:
+          type: string
+          enum:
+          - '1'
+      - in: path
+        name: role
+        required: true
+        schema:
+          type: string
+          enum:
+          - agent
+          - driver
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Dashboard'
+        default:
+          description: 401/403 clear app data, 404/409 refresh, 419 refresh CSRF,
+            422 invalid input, 429 back off
+  /{role}/availability:
+    put:
+      operationId: updateAvailability
+      parameters:
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema:
+          type: string
+          enum:
+          - '1'
+      - in: path
+        name: role
+        required: true
+        schema:
+          type: string
+          enum:
+          - agent
+          - driver
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Availability'
+        default:
+          description: 401/403 clear app data, 404/409 refresh, 419 refresh CSRF,
+            422 invalid input, 429 back off
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AvailabilityUpdate'
+  /{role}/assignments:
+    get:
+      operationId: listAssignments
+      parameters:
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema:
+          type: string
+          enum:
+          - '1'
+      - in: path
+        name: role
+        required: true
+        schema:
+          type: string
+          enum:
+          - agent
+          - driver
+      - in: query
+        name: page
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - items
+                    - hasMore
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Assignment'
+                      hasMore:
+                        type: boolean
+        default:
+          description: 401/403 clear app data, 404/409 refresh, 419 refresh CSRF,
+            422 invalid input, 429 back off
+  /{role}/activity:
+    get:
+      operationId: pollActivity
+      parameters:
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema:
+          type: string
+          enum:
+          - '1'
+      - in: path
+        name: role
+        required: true
+        schema:
+          type: string
+          enum:
+          - agent
+          - driver
+      - in: query
+        name: after
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - events
+                    - nextAfter
+                    - hasMore
+                    properties:
+                      events:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Event'
+                      nextAfter:
+                        type: integer
+                      hasMore:
+                        type: boolean
+        default:
+          description: 401/403 clear app data, 404/409 refresh, 419 refresh CSRF,
+            422 invalid input, 429 back off
+  /{role}/assignments/{assignment}/scan:
+    post:
+      operationId: validateScan
+      parameters:
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema:
+          type: string
+          enum:
+          - '1'
+      - in: path
+        name: role
+        required: true
+        schema:
+          type: string
+          enum:
+          - agent
+          - driver
+      - in: path
+        name: assignment
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Assignment'
+        default:
+          description: 401/403 clear app data, 404/409 refresh, 419 refresh CSRF,
+            422 invalid input, 429 back off
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - reference
+              properties:
+                reference:
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,79}$
+  /{role}/assignments/{assignment}/actions:
+    post:
+      operationId: transitionAssignment
+      parameters:
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema:
+          type: string
+          enum:
+          - '1'
+      - in: path
+        name: role
+        required: true
+        schema:
+          type: string
+          enum:
+          - agent
+          - driver
+      - in: path
+        name: assignment
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Receipt'
+        default:
+          description: 401/403 clear app data, 404/409 refresh, 419 refresh CSRF,
+            422 invalid input, 429 back off
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Transition'
+  /driver/deliveries/{shipment}:
+    get:
+      operationId: lookupDelivery
+      parameters:
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema:
+          type: string
+          enum:
+          - '1'
+      - in: path
+        name: shipment
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - id
+                    - code
+                    - status_id
+                    properties:
+                      id:
+                        type: integer
+                      code:
+                        type: string
+                      status_id:
+                        type: integer
+                        enum:
+                        - 5
+        default:
+          description: 401/403 clear app data, 404/409 refresh, 419 refresh CSRF,
+            422 invalid input, 429 back off
+  /customer/dashboard:
+    get:
+      operationId: customerDashboard
+      parameters:
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema:
+          type: string
+          enum:
+          - '1'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/CustomerDashboard'
+        default:
+          description: 401/403 clear app data, 404/409 refresh, 419 refresh CSRF,
+            422 invalid input, 429 back off
+  /customer/assignments/{assignment}/confirm:
+    post:
+      operationId: confirmDelivery
+      parameters:
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema:
+          type: string
+          enum:
+          - '1'
+      - in: path
+        name: assignment
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+      - in: header
+        name: X-CSRF-Token
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Receipt'
+        default:
+          description: 401/403 clear app data, 404/409 refresh, 419 refresh CSRF,
+            422 invalid input, 429 back off
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - revision
+              - received
+              properties:
+                revision:
+                  type: integer
+                received:
+                  type: boolean
+                  enum:
+                  - true
+components:
+  securitySchemes:
+    device:
+      type: http
+      scheme: bearer
+  schemas:
+    AvailabilityUpdate:
+      type: object
+      required:
+      - available
+      - revision
+      properties:
+        available:
+          type: boolean
+        revision:
+          type: integer
+          minimum: 0
+    Availability:
+      type: object
+      required:
+      - available
+      - revision
+      - updatedAt
+      properties:
+        available:
+          type: boolean
+        revision:
+          type: integer
+          minimum: 0
+        updatedAt:
+          type: string
+          format: date-time
+          nullable: true
+    Counts:
+      type: object
+      required:
+      - collected
+      - handovers
+      - delivered
+      properties:
+        collected:
+          type: integer
+        handovers:
+          type: integer
+        delivered:
+          type: integer
+    Dashboard:
+      type: object
+      required:
+      - role
+      - userId
+      - displayName
+      - branch
+      - availability
+      - offers
+      - active
+      - today
+      - week
+      - timezone
+      - serverTime
+      - vehicle
+      - support
+      - emergency
+      properties:
+        role:
+          type: string
+          enum:
+          - agent
+          - driver
+        userId:
+          type: integer
+        displayName:
+          type: string
+        branch:
+          type: object
+          required:
+          - id
+          - name
+          properties:
+            id:
+              type: integer
+            name:
+              type: string
+        availability:
+          $ref: '#/components/schemas/Availability'
+        offers:
+          type: integer
+        active:
+          type: integer
+        today:
+          $ref: '#/components/schemas/Counts'
+        week:
+          $ref: '#/components/schemas/Counts'
+        timezone:
+          type: string
+        serverTime:
+          type: string
+          format: date-time
+        vehicle:
+          type: object
+          properties:
+            registration:
+              type: string
+            type:
+              type: string
+          nullable: true
+        support:
+          type: string
+          nullable: true
+        emergency:
+          type: string
+          nullable: true
+    Assignment:
+      type: object
+      required:
+      - id
+      - shipmentId
+      - revision
+      - state
+      - actions
+      - expiresAt
+      - status_id
+      - code
+      - position
+      - stop
+      - custodian
+      - packages
+      properties:
+        id:
+          type: integer
+        shipmentId:
+          type: integer
+        revision:
+          type: integer
+        state:
+          type: string
+          enum:
+          - agent_offer
+          - driver_offer
+          - assigned
+          - collected
+          - handover
+          - in_transit
+          - awaiting_customer
+          - declined
+          - expired
+          - delivered
+        actions:
+          type: array
+          items:
+            type: string
+            enum:
+            - accept
+            - decline
+            - collect
+            - release
+            - receive
+            - present
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+        status_id:
+          type: integer
+        code:
+          type: string
+          nullable: true
+        position:
+          type: integer
+        stop:
+          type: object
+          required:
+          - kind
+          - address
+          - navigationVerified
+          properties:
+            kind:
+              type: string
+              enum:
+              - collection
+              - delivery
+            address:
+              type: string
+            navigationVerified:
+              type: boolean
+          nullable: true
+        custodian:
+          type: string
+          nullable: true
+          enum:
+          - agent
+          - driver
+          - null
+        packages:
+          type: array
+          items:
+            type: object
+            required:
+            - quantity
+            - weight
+            properties:
+              quantity:
+                type: integer
+              weight:
+                nullable: true
+                oneOf:
+                - type: string
+                - type: number
+          nullable: true
+    Receipt:
+      type: object
+      required:
+      - id
+      - assignmentId
+      - revision
+      - receipt
+      - actor
+      - action
+      - state
+      - occurredAt
+      properties:
+        id:
+          type: integer
+        assignmentId:
+          type: integer
+        revision:
+          type: integer
+        receipt:
+          type: string
+          format: uuid
+        actor:
+          type: string
+          enum:
+          - agent
+          - driver
+          - dispatch
+          - customer
+        action:
+          type: string
+          enum:
+          - offer
+          - accept
+          - decline
+          - expire
+          - collect
+          - release
+          - receive
+          - present
+          - confirm
+        state:
+          type: string
+          enum:
+          - agent_offer
+          - driver_offer
+          - assigned
+          - collected
+          - handover
+          - in_transit
+          - awaiting_customer
+          - declined
+          - expired
+          - delivered
+        occurredAt:
+          type: string
+          format: date-time
+    Event:
+      type: object
+      required:
+      - id
+      - assignmentId
+      - revision
+      - receipt
+      - actor
+      - action
+      - state
+      - occurredAt
+      - notification
+      properties:
+        id:
+          type: integer
+        assignmentId:
+          type: integer
+        revision:
+          type: integer
+        receipt:
+          type: string
+          format: uuid
+        actor:
+          type: string
+          enum:
+          - agent
+          - driver
+          - dispatch
+          - customer
+        action:
+          type: string
+          enum:
+          - offer
+          - accept
+          - decline
+          - expire
+          - collect
+          - release
+          - receive
+          - present
+          - confirm
+        state:
+          type: string
+          enum:
+          - agent_offer
+          - driver_offer
+          - assigned
+          - collected
+          - handover
+          - in_transit
+          - awaiting_customer
+          - declined
+          - expired
+          - delivered
+        occurredAt:
+          type: string
+          format: date-time
+        notification:
+          type: boolean
+    CustomerDashboard:
+      type: object
+      required:
+      - pendingBookings
+      - shipments
+      - delivered
+      - unpaidInvoices
+      - awaitingConfirmation
+      properties:
+        pendingBookings:
+          type: integer
+        shipments:
+          type: integer
+        delivered:
+          type: integer
+        unpaidInvoices:
+          type: integer
+        awaitingConfirmation:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - shipmentId
+            - revision
+            - code
+            properties:
+              id:
+                type: integer
+              shipmentId:
+                type: integer
+              revision:
+                type: integer
+              code:
+                type: string
+    Transition:
+      type: object
+      required:
+      - action
+      - revision
+      properties:
+        action:
+          type: string
+          enum:
+          - accept
+          - decline
+          - collect
+          - release
+          - receive
+          - present
+        revision:
+          type: integer
+          minimum: 1
+        reference:
+          type: string
+          pattern: ^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,79}$
+      description: Reference required for collect, release, receive and present. Use
+        the current assignment revision.

@@ -1,0 +1,186 @@
+<?php
+
+namespace Modules\Cargo\Services\Mobile;
+
+use App\Models\User;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+use Modules\Cargo\Entities\{Client, ClientShipmentLog, Shipment, ShipmentDispatchEntry, ShipmentLog};
+use Modules\Cargo\Services\ShipmentDispatchService;
+use Modules\CustomerPortalApi\Services\Portal\StagingDeviceGrant;
+use Modules\CustomerPortalApi\Services\Portal\PortalCustomerAccess;
+use Modules\CustomerPortalApi\Services\Portal\StagingOtp;
+
+final class Dispatch
+{
+    // One directed offer per shipment. Both operators commit before custody begins.
+    private const STEPS = [
+        'agent_offer' => ['agent', ['accept' => 'driver_offer', 'decline' => 'declined']],
+        'driver_offer' => ['driver', ['accept' => 'assigned', 'decline' => 'declined']],
+        'assigned' => ['agent', ['collect' => 'collected']],
+        'collected' => ['agent', ['release' => 'handover']],
+        'handover' => ['driver', ['receive' => 'in_transit']],
+        'in_transit' => ['driver', ['present' => 'awaiting_customer']],
+        'awaiting_customer' => ['customer', ['confirm' => 'delivered']],
+    ];
+
+    public static function actions(object $job, string $role): array
+    {
+        [$actor, $steps] = self::STEPS[$job->state] ?? [null, []];
+        return $actor === $role ? array_keys($steps) : [];
+    }
+
+    public static function eligible()
+    {
+        // Mission and consignment transitions have their own accounting and status rules.
+        return Shipment::query()->whereNull('mission_id')
+            ->when(Schema::hasColumn('shipments', 'consignment_id'), fn ($q) => $q->whereNull('consignment_id'))
+            ->where('is_flagged', 0)->where('amount_to_be_collected', 0)
+            ->whereNotNull('shipments.client_id')->whereNotNull('captain_id');
+    }
+
+    public function offer(int $shipment, int $agent, int $driver, int $position, int $minutes): int
+    {
+        abort_unless(StagingDeviceGrant::enabled(), 404);
+        abort_if($agent === $driver || $minutes < 1 || $minutes > 1440 || $position < 1, 422);
+        return DB::transaction(function () use ($shipment, $agent, $driver, $position, $minutes) {
+            $a = Operator::current($agent, 'agent');
+            $d = Operator::current($driver, 'driver');
+            $s = self::eligible()->whereKey($shipment)->where('branch_id', $a->grant->branch_id)
+                ->where('captain_id', $d->grant->profile_id)->lockForUpdate()->firstOrFail();
+            abort_unless($a->grant->branch_id == $d->grant->branch_id
+                && app(ShipmentDispatchService::class)->eligible($s)
+                && (int) $s->status_id !== Shipment::RECIVED_STATUS && !in_array(strtolower(trim((string) $s->reciver_address)), ['', 'not provided', '-'], true)
+                && preg_match('~^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$~D', (string) $s->code), 409);
+            $dispatch = ShipmentDispatchEntry::where('shipment_id', $shipment)->lockForUpdate()->firstOrFail();
+            $customer = Client::whereKey($s->client_id)->where('is_archived', 0)->value('user_id');
+            abort_if(!$customer || in_array((int) $customer, [$agent, $driver], true), 409);
+            $owner = User::find($customer);
+            abort_unless($owner && $owner->verified && StagingOtp::customer($owner)
+                && app(PortalCustomerAccess::class)->clientFor($owner)?->id == $s->client_id, 409,
+                'The customer must be eligible to confirm receipt.');
+            $prior = DB::table('mobile_assignments')->where('active_shipment', $shipment)->lockForUpdate()->first();
+            if ($prior) {
+                abort_unless(self::expired($prior), 409, 'An assignment is still active.');
+                $this->record($prior, 'dispatch', null, 'expire', 'expired');
+            }
+            $id = DB::table('mobile_assignments')->insertGetId([
+                'shipment_id' => $shipment, 'active_shipment' => $shipment, 'dispatch_id' => $dispatch->id,
+                'branch_id' => $s->branch_id, 'driver_id' => $s->captain_id, 'client_id' => $s->client_id,
+                'customer_id' => $customer, 'shipment_revision' => (int) $s->revision,
+                'agent_grant' => $a->grant->id, 'driver_grant' => $d->grant->id,
+                'position' => $position, 'state' => 'agent_offer', 'revision' => 0,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+            $job = DB::table('mobile_assignments')->find($id);
+            $this->record($job, 'dispatch', null, 'offer', 'agent_offer', now()->addMinutes($minutes));
+            return $id;
+        }, 3);
+    }
+
+    public static function expired(object $job): bool
+    {
+        return $job->expires_at && Carbon::parse($job->expires_at)->lte(now());
+    }
+
+    /** Recheck the live dispatch and both authorizations before a custody change. */
+    private function lockShipment(object $job): Shipment
+    {
+        foreach (['agent', 'driver'] as $role) {
+            $id = $job->{$role.'_grant'};
+            $event = DB::table('mobile_access_events')->find($id);
+            abort_unless($event && Operator::current($event->user_id, $role)->grant->id == $id, 409);
+        }
+        $s = self::eligible()->whereKey($job->shipment_id)->where('branch_id', $job->branch_id)
+            ->where('captain_id', $job->driver_id)->where('client_id', $job->client_id)
+            ->where('revision', $job->shipment_revision)->lockForUpdate()->first();
+        abort_unless($s && app(ShipmentDispatchService::class)->eligible($s)
+            && ((int) $s->status_id === Shipment::RECIVED_STATUS) === in_array($job->state, ['in_transit', 'awaiting_customer'], true)
+            && Client::whereKey($job->client_id)->where('is_archived', 0)->where('user_id', $job->customer_id)->exists()
+            && ShipmentDispatchEntry::whereKey($job->dispatch_id)->where('shipment_id', $s->id)->lockForUpdate()->first(), 409);
+        return $s;
+    }
+
+    public function act(int $id, string $role, int $user, ?Operator $operator, array $input): object
+    {
+        abort_unless(StagingDeviceGrant::enabled() && DB::transactionLevel() > 0, 404);
+        $query = DB::table('mobile_assignments')->where('id', $id);
+        if ($role === 'customer') {
+            $query->where('customer_id', $user);
+        } else {
+            $query->where($role.'_grant', $operator->grant->id)->where('branch_id', $operator->grant->branch_id);
+        }
+        $job = $query->lockForUpdate()->first();
+        abort_unless($job, 404);
+        $action = $input['action'];
+        // A retry after a lost response returns the committed receipt, never another transition.
+        $receipt = DB::table('mobile_dispatch_events')->where('assignment_id', $id)
+            ->where('revision', $input['revision'] + 1)->where('actor', $role)->where('user_id', $user)
+            ->where('action', $action)->first();
+        if ($receipt) {
+            if (in_array($action, ['collect', 'release', 'receive', 'present'], true)) {
+                self::scan(Shipment::findOrFail($job->shipment_id), $input['reference'] ?? '');
+            }
+            return $receipt;
+        }
+        abort_unless($job->active_shipment && !self::expired($job) && $job->revision == $input['revision']
+            && in_array($action, self::actions($job, $role), true), 409, 'Refresh the assignment.');
+        if ($action === 'accept') abort_unless($operator->availability()['available'], 409, 'Set availability first.');
+        $s = $this->lockShipment($job);
+        if (in_array($action, ['collect', 'release', 'receive', 'present'], true)) {
+            self::scan($s, $input['reference'] ?? '');
+        }
+        $next = self::STEPS[$job->state][1][$action];
+        if ($action === 'receive' || $action === 'confirm') {
+            $delivered = $action === 'confirm';
+            $status = $delivered ? Shipment::DELIVERED_STATUS : Shipment::RECIVED_STATUS;
+            $clientStatus = $delivered ? Shipment::CLIENT_STATUS_DELIVERED : Shipment::CLIENT_STATUS_OUT_FOR_DELIVERY;
+            $log = ['shipment_id' => $s->id, 'created_by' => $user];
+            ShipmentLog::create($log + ['from' => $s->status_id, 'to' => $status]);
+            ClientShipmentLog::create($log + ['from' => $s->client_status, 'to' => $clientStatus]);
+            $s->status_id = $status;
+            $s->client_status = $clientStatus;
+            $s->revision = $job->shipment_revision = (int) $s->revision + 1;
+            $s->saveOrFail();
+        }
+        if ($action === 'present' || $action === 'confirm') {
+            // In-app only. Do not send mail, SMS or push to a production-copy contact.
+            $confirmed = $action === 'confirm';
+            DB::table('notifications')->insert([
+                'id' => (string) Str::uuid(), 'type' => 'MobileDelivery',
+                'notifiable_id' => $job->customer_id, 'notifiable_type' => (new User())->getMorphClass(),
+                'data' => json_encode(['shipment_id' => $s->id,
+                    'title' => $confirmed ? 'Delivery confirmed' : 'Confirm receipt',
+                    'body' => $confirmed ? 'Your delivery receipt has been recorded.'
+                        : 'Confirm receipt only after you receive your parcel.']),
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+        return $this->record($job, $role, $user, $action, $next,
+            $next === 'driver_offer' ? $job->expires_at : null);
+    }
+
+    public static function scan(Shipment $s, string $reference): void
+    {
+        $label = trim($reference);
+        abort_unless(preg_match('~^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$~D', $label)
+            && in_array($label, [$s->code, $s->barcode], true), 422, 'Invalid parcel reference.');
+    }
+
+    private function record(object $job, string $actor, ?int $user, string $action, string $state, $expiry = null): object
+    {
+        $revision = $job->revision + 1;
+        DB::table('mobile_assignments')->where('id', $job->id)->update([
+            'revision' => $revision, 'state' => $state, 'expires_at' => $expiry, 'updated_at' => now(),
+            'shipment_revision' => $job->shipment_revision,
+            'active_shipment' => in_array($state, ['expired', 'declined', 'delivered'], true) ? null : $job->shipment_id,
+        ]);
+        $id = DB::table('mobile_dispatch_events')->insertGetId([
+            'assignment_id' => $job->id, 'revision' => $revision, 'actor' => $actor, 'user_id' => $user,
+            'action' => $action, 'state' => $state, 'receipt' => (string) Str::uuid(), 'created_at' => now(),
+        ]);
+        return DB::table('mobile_dispatch_events')->find($id);
+    }
+}

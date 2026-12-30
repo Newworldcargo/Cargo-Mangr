@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import runpy
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -57,6 +58,25 @@ class StagingRunnerTest(unittest.TestCase):
         with patch.object(sys, 'argv', ['runner', '--sessions', '--otp-reset', 'driver']):
             with self.assertRaisesRegex(runner['Stop'], 'separately'):
                 runner['main']()
+
+    def test_only_named_dashboard_methods_are_exempted(self):
+        source = 'map "$request_method:$request_uri" $nwc_staging_auth {\n    default "NWC Staging";\n}\n'
+        rendered, _ = runner['render'](source, '8.8.8.8')
+        rules = re.findall(r'^\s*~(\S+) (\S+);', rendered, re.M)
+
+        def gate(method, path, host='staging.newworldcargo.com'):
+            key = host+':'+method+':/api/v1/'+path
+            return next((value for pattern, value in rules if re.match(pattern, key)), None)
+
+        self.assertEqual('off', gate('POST', 'mobile/agent/assignments/17/actions'))
+        self.assertEqual('off', gate('GET', 'mobile/driver/assignments?page=2'))
+        self.assertEqual('$nwc_staging_customer_gate', gate('GET', 'bookings?per_page=50'))
+        self.assertEqual('$nwc_staging_customer_gate', gate('POST', 'mobile/customer/assignments/4/confirm'))
+        self.assertIsNone(gate('GET', 'mobile/driver/dashboard', 'newworldcargo.com'))
+        self.assertIsNone(gate('GET', 'mobile/driver/assignments/17/actions'))
+        self.assertIsNone(gate('PATCH', 'profile'))
+        self.assertIsNone(gate('GET', 'invoices/2/receipt-document'))
+        self.assertIsNone(gate('POST', 'mobile/customer/assignments/1/actions'))
 
     def test_no_implicit_removal_of_network_restrictions(self):
         source = 'map "$request_method:$request_uri" $nwc_staging_auth {\n    default "NWC Staging";\n}\n'

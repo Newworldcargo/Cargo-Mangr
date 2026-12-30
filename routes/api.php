@@ -72,6 +72,7 @@ Route::post('/refund-payment', [\Modules\Cargo\Http\Controllers\ShipmentControll
 
 // Keep the VPS-specific driver login independent of these preview sessions.
 if (app()->environment('staging', 'testing')) {
+    require __DIR__.'/mobile-operations.php';
     Route::prefix('v1/mobile/{role}/auth')->where(['role' => 'customer|agent|driver'])->group(function () {
         Route::get('google', 'Api\MobileGoogleController@challenge')->middleware('throttle:15,1,mobile-google-start');
         Route::post('google', 'Api\MobileGoogleController@login')->middleware('throttle:5,1,mobile-google-login');

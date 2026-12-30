@@ -1,0 +1,119 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Models\Transxn;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Modules\Cargo\Entities\{OnlineBookingRequest, Shipment};
+use Modules\Cargo\Services\Mobile\{Dispatch, Operator, Workboard};
+use Modules\CustomerPortalApi\Models\StagingCustomerCredential;
+use Modules\CustomerPortalApi\Services\Portal\{PortalBffService, PortalCustomerAccess, StagingDeviceGrant, StagingOtp};
+
+final class MobileOperationsController
+{
+    public function __construct(private Workboard $board, private Dispatch $dispatch)
+    {
+    }
+
+    private function response(array $data): JsonResponse
+    {
+        return response()->json(['data' => $data])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function dashboard(Request $request, string $role): JsonResponse
+    {
+        return $this->response($this->board->dashboard(Operator::session($request, $role)));
+    }
+
+    public function availability(Request $request, string $role): JsonResponse
+    {
+        return DB::transaction(function () use ($request, $role) {
+            $operator = Operator::session($request, $role);
+            $input = $request->validate(['available' => 'required|boolean', 'revision' => 'required|integer|min:0']);
+            return $this->response($operator->setAvailability((bool) $input['available'], $input['revision']));
+        }, 3);
+    }
+
+    public function activity(Request $request, string $role): JsonResponse
+    {
+        $operator = Operator::session($request, $role);
+        $input = $request->validate(['after' => 'sometimes|integer|min:0']);
+        return $this->response($this->board->activity($operator, $input['after'] ?? 0));
+    }
+
+    public function assignments(Request $request, string $role): JsonResponse
+    {
+        $operator = Operator::session($request, $role);
+        $input = $request->validate(['page' => 'sometimes|integer|min:1|max:10000']);
+        $items = $this->board->active($operator)->with('packages')->orderBy('a.position')->orderBy('a.id')
+            ->offset((($input['page'] ?? 1) - 1) * 50)->limit(51)->get();
+        return $this->response(['items' => $items->take(50)->map(fn ($s) => $this->board->item($operator, $s)),
+            'hasMore' => $items->count() > 50]);
+    }
+
+    public function scan(Request $request, string $role, int $assignment): JsonResponse
+    {
+        $operator = Operator::session($request, $role);
+        $input = $request->validate(['reference' => 'required|string|max:80']);
+        $s = $this->board->active($operator)->where('a.id', $assignment)->firstOrFail();
+        abort_if($s->state === $role.'_offer', 409);
+        Dispatch::scan($s, $input['reference']);
+        return $this->response($this->board->item($operator, $s));
+    }
+
+    public function act(Request $request, string $role, int $assignment): JsonResponse
+    {
+        return DB::transaction(function () use ($request, $role, $assignment) {
+            $operator = Operator::session($request, $role);
+            $input = $request->validate(['revision' => 'required|integer|min:1|max:2147483647',
+                'action' => 'required|in:accept,decline,collect,release,receive,present',
+                'reference' => 'sometimes|string|max:80']);
+            $event = $this->dispatch->act($assignment, $role, $operator->user->id, $operator, $input);
+            return $this->response(Workboard::receipt($event));
+        }, 3);
+    }
+
+    private function customer(Request $request): array
+    {
+        abort_unless(StagingDeviceGrant::enabled(), 404);
+        abort_if(StagingCustomerCredential::fromToken($request), 403);
+        $portal = app(PortalBffService::class);
+        $user = $portal->authenticateMobileToken($request);
+        abort_unless($user && $user->verified && StagingOtp::customer($user)
+            && StagingDeviceGrant::lookup('customer', (string) $request->bearerToken()), 401);
+        if ($request->isMethod('post')) abort_unless($portal->validMobileCsrf($request), 419);
+        return [$user, app(PortalCustomerAccess::class)->clientFor($user)];
+    }
+
+    public function customerDashboard(Request $request): JsonResponse
+    {
+        [$user, $client] = $this->customer($request);
+        $shipments = Shipment::where('client_id', $client->id);
+        $pending = DB::table('mobile_assignments as a')->join('shipments as s', 's.id', '=', 'a.active_shipment')
+            ->where('a.customer_id', $user->id)->where('s.client_id', $client->id)
+            ->whereColumn('a.branch_id', 's.branch_id')->whereColumn('a.driver_id', 's.captain_id')
+            ->whereColumn('a.shipment_revision', 's.revision')->where('s.status_id', Shipment::RECIVED_STATUS)
+            ->where('a.state', 'awaiting_customer')->orderBy('a.id')->get(['a.id', 'a.revision', 's.code', 'a.shipment_id as shipmentId']);
+        return $this->response([
+            'pendingBookings' => OnlineBookingRequest::where('client_id', $client->id)->where('status', 'pending')->count(),
+            'shipments' => (clone $shipments)->count(),
+            'delivered' => (clone $shipments)->where('status_id', Shipment::DELIVERED_STATUS)->count(),
+            'unpaidInvoices' => Transxn::whereHas('shipment', fn ($q) => $q->where('client_id', $client->id))
+                ->whereNotIn('status', [...Transxn::settledStatuses(), Transxn::STATUS_VOIDED_DUPLICATE, Transxn::STATUS_REFUNDED])->count(),
+            'awaitingConfirmation' => $pending,
+        ]);
+    }
+
+    public function confirm(Request $request, int $assignment): JsonResponse
+    {
+        return DB::transaction(function () use ($request, $assignment) {
+            [$user, $client] = $this->customer($request);
+            $input = $request->validate(['revision' => 'required|integer|min:1|max:2147483647', 'received' => 'accepted']);
+            abort_unless(DB::table('mobile_assignments')->where('id', $assignment)->where('client_id', $client->id)->exists(), 404);
+            $event = $this->dispatch->act($assignment, 'customer', $user->id, null, ['action' => 'confirm'] + $input);
+            return $this->response(Workboard::receipt($event));
+        }, 3);
+    }
+}

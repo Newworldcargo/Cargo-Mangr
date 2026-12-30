@@ -1,0 +1,17 @@
+<?php
+
+use Illuminate\Support\Facades\Route;
+
+Route::prefix('v1/mobile')->middleware('throttle:90,1,mobile-operations')->group(function () {
+    Route::get('customer/dashboard', 'Api\MobileOperationsController@customerDashboard');
+    Route::post('customer/assignments/{assignment}/confirm', 'Api\MobileOperationsController@confirm')
+        ->where('assignment', '[1-9][0-9]{0,17}');
+    Route::prefix('{role}')->where(['role' => 'agent|driver', 'assignment' => '[1-9][0-9]{0,17}'])->group(function () {
+        Route::get('dashboard', 'Api\MobileOperationsController@dashboard');
+        Route::put('availability', 'Api\MobileOperationsController@availability');
+        Route::get('activity', 'Api\MobileOperationsController@activity');
+        Route::get('assignments', 'Api\MobileOperationsController@assignments');
+        Route::post('assignments/{assignment}/scan', 'Api\MobileOperationsController@scan');
+        Route::post('assignments/{assignment}/actions', 'Api\MobileOperationsController@act');
+    });
+});

@@ -1,0 +1,226 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Modules\Cargo\Entities\{Branch, Client, Country, Driver, OnlineBookingRequest, Shipment, State};
+use Modules\Cargo\Services\OnlineBookingService;
+use Modules\Cargo\Services\Mobile\Dispatch;
+use Modules\Cargo\Services\ShipmentDispatchService;
+use Modules\Users\Services\MobileAccess;
+use Tests\TestCase;
+
+class MobileOperationsTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private array $tokens;
+    private User $agent, $driver, $admin, $customer;
+    private Shipment $shipment;
+    private int $id;
+    private string $csrf;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->app->detectEnvironment(fn () => 'staging');
+        foreach (['admin', 'customer', 'driver', 'agent'] as $name) {
+            $this->$name = User::create(['role' => $name === 'admin' ? 1 : 4, 'verified' => true,
+                'name' => ucfirst($name), 'email' => $name.'@example.test', 'password' => bcrypt('fixture')]);
+        }
+        config(['app.debug' => false, 'app.url' => 'https://staging.newworldcargo.com',
+            'mail.driver' => 'log', 'cache.stores.isolated' => ['driver' => 'array'],
+            'cache.default' => 'isolated', 'mobile_staging.otp_users' => [$this->customer->id => $this->customer->email]]);
+        $client = Client::create(['name' => 'Customer', 'email' => $this->customer->email, 'user_id' => $this->customer->id,
+            'code' => 871, 'responsible_mobile' => '+260970000001', 'is_archived' => 0]);
+        $branch = Branch::create(['name' => 'Depot', 'email' => 'depot@example.test', 'code' => 881,
+            'user_id' => $this->admin->id]);
+        $input = ['branch_id' => $branch->id, 'action' => 'grant', 'version' => 0,
+            'reason' => 'Test approval', 'confirm_link' => 1];
+        $access = app(MobileAccess::class);
+        $access->decide($this->admin, $this->agent->id, 'agent', $input + ['partner_organization' => 'Partner']);
+        $access->decide($this->admin, $this->driver->id, 'driver', $input + ['responsible_mobile' => '970000000',
+            'country_code' => '260', 'responsible_name' => 'Driver', 'national_id' => 'test-only']);
+        $this->shipment = Shipment::create(['code' => 'BOX-1', 'status_id' => Shipment::APPROVED_STATUS,
+            'branch_id' => $branch->id, 'client_id' => $client->id, 'type' => Shipment::DROPOFF,
+            'shipping_date' => now()->toDateString(), 'client_address' => 'Origin', 'reciver_address' => 'Destination']);
+        app(ShipmentDispatchService::class)->send($this->admin, $this->shipment->id, Driver::sole()->id);
+        $this->id = $this->offer();
+        $this->withHeader('X-NWC-Mobile-Client', '1');
+        foreach (['agent', 'driver', 'customer'] as $role) {
+            $base = $role === 'customer' ? '/api/v1' : "/api/v1/mobile/$role";
+            $login = $this->postJson($base.'/auth/login', ['identifier' => $this->$role->email, 'password' => 'fixture'])->assertOk();
+            $this->tokens[$role] = $login->json($role === 'customer' ? 'meta.mobileSession.token' : 'data.access_token');
+        }
+        $this->csrf = $login->json('meta.mobileSession.csrfToken');
+    }
+
+    private function offer(): int
+    {
+        return app(Dispatch::class)->offer($this->shipment->id, $this->agent->id, $this->driver->id, 1, 30);
+    }
+
+    private function send(string $role, string $method, string $path, array $body = [])
+    {
+        return $this->withToken($this->tokens[$role])->json($method, "/api/v1/mobile/$role/$path", $body);
+    }
+
+    private function action(string $role, string $action, int $revision, string $reference = 'BOX-1')
+    {
+        return $this->send($role, 'POST', "assignments/{$this->id}/actions", compact('action', 'revision', 'reference'));
+    }
+
+    private function ready(string $role): void
+    {
+        $this->send($role, 'PUT', 'availability', ['available' => true, 'revision' => 0])->assertOk()
+            ->assertJsonPath('data.revision', 1)->assertJsonPath('data.available', true);
+    }
+
+    public function test_native_booking_enters_staff_review_and_dispatch_before_mobile_confirmation(): void
+    {
+        $country = Country::create(['name' => 'Zambia', 'iso3' => 'ZMB', 'iso2' => 'ZM',
+            'latitude' => 0, 'longitude' => 0, 'covered' => 1]);
+        State::create(['name' => 'Lusaka', 'country_id' => $country->id, 'covered' => 1]);
+        $this->withToken($this->tokens['customer'])->withHeader('X-CSRF-Token', $this->csrf);
+        $request = ['service' => 'local', 'bookingType' => 'local_delivery',
+            'pickup' => ['city' => 'Lusaka', 'latitude' => -15.3665, 'longitude' => 28.3206],
+            'destination' => ['city' => 'Lusaka', 'latitude' => -15.4162, 'longitude' => 28.3074],
+            'cargo' => ['items' => [], 'totalWeight' => 4, 'fragile' => false]];
+        $quote = $this->postJson('/api/v1/bookings/quote', $request)->assertCreated();
+        $draft = $this->postJson('/api/v1/shipment-drafts', ['payload' => [
+            'service' => 'local',
+            'form' => ['pickup' => 'Roma, Lusaka', 'destination' => 'Longacres, Lusaka',
+                'pickupLatitude' => -15.3665, 'pickupLongitude' => 28.3206,
+                'destinationLatitude' => -15.4162, 'destinationLongitude' => 28.3074,
+                'pickupBranchId' => (string) $this->shipment->branch_id, 'recipient' => 'Test recipient', 'phone' => '+260970000000'],
+            'cargoRows' => [['name' => 'Box', 'quantity' => 1]],
+            'pricing' => ['request' => $request, 'quotePayload' => $quote->json('data.quotePayload'),
+                'quoteSignature' => $quote->json('data.quoteSignature'), 'quoteSource' => 'server'],
+        ]])->assertCreated();
+        $this->postJson('/api/v1/shipment-drafts/'.$draft->json('data.id').'/submit')->assertCreated();
+        $this->getJson('/api/v1/bookings?per_page=50')->assertOk()->assertJsonPath('data.0.status', 'pending');
+        $this->getJson('/api/v1/mobile/customer/dashboard')->assertJsonPath('data.pendingBookings', 1);
+        $booking = OnlineBookingRequest::sole();
+        $this->assertNull($booking->shipment_id);
+        $this->shipment = app(OnlineBookingService::class)->convertToShipment($booking, $this->admin);
+        // Staff approval remains an external prerequisite to dispatch.
+        $this->shipment->update(['status_id' => Shipment::APPROVED_STATUS]);
+        app(ShipmentDispatchService::class)->send($this->admin, $this->shipment->id, Driver::sole()->id);
+        $this->id = $this->offer();
+        $this->ready('agent');
+        $this->ready('driver');
+        foreach (['agent:accept', 'driver:accept', 'agent:collect', 'agent:release', 'driver:receive', 'driver:present'] as $i => $step) {
+            [$role, $action] = explode(':', $step);
+            $this->action($role, $action, $i + 1, $this->shipment->code)->assertOk();
+        }
+        $this->send('customer', 'POST', "assignments/{$this->id}/confirm", ['received' => true, 'revision' => 7])->assertOk();
+        $this->getJson('/api/v1/shipments/'.$this->shipment->id)->assertOk()->assertJsonPath('data.status', 'delivered');
+    }
+
+    public function test_dispatch_to_customer_confirmation_and_receipts(): void
+    {
+        $this->send('agent', 'GET', 'dashboard')->assertOk()->assertJsonPath('data.offers', 1);
+        $this->send('driver', 'GET', 'assignments')->assertOk()->assertJsonCount(0, 'data.items');
+        $this->action('agent', 'accept', 1)->assertStatus(409);
+        $this->ready('agent');
+        $this->ready('driver');
+        $this->action('agent', 'accept', 1)->assertOk();
+        $this->send('driver', 'GET', 'assignments')->assertJsonPath('data.items.0.stop', null);
+        $this->action('driver', 'accept', 2)->assertOk();
+        $this->send('driver', 'GET', 'assignments')->assertJsonPath('data.items.0.stop.address', 'Destination');
+        $this->action('agent', 'collect', 3, 'WRONG')->assertStatus(422);
+        $this->send('agent', 'POST', "assignments/{$this->id}/scan", ['reference' => 'BOX-1'])
+            ->assertOk()->assertJsonPath('data.custodian', null);
+        $receipt = $this->action('agent', 'collect', 3)->assertOk()->json('data.receipt');
+        $this->action('agent', 'collect', 3)->assertJsonPath('data.receipt', $receipt);
+        $this->action('driver', 'receive', 4)->assertStatus(409);
+        $this->action('agent', 'release', 4)->assertOk();
+        $this->action('driver', 'receive', 5)->assertOk();
+        $this->action('driver', 'present', 6)->assertOk();
+        $this->assertSame(Shipment::RECIVED_STATUS, (int) $this->shipment->fresh()->status_id);
+        $this->send('customer', 'GET', 'dashboard')->assertOk()->assertJsonPath('data.awaitingConfirmation.0.id', $this->id);
+        $url = "assignments/{$this->id}/confirm";
+        $body = ['received' => true, 'revision' => 7];
+        $this->send('customer', 'POST', $url, $body)->assertStatus(419);
+        $this->withHeader('X-CSRF-Token', $this->csrf);
+        $this->send('customer', 'POST', $url, $body)->assertOk()->assertJsonPath('data.state', 'delivered');
+        $this->send('customer', 'POST', $url, $body)->assertOk();
+        $this->assertSame(Shipment::DELIVERED_STATUS, (int) $this->shipment->fresh()->status_id);
+        $this->assertDatabaseCount('mobile_dispatch_events', 8);
+        $this->assertDatabaseCount('shipment_log', 2);
+        $this->withToken($this->tokens['customer'])->getJson('/api/v1/notifications')->assertOk()->assertJsonCount(2, 'data');
+        $this->send('driver', 'GET', 'dashboard')->assertJsonPath('data.today.delivered', 1);
+        $this->send('agent', 'GET', 'activity?after=7')->assertJsonPath('data.events.0.state', 'delivered');
+        $this->send('customer', 'GET', 'dashboard')->assertJsonPath('data.delivered', 1);
+    }
+
+    public function test_published_lookup_requires_acceptance_and_exact_assigned_status(): void
+    {
+        $path = 'deliveries/'.$this->shipment->id;
+        $this->shipment->update(['status_id' => Shipment::CAPTAIN_ASSIGNED_STATUS]);
+        $this->ready('agent');
+        $this->ready('driver');
+        $this->action('agent', 'accept', 1)->assertOk();
+        $this->send('driver', 'GET', $path)->assertNotFound();
+        $this->action('driver', 'accept', 2)->assertOk();
+        $this->send('driver', 'GET', $path)->assertOk()->assertExactJson(['data' => [
+            'id' => $this->shipment->id, 'code' => 'BOX-1', 'status_id' => 5,
+        ]]);
+        $this->shipment->update(['captain_id' => null]);
+        $this->send('driver', 'GET', $path)->assertNotFound();
+        $this->send('driver', 'GET', 'assignments')->assertJsonCount(0, 'data.items');
+        $this->action('agent', 'collect', 3)->assertStatus(409);
+    }
+
+    public function test_availability_is_acknowledged_and_versioned_and_contacts_are_optional(): void
+    {
+        $this->ready('driver');
+        $this->ready('driver');
+        $this->send('driver', 'PUT', 'availability', ['available' => false, 'revision' => 0])->assertStatus(409);
+        $this->send('driver', 'GET', 'dashboard')->assertOk()->assertJsonPath('data.availability.available', true)
+            ->assertJsonPath('data.vehicle', null)->assertJsonPath('data.emergency', null);
+        $this->send('agent', 'GET', 'dashboard')->assertJsonPath('data.availability.available', false);
+        $this->send('agent', 'GET', 'assignments')->assertJsonPath('data.items.0.code', null)
+            ->assertJsonPath('data.items.0.stop', null);
+        $this->send('driver', 'GET', 'activity')->assertJsonCount(0, 'data.events');
+        $this->send('agent', 'POST', "assignments/{$this->id}/scan", ['reference' => 'BOX-1'])->assertStatus(409);
+    }
+
+    public function test_expired_offer_can_be_reissued_and_declined_without_mutating_cargo(): void
+    {
+        $this->ready('agent');
+        $this->travel(31)->minutes();
+        $this->action('agent', 'accept', 1)->assertStatus(409);
+        $this->send('agent', 'GET', 'assignments')->assertJsonCount(0, 'data.items');
+        $this->id = $this->offer();
+        $this->action('agent', 'decline', 1)->assertOk();
+        $this->action('agent', 'accept', 1)->assertStatus(409);
+        $this->assertSame(Shipment::APPROVED_STATUS, (int) $this->shipment->fresh()->status_id);
+        $this->assertDatabaseCount('shipment_log', 0);
+    }
+
+    public function test_cross_app_tokens_archived_grants_and_production_are_denied(): void
+    {
+        $this->withToken($this->tokens['agent'])->getJson('/api/v1/mobile/driver/dashboard')->assertUnauthorized();
+        $this->withToken($this->tokens['driver'])->getJson('/api/v1/mobile/customer/dashboard')->assertUnauthorized();
+        $this->withToken($this->tokens['customer'])->getJson('/api/v1/mobile/agent/activity')->assertUnauthorized();
+        $access = app(MobileAccess::class);
+        $access->decide($this->admin, $this->agent->id, 'agent', ['action' => 'revoke',
+            'reason' => 'Removed', 'version' => $access->latest($this->agent->id, 'agent')->id]);
+        $this->send('agent', 'GET', 'assignments')->assertForbidden();
+        $this->send('driver', 'GET', 'dashboard')->assertOk();
+        $this->app->detectEnvironment(fn () => 'production');
+        $this->send('driver', 'GET', 'dashboard')->assertNotFound();
+        $this->send('customer', 'GET', 'dashboard')->assertNotFound();
+    }
+
+    public function test_customer_dashboard_reads_and_native_auth_scope(): void
+    {
+        foreach (['profile', 'bookings?per_page=50', 'invoices', 'shipments', 'notifications'] as $path) {
+            $this->withToken($this->tokens['customer'])->getJson('/api/v1/'.$path)->assertOk();
+            $this->withToken($this->tokens['driver'])->getJson('/api/v1/'.$path)->assertUnauthorized();
+        }
+    }
+}
