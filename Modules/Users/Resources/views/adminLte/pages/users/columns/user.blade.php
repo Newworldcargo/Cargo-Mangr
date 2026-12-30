@@ -5,7 +5,7 @@
         @if(auth()->user()->role == 4)        
         <a href="{{ fr_route('clients.show', $model->id) }}">
             <div class="symbol-label">
-                @if($model->avatar)
+                @if($model->avatar && !str_starts_with($model->avatar, 'portal-file:'))
                     <img src="{{ url('storage/app/public/'.$model->avatar) }}" class="w-100" />
                 @else
                     <!-- Fallback image if no avatar is set -->
@@ -16,7 +16,7 @@
         @else
         <a href="#">
             <div class="symbol-label">
-                @if($model->avatar)
+                @if($model->avatar && !str_starts_with($model->avatar, 'portal-file:'))
                     <img src="{{ url('storage/app/public/'.$model->avatar) }}" class="w-100" />
                 @else
                     <!-- Fallback image if no avatar is set -->
