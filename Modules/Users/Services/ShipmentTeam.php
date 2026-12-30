@@ -73,7 +73,7 @@ final class ShipmentTeam
         $match = self::lookup($email);
         abort_unless($match?->id === $target?->id, 409, 'Login changed. Look it up again.');
         $request->validate(['engagement'=>'sometimes|in:internal,external']);
-        $details = ['role' => $target?->role, 'engagement' => $app === 'agent' ? 'external' : $request->input('engagement','external')];
+        $details = ['role' => $target?->role, 'engagement' => $amend ? 'external' : $request->input('engagement','external')];
         if (!$target) {
             $new = $request->validate(['name' => 'required|string|max:100', 'password' => 'required|string|min:8|max:72|confirmed']);
             $details['hash'] = Hash::make($new['password']);
@@ -90,7 +90,11 @@ final class ShipmentTeam
         }
         $details['version'] = $last->id ?? 0;
         if ($app === 'agent') {
-            $details += $request->validate(['partner_organization' => 'required|string|max:120']);
+            if ($details['engagement'] === 'internal') {
+                $this->requireStaffAgent($target, $branch);
+            } else {
+                $details += $request->validate(['partner_organization' => 'required|string|max:120']);
+            }
         } else {
             $driver = $target ? Driver::where('user_id', $target->id)->first() : null;
             if ($driver) {
@@ -126,6 +130,13 @@ final class ShipmentTeam
         }
     }
 
+    private function requireStaffAgent(?User $user, int $branch): void
+    {
+        if (!$user || !app(MobileAccess::class)->eligibleStaffAgent($user, $branch)) {
+            throw ValidationException::withMessages(['engagement'=>'Internal agents need an active staff profile with access to the selected branch.']);
+        }
+    }
+
     public function review(Request $request, string $app, string $action): void
     {
         $actor = $request->user();
@@ -143,7 +154,9 @@ final class ShipmentTeam
                 $branch = (int) $request->validate(['branch_id' => 'required|integer'])['branch_id'];
                 $this->check($actor, $app, 'edit', $branch, $user);
                 abort_if(($branch != $row->branch_id) && (isset($details['driver_id']) || isset($details['amend'])), 409);
-                if ($app === 'agent') {
+                if ($app === 'agent' && ($details['engagement'] ?? null) === 'internal') {
+                    $this->requireStaffAgent($user, $branch);
+                } elseif ($app === 'agent') {
                     $details['partner_organization'] = $request->validate(['partner_organization' => 'required|string|max:120'])['partner_organization'];
                 }
                 DB::table('shipment_team_requests')->where('id', $row->id)->update([

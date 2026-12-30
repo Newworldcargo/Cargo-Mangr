@@ -208,6 +208,51 @@ class ShipmentTeamTest extends TestCase
         $this->assertDatabaseCount('mobile_access_events',0);
     }
 
+    public function test_staff_agent_requires_active_branch_profile_and_independent_reactivation(): void
+    {
+        $url = route('shipment.team','partners');
+        $staff = $this->loginUser(0);
+        $input = ['engagement'=>'internal'] + $this->input($staff);
+        $this->postJson($url,$input)->assertUnprocessable();
+        $this->postJson($url,['engagement'=>'internal'] + $this->input($this->loginUser(4)))->assertUnprocessable();
+        $profile = Staff::create(['user_id'=>$staff->id,'branch_id'=>$this->branch->id,'code'=>751,'responsible_mobile'=>'123456789']);
+        $this->post($url,['action'=>'lookup','email'=>$staff->email])->assertOk()->assertSee('Internal staff');
+        $other = Branch::create(['name'=>'Other','code'=>1234,'email'=>'other@example.test','user_id'=>$this->reviewer->id]);
+        $this->postJson($url,['branch_id'=>$other->id]+$input)->assertUnprocessable();
+        $this->post($url,$input)->assertSessionHasNoErrors()->assertRedirect();
+        $this->postJson($url,$this->decision())->assertForbidden();
+        $this->actingAs($this->reviewer)->get($url)->assertOk()->assertSee('Staff agent');
+        $this->postJson($url,['action'=>'edit','branch_id'=>$other->id]+$this->decision())->assertUnprocessable();
+        $profile->update(['is_archived'=>1]);
+        $this->postJson($url,$this->decision())->assertUnprocessable();
+        $profile->update(['is_archived'=>0]);
+        $this->post($url,$this->decision())->assertSessionHasNoErrors()->assertRedirect();
+        $access = app(MobileAccess::class);
+        $grant = $access->latest($staff->id,'agent');
+        $this->assertSame('internal',$grant->engagement);
+        $this->assertNull($grant->partner_organization);
+        $this->assertSame($profile->id,$grant->profile_id);
+        $wallet = route('shipment.float',['user'=>$staff->id,'app'=>'agent']);
+        $this->get($wallet)->assertOk()->assertSee('Internal staff can work without purchasing float.')
+            ->assertDontSee('Minimum balance only');
+        $api = '/api/v1/mobile/agent';
+        $token = $this->postJson($api.'/auth/login',['identifier'=>$staff->email,'password'=>'test-password'])
+            ->assertOk()->json('data.access_token');
+        $this->withToken($token)->getJson($api.'/wallet')->assertOk()->assertJsonPath('data.mode','exempt');
+        $this->withToken($token)->putJson($api.'/availability',['available'=>true,'revision'=>0])
+            ->assertOk()->assertJsonPath('data.available',true);
+        $this->assertDatabaseCount('operator_entries',0);
+        $this->post($url,['action'=>'suspend','identity_email'=>$staff->email,'version'=>$grant->id]+$input)->assertRedirect();
+        $this->assertNull($access->version($staff,'agent'));
+        $this->get($url.'?member='.$staff->id)->assertOk()->assertSee('Request reactivation');
+        $this->post($url,$input)->assertSessionHasNoErrors()->assertRedirect();
+        $this->postJson($url,$this->decision())->assertForbidden();
+        $this->actingAs($this->admin)->post($url,$this->decision())->assertSessionHasNoErrors()->assertRedirect();
+        $this->assertGreaterThan($grant->id,$access->version($staff,'agent'));
+        $this->withToken($token)->getJson($api.'/wallet')->assertUnauthorized();
+        $this->assertEquals(0,$staff->refresh()->role);
+    }
+
     public function test_float_policy_requires_independent_review_and_valid_rates(): void
     {
         $user = $this->loginUser(4);

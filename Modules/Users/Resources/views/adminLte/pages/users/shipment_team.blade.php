@@ -3,7 +3,7 @@
 @section('content')
 @php
     $title = $app === 'driver' ? ($adding ? 'Add driver' : 'Driver approvals') : ($adding ? 'Add Partner Agent' : 'Agents & Partners');
-    $label = $app === 'driver' ? 'driver' : 'partner';
+    $label = $app === 'driver' ? 'driver' : 'agent';
     $roles = [0 => 'staff', 1 => 'admin', 2 => 'staff', 3 => 'branch', 4 => 'customer', 5 => 'driver', 6 => 'applicant'];
 @endphp
 <div class="team-page {{ $adding ? 'team-add mx-auto' : '' }}">
@@ -37,7 +37,17 @@
                         <label>Confirm password<input class="form-control" type="password" autocomplete="new-password" name="password_confirmation" required></label>
                     @endunless
                     @if($app === 'agent')
-                        <label class="d-block">Partner organization or trading name<input class="form-control" name="partner_organization" required maxlength="120"></label>
+                        @if($staffBranches->isNotEmpty())
+                            <label class="d-block">Agent type
+                                <select class="form-control" name="engagement" id="agent-type">
+                                    <option value="external">External partner</option>
+                                    <option value="internal">Internal staff · float exempt</option>
+                                </select>
+                            </label>
+                        @endif
+                        <label id="partner-name" class="d-block">Partner organization or trading name
+                            <input class="form-control" name="partner_organization" required maxlength="120" value="{{ $last->partner_organization ?? '' }}">
+                        </label>
                     @elseif(!$driver)
                         <div class="row">
                         @foreach(['national_id'=>'National ID','responsible_name'=>'Owner name','country_code'=>'Country calling code','responsible_mobile'=>'Owner mobile without leading zero'] as $field => $caption)
@@ -60,10 +70,31 @@
                         <select name="branch_id" class="form-control" required>
                             <option value="">Select a branch</option>
                             @foreach($branches as $id => $name)
-                                @if(!$driver || $driver->branch_id == $id)<option value="{{ $id }}">{{ $name }}</option>@endif
+                                @if(!$driver || $driver->branch_id == $id)<option value="{{ $id }}" data-staff="{{ $staffBranches->contains($id) ? 1 : 0 }}">{{ $name }}</option>@endif
                             @endforeach
                         </select>
                     </label>
+                    @if($staffBranches->isNotEmpty())
+                        <script>
+                            (() => {
+                                const type = document.getElementById('agent-type');
+                                const organization = document.getElementById('partner-name');
+                                const branch = type.form.elements.branch_id;
+                                const update = () => {
+                                    const staff = type.value === 'internal';
+                                    organization.classList.toggle('d-none', staff);
+                                    organization.classList.toggle('d-block', !staff);
+                                    organization.querySelector('input').disabled = staff;
+                                    for (const option of branch.options) {
+                                        option.disabled = staff && option.dataset.staff === '0';
+                                        if (option.disabled && option.selected) branch.value = '';
+                                    }
+                                };
+                                type.addEventListener('change', update);
+                                update();
+                            })();
+                        </script>
+                    @endif
                     <label class="d-block">Reason for request<input class="form-control" name="reason" required maxlength="255"></label>
                     <label class="d-block"><input type="checkbox" name="confirm_link" value="1" required> I verified this person's identity and eligibility.</label>
                     <button class="btn btn-primary" name="action" value="submit">Request {{ $label }} approval</button>
@@ -82,6 +113,13 @@
             </div>
             <div class="card-body">
             <p>{{ $member->email }} · {{ $branches[$member->branch_id] }} · {{ $app === 'driver' ? 'Driver' : ($member->partner_organization ?? 'Staff agent') }} · {{ $statuses[$status] }}</p>
+            @if(!$member->granted && $can('create'))
+                <form method="post" action="{{ $url }}">
+                    @csrf
+                    <input type="hidden" name="email" value="{{ $member->email }}">
+                    <button class="btn btn-primary" name="action" value="lookup">{{ $status === 'web' ? 'Request mobile access' : 'Request reactivation' }}</button>
+                </form>
+            @endif
             @if($member->granted && (int) $actor->role === 1)
                 <a class="btn btn-sm btn-light" href="{{ route('shipment.float', ['user'=>$member->id,'app'=>$app]) }}">Float &amp; earnings</a>
             @endif
@@ -128,7 +166,7 @@
             <details class="border-bottom py-2">
                 <summary>{{ $row->name }} · {{ $branches[$row->branch_id] }} · {{ $row->email }}</summary>
                 @if(isset($row->details['amend']))<strong>Partnership change</strong>@endif
-                <p>{{ $row->details['partner_organization'] ?? 'Driver' }} · {{ $row->reason }} · Requested by #{{ $row->requested_by }}</p>
+                <p>{{ $row->details['partner_organization'] ?? ($app === 'agent' ? 'Staff agent' : 'Driver') }} · {{ $row->reason }} · Requested by #{{ $row->requested_by }}</p>
                 <p>Engagement · {{ ucfirst($row->details['engagement'] ?? 'external') }}</p>
                 @if($row->role == 1)<strong>Administrator account</strong>@endif
                 @if($can('approve') && isset($row->details['national_id']))
@@ -143,7 +181,7 @@
                             <label>Branch<select name="branch_id" class="form-control">
                                 @foreach($branches as $id => $name)<option value="{{ $id }}" {{ $row->branch_id == $id ? 'selected' : '' }}>{{ $name }}</option>@endforeach
                             </select></label>
-                            @if($app === 'agent')<label>Organization<input class="form-control" name="partner_organization" value="{{ $row->details['partner_organization'] }}"></label>@endif
+                            @if(isset($row->details['partner_organization']))<label>Organization<input class="form-control" name="partner_organization" value="{{ $row->details['partner_organization'] }}"></label>@endif
                             <button class="btn btn-light" name="action" value="edit">Save changes</button>
                         </details>
                     @endif

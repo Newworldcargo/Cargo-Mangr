@@ -2,7 +2,7 @@
 
 ## Administration
 
-Open Shipment Team → Agents & Partners or Drivers → Driver approvals & suspensions. A top administrator can open **Float & earnings** for an approved mobile membership. Propose terms and have a different top administrator approve them. The operator cannot administer their own terms. Impersonation is blocked. Approval resets availability for new work. It leaves accepted jobs and their terms intact.
+Open Shipment Team → Agents & Partners or Drivers → Driver approvals. A top administrator can open **Float & earnings** for an approved mobile membership. Propose terms and have a different top administrator approve them. The operator cannot administer their own terms. Impersonation is blocked. Approval resets availability for new work. It leaves accepted jobs and their terms intact.
 
 Each user has a separate ZMW ledger for each app. Existing memberships remain unconfigured until enrolled. New external memberships can log in but cannot go online until terms and funds are in place. Staff agents and internal drivers are exempt. A replaced membership requires review of any prior terms. Customer balances, legacy transaction reports and other roles are independent.
 
@@ -21,6 +21,8 @@ All amounts are integer ngwee. K10 is 1000. A rate of 250 basis points is 2.5%. 
 Use the existing operational bearer token and /api/v1/mobile/{role} where role is agent or driver. Responses use the data envelope.
 
 - GET /dashboard adds float. GET /wallet returns the same eligibility fields with the 50 latest entries, pendingPurchase and purchasesEnabled. An unconfigured wallet may omit amounts. Use reasonCode, eligible and canGoOnline. Only show Buy float when purchases are enabled. Refresh on resume and after actions.
+- Configured wallets include fixedCommissionMinor in ngwee and commissionBps in basis points. A zero in both fields means no delivery commission. Use the assignment floatQuote.commissionMinor for the actual quote. Never add a commission to spendable float. During TERMS_REVIEW, previous plan values are historical.
+- Send the exact termsId and feeMinor as integers from the quote or daily confirmation. A boolean cannot confirm a fee.
 - TERMS_REVIEW needs admin attention. FLOAT_REQUIRED means the wallet is short. DAILY_CONFIRMATION means show the cost and expiry. Display availableMinor, reservedMinor and pendingCommissionMinor separately. Do not spend or withdraw pending commission.
 - PUT /availability keeps available and revision. If dailyDueMinor is positive, get explicit consent and add a float object with termsId, feeMinor and confirmUntil from the latest wallet response. Reconnects during paid coverage do not charge again. Never include a new charge on an offline request.
 - GET /assignments adds floatQuote on configured offers. Check its reasonCode. LOCAL_QUOTE_REQUIRED needs a local ZMW booking. Show the fee and estimated commission. On confirmed acceptance pass the quote's termsId and feeMinor in a float object alongside the existing action and revision. On HTTP 409 refresh eligibility and quote before asking again. Never blindly retry a changed price.

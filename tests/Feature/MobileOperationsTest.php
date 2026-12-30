@@ -696,6 +696,11 @@ class MobileOperationsTest extends TestCase
         $this->fund($this->terms('agent',['mode'=>'daily','minimum'=>0,'fee'=>500]),500);
         $state = $this->send('agent','GET','wallet')->assertOk()->json('data');
         $this->send('agent','PUT','availability',['available'=>true,'revision'=>0])->assertStatus(409);
+        foreach (['feeMinor'=>true,'termsId'=>true,'confirmUntil'=>'expired'] as $key=>$bad) {
+            $this->send('agent','PUT','availability',['available'=>true,'revision'=>0,'float'=>[$key=>$bad]+$state])
+                ->assertStatus(409);
+        }
+        $this->assertDatabaseCount('operator_entries',1);
         $input = ['available'=>true,'revision'=>0,'float'=>$state];
         $this->send('agent','PUT','availability',$input)->assertOk();
         $this->send('agent','PUT','availability',$input)->assertOk();
@@ -782,6 +787,25 @@ class MobileOperationsTest extends TestCase
         $id = $this->send('agent','POST','wallet/purchases',$input)->assertOk()->json('data.id');
         $this->send('agent','POST',"wallet/purchases/$id/verify")->assertJsonPath('data.status','review');
         $this->assertDatabaseCount('operator_entries',0);
+    }
+
+    public function test_driver_float_shortfall_and_commission_are_scoped_to_the_current_grant(): void
+    {
+        DB::table('mobile_access_events')->where('user_id',$this->driver->id)->update(['engagement'=>'external']);
+        $this->send('driver','GET','wallet')->assertJsonPath('data.reasonCode','TERMS_REVIEW');
+        $this->send('driver','PUT','availability',['available'=>true,'revision'=>0])->assertStatus(409);
+        $id = $this->terms('driver',['mode'=>'fixed','fee'=>400,'commission_bps'=>1250]);
+        $this->fund($id,499);
+        $this->send('driver','GET','wallet')->assertJsonPath('data.shortfallMinor',1)
+            ->assertJsonPath('data.commissionBps',1250)->assertJsonPath('data.fixedCommissionMinor',0);
+        $this->send('driver','PUT','availability',['available'=>true,'revision'=>0])->assertStatus(409);
+        $this->fund($id,1);
+        $this->ready('driver');
+        DB::table('operator_terms')->where('id',$id)->update(['grant_id'=>app(MobileAccess::class)->version($this->agent,'agent')]);
+        $this->send('driver','GET','dashboard')->assertJsonPath('data.availability.available',false)
+            ->assertJsonPath('data.float.reasonCode','TERMS_REVIEW');
+        $this->send('driver','GET','auth/me')->assertOk();
+        $this->ready('agent');
     }
 
     public function test_float_external_without_approved_terms_blocks_work_but_not_login_or_wallet(): void

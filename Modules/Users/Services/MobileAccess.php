@@ -40,6 +40,11 @@ final class MobileAccess
         return $branches->orderBy('name')->get(['id', 'name']);
     }
 
+    public function eligibleStaffAgent(User $user, int $branch): bool
+    {
+        return $this->profile($user, 'agent', $branch) !== null;
+    }
+
     private function profile(User $user, string $app, int $branch): ?int
     {
         if (!$user->verified || !Branch::whereKey($branch)->where('is_archived', 0)->exists()) {

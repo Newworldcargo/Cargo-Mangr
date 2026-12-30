@@ -59,8 +59,14 @@ final class ShipmentTeamController
             }
         }
         if ($adding) {
+            $staffBranches = $app === 'agent' && $target && in_array((int) $target->role, [0,2], true)
+                ? $access->branchesFor($target, 'agent')->pluck('id')->intersect($ids)
+                : collect();
+            if ($staffBranches->isNotEmpty() && !$access->eligibleStaffAgent($target, $staffBranches->first())) {
+                $staffBranches = collect();
+            }
             return response()->view('users::adminLte.pages.users.shipment_team',
-                compact('team','app','url','branches','target','driver','email','last','can','actor','adding'))
+                compact('team','app','url','branches','staffBranches','target','driver','email','last','can','actor','adding'))
                 ->header('Cache-Control', 'private, no-store');
         }
         $latest = DB::table('mobile_access_events')->where('app', $app)->selectRaw('MAX(id)')->groupBy('user_id');

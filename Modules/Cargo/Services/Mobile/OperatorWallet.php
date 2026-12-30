@@ -64,10 +64,22 @@ final class OperatorWallet
             'availableMinor'=>$available,'reservedMinor'=>$reserved,'pendingCommissionMinor'=>(int) $totals->pending,
             'minimumMinor'=>$r['minimum'],'shortfallMinor'=>$short,'lowBalance'=>$available < $r['alert'],
             'feeMinor'=>$r['fee'],'feeBps'=>$r['fee_bps'],'dailyDueMinor'=>$charge,
+            'fixedCommissionMinor'=>$r['commission'],'commissionBps'=>$r['commission_bps'],
             'confirmUntil'=>$due ? $this->dayEnd()->toIso8601String() : null,
             'coveredUntil'=>$totals->coverage ? str_replace(' ', 'T', $totals->coverage).'Z' : null,
             'canGoOnline'=>!$stale && !$short,'eligible'=>$reason === null,'reasonCode'=>$reason,
             'topUpMinMinor'=>$r['topup_min'],'topUpMaxMinor'=>$r['topup_max']];
+    }
+
+    private function confirmsFee(array $confirmation, int $fee): bool
+    {
+        foreach (['termsId'=>(int) $this->terms->id, 'feeMinor'=>$fee] as $key=>$expected) {
+            $value = $confirmation[$key] ?? null;
+            if ((!is_int($value) && !is_string($value)) || (string) $value !== (string) $expected) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public function online(array $confirmation): void
@@ -75,8 +87,7 @@ final class OperatorWallet
         $state = $this->summary();
         abort_unless($state['canGoOnline'],409,$state['reasonCode'] ?? 'FLOAT_REQUIRED');
         if (empty($state['dailyDueMinor'])) return;
-        abort_unless(($confirmation['termsId'] ?? null) == $this->terms->id
-            && ($confirmation['feeMinor'] ?? null) == $state['dailyDueMinor']
+        abort_unless($this->confirmsFee($confirmation, $state['dailyDueMinor'])
             && ($confirmation['confirmUntil'] ?? null) === $state['confirmUntil'], 409, 'DAILY_CONFIRMATION');
         $end = \Illuminate\Support\Carbon::parse($state['confirmUntil'])->utc();
         $this->entries()->insert(['user_id'=>$this->user,'role'=>$this->role,'terms_id'=>$this->terms->id,
@@ -128,8 +139,7 @@ final class OperatorWallet
         $q = $this->quote($job->shipment_id);
         abort_if($q['reasonCode'] !== null,409,$q['reasonCode'] ?? '');
         if ($q['feeMinor']) {
-            abort_unless(($confirmation['termsId'] ?? null) == $q['termsId']
-                && ($confirmation['feeMinor'] ?? null) == $q['feeMinor'],409,'FLOAT_CONFIRMATION');
+            abort_unless($this->confirmsFee($confirmation, $q['feeMinor']),409,'FLOAT_CONFIRMATION');
         }
         DB::table('operator_work_terms')->insert(['assignment_id'=>$job->id,'user_id'=>$this->user,'role'=>$this->role,
             'terms_id'=>$this->terms->id,'basis_minor'=>$q['basisMinor'],'fee_minor'=>$q['feeMinor'],

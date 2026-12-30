@@ -3,7 +3,9 @@
     $filters = ['branch','status'];
 @endphp
 <div class="card" id="team-roster">
-    @if($app === 'driver')
+    @if($app === 'agent')
+        <div class="team-heading"><h3 class="m-0">Agents &amp; Partners</h3></div>
+    @else
         <div class="team-heading d-flex align-items-center justify-content-between flex-wrap">
             <h3 class="m-0">Driver approvals</h3>
             <a href="{{ route('drivers.index') }}" class="btn btn-sm btn-light">All drivers</a>
