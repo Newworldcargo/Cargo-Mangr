@@ -12,6 +12,9 @@ Route::prefix('v1/mobile')->middleware('throttle:90,1,mobile-operations')->group
         Route::post('assignments/{assignment}/location/reply', 'Api\MobileOperationsController@locationReply');
         Route::get('current-stop', 'Api\MobileOperationsController@currentStop');
         Route::post('current-stop/{operation}', 'Api\MobileOperationsController@changeStop')->where('operation', 'start|end');
+        Route::get('wallet', 'Api\OperatorWalletController@show');
+        Route::post('wallet/purchases', 'Api\OperatorWalletController@purchase')->middleware('throttle:5,1,float-purchase');
+        Route::post('wallet/purchases/{id}/verify', 'Api\OperatorWalletController@verify')->whereUuid('id')->middleware('throttle:15,1,float-status');
         Route::get('dashboard', 'Api\MobileOperationsController@dashboard');
         Route::put('availability', 'Api\MobileOperationsController@availability');
         Route::get('activity', 'Api\MobileOperationsController@activity');

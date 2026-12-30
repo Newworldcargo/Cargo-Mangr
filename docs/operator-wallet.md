@@ -1,0 +1,34 @@
+# Operator float and earnings on staging
+
+## Administration
+
+Open Shipment Team → Agents & Partners or Drivers → Driver approvals & suspensions. A top administrator can open **Float & earnings** for an approved mobile membership. Propose terms and have a different top administrator approve them. The operator cannot administer their own terms. Impersonation is blocked. Approval resets availability for new work. It leaves accepted jobs and their terms intact.
+
+Each user has a separate ZMW ledger for each app. Existing memberships remain unconfigured until enrolled. New external memberships can log in but cannot go online until terms and funds are in place. Staff agents and internal drivers are exempt. A replaced membership requires review of any prior terms. Customer balances, legacy transaction reports and other roles are independent.
+
+| Plan | Balance check and posting |
+| --- | --- |
+| Balance | Maintain the minimum. No fee or expiry. |
+| Fixed | Hold the fixed amount on acceptance. Deduct once at customer confirmation. No daily fee or expiry. |
+| Percentage | Same lifecycle, using basis points of the local ZMW booking quote. Missing or nonlocal quotes block the offer. |
+| Daily | Confirm the fee on the first successful go-online until the next configured Lusaka cutoff. No background charges or automatic renewal. |
+| Exempt | No purchased balance required. Commission remains separately configurable. |
+
+All amounts are integer ngwee. K10 is 1000. A rate of 250 basis points is 2.5%. Percentage calculations round half up. The minimum is retained after fees. With a K20 operation fee and K5 retained minimum, K25 allows one acceptance. K20 is then reserved, leaving K5 available until completion. A decline or expired downstream offer frees the reservation. Existing custody actions remain accessible even when new work is blocked. App sessions and offer expiry keep their existing security and dispatch timeouts. Purchased float does not expire.
+
+## Mobile contract
+
+Use the existing operational bearer token and /api/v1/mobile/{role} where role is agent or driver. Responses use the data envelope.
+
+- GET /dashboard adds float. GET /wallet returns the same eligibility fields with the 50 latest entries, pendingPurchase and purchasesEnabled. An unconfigured wallet may omit amounts. Use reasonCode, eligible and canGoOnline. Only show Buy float when purchases are enabled. Refresh on resume and after actions.
+- TERMS_REVIEW needs admin attention. FLOAT_REQUIRED means the wallet is short. DAILY_CONFIRMATION means show the cost and expiry. Display availableMinor, reservedMinor and pendingCommissionMinor separately. Do not spend or withdraw pending commission.
+- PUT /availability keeps available and revision. If dailyDueMinor is positive, get explicit consent and add a float object with termsId, feeMinor and confirmUntil from the latest wallet response. Reconnects during paid coverage do not charge again. Never include a new charge on an offline request.
+- GET /assignments adds floatQuote on configured offers. Check its reasonCode. LOCAL_QUOTE_REQUIRED needs a local ZMW booking. Show the fee and estimated commission. On confirmed acceptance pass the quote's termsId and feeMinor in a float object alongside the existing action and revision. On HTTP 409 refresh eligibility and quote before asking again. Never blindly retry a changed price.
+- POST /wallet/purchases accepts phone, amountMinor and a fresh UUID requestId. Reuse that requestId only for an identical retry. Preserve the returned id. A pending purchase blocks a second purchase. Recover the id from the wallet after restart.
+- POST /wallet/purchases/{id}/verify checks the payment with the provider. Refresh after provider completion or manual retry. Status is pending, failed, review or credited. A timeout is not proof of failure. No credit occurs until the provider confirms the matching reference, collection type, amount and ZMW currency. The operator must explicitly go online after funding.
+
+## Limits
+
+This staging implementation restricts purchases to the Lipila sandbox with a staging HTTPS callback configuration. No customer top-up endpoint or live payment credentials are used. Settlement verification is requested by the app. Unresolved payments need reconciliation before rollout. Commission is an estimate on acceptance and a pending entry on customer confirmation. No automatic payout, refund, salary processing or cross-wallet transfers. Fixed terms apply to the mobile dispatch workflow. Percentage terms require the local booking quote, including charges in that quote. Confirm the final commission basis before any live use.
+
+Per-operator terms support one charging model at a time, a daily cutoff, thresholds, purchase limits and separate commission rates. Branch defaults, scheduled changes, holidays, caps and automated settlement in the broader proposal are future work. Keep live collection disabled pending reconciliation and review.

@@ -67,8 +67,9 @@ def render(source, address):
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/current-stop/(start|end)$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/assignments/[1-9][0-9]*/location/reply$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/customer/assignments/[1-9][0-9]*/location/(request|read)$ $nwc_staging_customer_gate;'+'\n'
-             r'    ~^staging\.newworldcargo\.com:GET:/api/v1/mobile/(agent|driver)/(dashboard|assignments|activity)(?:\?.*)?$ off;'+'\n'
+             r'    ~^staging\.newworldcargo\.com:GET:/api/v1/mobile/(agent|driver)/(dashboard|assignments|activity|wallet)(?:\?.*)?$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/mobile/driver/deliveries/[1-9][0-9]*(?:\?.*)?$ off;'+'\n'
+             r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/wallet/purchases(?:/[a-f0-9-]+/verify)?$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:PUT:/api/v1/mobile/(agent|driver)/availability$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/assignments/[1-9][0-9]*/(actions|scan)$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/mobile/customer/dashboard$ $nwc_staging_customer_gate;'+'\n'
@@ -267,7 +268,7 @@ def probe():
               'notifications','mobile/customer/dashboard','mobile/driver/deliveries/1')]
     checks += [('mobile/'+role+'/realtime/token',{},401) for role in ['customer','agent','driver']]
     checks += [('mobile/'+role+'/'+path,None,401) for role in ROLES
-               for path in ('dashboard','assignments','activity?after=0')]
+               for path in ('dashboard','assignments','activity?after=0','wallet')]
     checks += [('auth/'+action,{},422 if action in ('register','login','password/forgot','password/reset') else 401) for action in CUSTOMER]
     for role in ROLES:
         for action,code in [('login',422),('me',401),('logout',204),('password/forgot',422),('password/reset',422)]:

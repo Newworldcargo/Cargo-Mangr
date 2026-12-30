@@ -7,7 +7,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Modules\Cargo\Entities\{OnlineBookingRequest, Shipment};
-use Modules\Cargo\Services\Mobile\{Dispatch, LocationExchange, Operator, Realtime, ServiceStop, Workboard};
+use Modules\Cargo\Services\Mobile\{Dispatch, LocationExchange, Operator, OperatorWallet, Realtime, ServiceStop, Workboard};
 use Modules\CustomerPortalApi\Models\StagingCustomerCredential;
 use Modules\CustomerPortalApi\Services\Portal\{PortalBffService, PortalCustomerAccess, StagingDeviceGrant, StagingOtp};
 
@@ -36,8 +36,10 @@ final class MobileOperationsController
     {
         return DB::transaction(function () use ($request, $role) {
             $operator = Operator::session($request, $role);
-            $input = $request->validate(['available' => 'required|boolean', 'revision' => 'required|integer|min:0']);
-            return $this->response($operator->setAvailability((bool) $input['available'], $input['revision']));
+            $input = $request->validate(['float'=>'sometimes|array','float.termsId'=>'sometimes|integer|min:1',
+                'float.feeMinor'=>'sometimes|integer|min:0','float.confirmUntil'=>'sometimes|string|max:40',
+                'available' => 'required|boolean', 'revision' => 'required|integer|min:0']);
+            return $this->response($operator->setAvailability((bool) $input['available'], $input['revision'], $input['float'] ?? []));
         }, 3);
     }
 
@@ -54,7 +56,8 @@ final class MobileOperationsController
         $input = $request->validate(['page' => 'sometimes|integer|min:1|max:10000']);
         $items = $this->board->active($operator)->with('packages')->orderBy('a.position')->orderBy('a.id')
             ->offset((($input['page'] ?? 1) - 1) * 50)->limit(51)->get();
-        return $this->response(['items' => $items->take(50)->map(fn ($s) => $this->board->item($operator, $s)),
+        $quotes = (new OperatorWallet($operator))->quotes($items->take(50)->where('state',$role.'_offer')->pluck('id')->all());
+        return $this->response(['items' => $items->take(50)->map(fn ($s) => $this->board->item($operator, $s, $quotes)),
             'hasMore' => $items->count() > 50]);
     }
 
@@ -74,6 +77,7 @@ final class MobileOperationsController
             $operator = Operator::session($request, $role);
             $input = $request->validate(['revision' => 'required|integer|min:1|max:2147483647',
                 'action' => 'required|in:accept,decline,collect,release,receive,present',
+                'float'=>'sometimes|array','float.termsId'=>'sometimes|integer|min:1','float.feeMinor'=>'sometimes|integer|min:0',
                 'reference' => 'sometimes|string|max:80']);
             $event = $this->dispatch->act($assignment, $role, $operator->user->id, $operator, $input);
             return $this->response(Workboard::receipt($event));

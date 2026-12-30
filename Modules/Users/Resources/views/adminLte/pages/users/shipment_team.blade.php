@@ -46,6 +46,16 @@
                         @endforeach
                         </div>
                     @endif
+                    @if($app === 'driver')
+                    <label class="d-block">Driver engagement
+                        <select name="engagement" class="form-control" required>
+                            <option value="external">External · float plan required before going online</option>
+                            <option value="internal">Internal · float exempt</option>
+                        </select>
+                    </label>
+                    @else
+                        <p>External partners need approved float terms before going online.</p>
+                    @endif
                     <label class="d-block">Operating branch
                         <select name="branch_id" class="form-control" required>
                             <option value="">Select a branch</option>
@@ -71,6 +81,7 @@
                 <summary>{{ $row->name }} · {{ $branches[$row->branch_id] }} · {{ $row->email }}</summary>
                 @if(isset($row->details['amend']))<strong>Partnership change</strong>@endif
                 <p>{{ $row->details['partner_organization'] ?? 'Driver' }} · {{ $row->reason }} · Requested by #{{ $row->requested_by }}</p>
+                <p>Engagement · {{ ucfirst($row->details['engagement'] ?? 'external') }}</p>
                 @if($row->role == 1)<strong>Administrator account</strong>@endif
                 @if($can('approve') && isset($row->details['national_id']))
                     <p>National ID {{ $row->details['national_id'] }} · {{ $row->details['responsible_name'] }} · {{ $row->details['country_code'] }} {{ $row->details['responsible_mobile'] }}</p>
@@ -90,7 +101,8 @@
                     @endif
                     <label>Reason<input class="form-control" required maxlength="255" name="reason"></label>
                     @if($can('approve') && $actor->id != $row->edited_by && $actor->id != $row->requested_by && $actor->id != $row->user_id)
-                        @if($row->role == 1)<label>Your admin password<input type="password" class="form-control" autocomplete="current-password" name="current_password"></label>@endif
+                        <p>Engagement · {{ ucfirst($row->details['engagement'] ?? 'external') }}</p>
+                @if($row->role == 1)<label>Your admin password<input type="password" class="form-control" autocomplete="current-password" name="current_password"></label>@endif
                         <button class="btn btn-success" name="action" value="approve">Approve</button>
                         <button class="btn btn-outline-danger" name="action" value="reject">Reject</button>
                     @else
@@ -121,6 +133,9 @@
                         <td>{{ $app === 'driver' ? 'Driver' : ($member->partner_organization ?? 'Staff agent') }}</td>
                         <td>{{ ucfirst($status) }}</td>
                         <td>
+                        @if($member->granted && (int) $actor->role === 1)
+                            <a class="btn btn-sm btn-light" href="{{ route('shipment.float', ['user'=>$member->id,'app'=>$app]) }}">Float &amp; earnings</a>
+                        @endif
                         @if($app === 'agent' && $member->granted && $member->partner_organization && $can('edit'))
                             <details><summary>Edit partnership</summary>
                                 <form method="post" action="{{ $url }}">

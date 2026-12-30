@@ -18,7 +18,7 @@ final class Operator
     public static function session(Request $request, string $role): self
     {
         abort_unless(StagingDeviceGrant::enabled(), 404);
-        $device = StagingDeviceGrant::lookup($role, (string) $request->bearerToken());
+        $device = StagingDeviceGrant::lookup($role, (string) $request->bearerToken(), DB::transactionLevel() > 0);
         abort_unless($device && (int) $device->access_version > 0, 401);
         $operator = self::current($device->user_id, $role);
         abort_unless((int) $operator->grant->id === (int) $device->access_version
@@ -41,16 +41,18 @@ final class Operator
     public function availability(): array
     {
         $row = DB::table('mobile_availability')->where('grant_id', $this->grant->id)->first();
-        return ['available' => (bool) ($row->available ?? false), 'revision' => (int) ($row->revision ?? 0),
+        $eligible = $row && $row->available && (new OperatorWallet($this))->summary()['eligible'];
+        return ['available' => $eligible, 'revision' => (int) ($row->revision ?? 0),
             'updatedAt' => $row ? \Illuminate\Support\Carbon::parse($row->updated_at)->toIso8601String() : null];
     }
 
     /** Must be called under the identity lock. */
-    public function setAvailability(bool $available, int $revision): array
+    public function setAvailability(bool $available, int $revision, array $confirmation = []): array
     {
         $old = $this->availability();
         if ($old['revision'] === $revision + 1 && $old['available'] === $available) return $old;
         abort_unless($old['revision'] === $revision, 409, 'Refresh availability.');
+        if ($available) (new OperatorWallet($this))->online($confirmation);
         DB::table('mobile_availability')->updateOrInsert(['grant_id' => $this->grant->id],
             ['available' => $available, 'relayed_at' => null, 'revision' => $revision + 1, 'updated_at' => now()]);
         return $this->availability();

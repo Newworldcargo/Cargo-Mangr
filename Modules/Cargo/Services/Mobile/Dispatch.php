@@ -66,6 +66,8 @@ final class Dispatch
                 abort_unless(self::expired($prior), 409, 'An assignment is still active.');
                 $this->record($prior, 'dispatch', null, 'expire', 'expired');
             }
+            (new OperatorWallet($a))->checkOffer($shipment);
+            (new OperatorWallet($d))->checkOffer($shipment);
             $id = DB::table('mobile_assignments')->insertGetId([
                 'shipment_id' => $shipment, 'active_shipment' => $shipment, 'dispatch_id' => $dispatch->id,
                 'branch_id' => $s->branch_id, 'driver_id' => $s->captain_id, 'client_id' => $s->client_id,
@@ -127,8 +129,19 @@ final class Dispatch
         }
         abort_unless($job->active_shipment && !self::expired($job) && $job->revision == $input['revision']
             && in_array($action, self::actions($job, $role), true), 409, 'Refresh the assignment.');
-        if ($action === 'accept') abort_unless($operator->availability()['available'], 409, 'Set availability first.');
+
         $s = $this->lockShipment($job);
+        if ($action === 'accept') {
+            if ($role === 'agent') {
+                $driver = DB::table('mobile_access_events')->find($job->driver_grant);
+                (new OperatorWallet(Operator::current($driver->user_id, 'driver')))->checkOffer($job->shipment_id);
+            }
+            $wallet = new OperatorWallet($operator);
+            $wallet->checkOffer($job->shipment_id);
+            abort_unless($operator->availability()['available'], 409, 'Set availability first.');
+            $wallet->accept($job, $input['float'] ?? []);
+        }
+        if ($action === 'confirm') OperatorWallet::delivered($job->id);
         if (in_array($action, ['collect', 'release', 'receive', 'present'], true)) {
             self::scan($s, $input['reference'] ?? '');
         }

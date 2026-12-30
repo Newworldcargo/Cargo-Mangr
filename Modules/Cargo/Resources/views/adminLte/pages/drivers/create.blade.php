@@ -46,6 +46,12 @@
                 </div>
                 @if(app()->environment('staging', 'testing'))
                     <div class="card-body">
+                        <label class="d-block">Driver engagement
+                        <select name="engagement" class="form-control" required>
+                            <option value="external">External · float plan required before going online</option>
+                            <option value="internal">Internal · float exempt</option>
+                        </select>
+                    </label>
                         <label>Confirm password<input type="password" class="form-control" name="password_confirmation" required minlength="8" autocomplete="new-password"></label>
                         @foreach($errors->all() as $error)<div class="text-danger">{{ $error }}</div>@endforeach
                         <label>Reason for request<input class="form-control" name="reason" required maxlength="255"></label>

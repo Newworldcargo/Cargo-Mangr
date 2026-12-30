@@ -46,6 +46,8 @@ class MobileOperationsTest extends TestCase
         $access->decide($this->admin, $this->agent->id, 'agent', $input + ['partner_organization' => 'Partner']);
         $access->decide($this->admin, $this->driver->id, 'driver', $input + ['responsible_mobile' => '970000000',
             'country_code' => '260', 'responsible_name' => 'Driver', 'national_id' => 'test-only']);
+        // Exercise compatibility for memberships already provisioned before float rollout.
+        DB::table('mobile_access_events')->whereIn('user_id',[$this->agent->id,$this->driver->id])->update(['engagement'=>null]);
         $this->shipment = Shipment::create(['code' => 'BOX-1', 'status_id' => Shipment::APPROVED_STATUS,
             'branch_id' => $branch->id, 'client_id' => $client->id, 'type' => Shipment::DROPOFF,
             'shipping_date' => now()->toDateString(), 'client_address' => 'Origin', 'reciver_address' => 'Destination']);
@@ -657,5 +659,139 @@ class MobileOperationsTest extends TestCase
         $this->send('agent', 'POST', "$path/update", ['sequence' => 2, 'capturedAt' => now()->timestamp] + $fix)->assertOk();
         $this->assertSame(['type' => 'location.changed'], $this->published[2]['data']);
         $this->send('agent', 'POST', "$path/end", $identity)->assertOk();
+    }
+
+    private function terms(string $role, array $settings): int
+    {
+        $grant = app(MobileAccess::class)->latest($this->$role->id,$role);
+        $rules = $settings + ['mode'=>'balance','engagement'=>'external','minimum'=>100,'fee'=>0,'fee_bps'=>0,
+            'commission'=>0,'commission_bps'=>0,'cutoff'=>'00:00','alert'=>200,'topup_min'=>100,'topup_max'=>100000];
+        return DB::table('operator_terms')->insertGetId(['user_id'=>$grant->user_id,'role'=>$role,'grant_id'=>$grant->id,
+            'previous'=>0,'rules'=>json_encode($rules),'author'=>$this->admin->id,'reason'=>'test','status'=>'approved']);
+    }
+
+    private function fund(int $terms, int $amount): void
+    {
+        $row = DB::table('operator_terms')->find($terms);
+        DB::table('operator_entries')->insert(['terms_id'=>$terms,'user_id'=>$row->user_id,'role'=>$row->role,
+            'amount_minor'=>$amount,'kind'=>'purchase','reference'=>uniqid(),'created_at'=>now()]);
+    }
+
+    public function test_float_balance_never_expires_or_charges_and_exempt_driver_is_independent(): void
+    {
+        $id = $this->terms('agent',[]);
+        $this->terms('driver',['mode'=>'exempt','engagement'=>'internal','minimum'=>0]);
+        $this->ready('driver');
+        $this->send('agent','PUT','availability',['available'=>true,'revision'=>0])->assertStatus(409);
+        $this->send('agent','GET','wallet')->assertOk()->assertJsonPath('data.reasonCode','FLOAT_REQUIRED');
+        $this->fund($id,100);
+        $this->ready('agent');
+        $this->travel(180)->days();
+        $this->send('agent','GET','wallet')->assertOk()->assertJsonPath('data.availableMinor',100)->assertJsonPath('data.eligible',true);
+        $this->assertDatabaseCount('operator_entries',1);
+    }
+
+    public function test_float_daily_confirmation_is_once_and_exact_balance_covers_the_day(): void
+    {
+        $this->fund($this->terms('agent',['mode'=>'daily','minimum'=>0,'fee'=>500]),500);
+        $state = $this->send('agent','GET','wallet')->assertOk()->json('data');
+        $this->send('agent','PUT','availability',['available'=>true,'revision'=>0])->assertStatus(409);
+        $input = ['available'=>true,'revision'=>0,'float'=>$state];
+        $this->send('agent','PUT','availability',$input)->assertOk();
+        $this->send('agent','PUT','availability',$input)->assertOk();
+        $this->send('agent','PUT','availability',['available'=>false,'revision'=>1])->assertOk();
+        $this->send('agent','PUT','availability',['available'=>true,'revision'=>2])->assertOk();
+        $this->send('agent','GET','wallet')->assertJsonPath('data.availableMinor',0)->assertJsonPath('data.eligible',true);
+        $this->travel(1)->days();
+        $this->send('agent','GET','dashboard')->assertJsonPath('data.availability.available',false);
+        $this->assertDatabaseCount('operator_entries',2);
+    }
+
+    public function test_float_reservation_does_not_interrupt_custody_and_retries_are_free(): void
+    {
+        $this->fund($this->terms('agent',['mode'=>'fixed','fee'=>500,'commission'=>250]),600);
+        $this->ready('agent');
+        $this->ready('driver');
+        $quote = $this->send('agent','GET','assignments')->assertOk()->json('data.items.0.floatQuote');
+        $this->action('agent','accept',1)->assertStatus(409);
+        $body = ['revision'=>1,'action'=>'accept','float'=>$quote];
+        for ($i=0;$i<2;$i++) $this->send('agent','POST',"assignments/$this->id/actions",$body)->assertOk();
+        $this->send('agent','GET','wallet')->assertJsonPath('data.reservedMinor',500)->assertJsonPath('data.availableMinor',100);
+        $this->send('agent','GET','dashboard')->assertJsonPath('data.availability.available',false);
+        $this->action('driver','accept',2)->assertOk();
+        $this->action('agent','collect',3)->assertOk();
+        $this->action('agent','release',4)->assertOk();
+        $this->action('driver','receive',5)->assertOk();
+        $this->action('driver','present',6)->assertOk();
+        $this->withHeader('X-CSRF-Token',$this->csrf);
+        for ($i=0;$i<2;$i++) $this->send('customer','POST',"assignments/$this->id/confirm",['received'=>true,'revision'=>7])->assertOk();
+        $this->send('agent','GET','wallet')->assertJsonPath('data.reservedMinor',0)->assertJsonPath('data.availableMinor',100)
+            ->assertJsonPath('data.pendingCommissionMinor',250);
+        $this->assertDatabaseCount('operator_entries',3);
+    }
+
+    public function test_float_purchase_is_verified_scoped_and_idempotent(): void
+    {
+        $this->terms('agent',[]);
+        config(['lipila.base_url'=>'https://api.lipila.dev','lipila.callback_url'=>'https://staging.newworldcargo.com/callback',
+            'lipila.enabled'=>true,'lipila.secret_key'=>'fixture','lipila.webhook_secret'=>base64_encode(random_bytes(32))]);
+        Http::fake(function ($request) {
+            if ($request->method()==='POST') return Http::response(['accepted'=>true]);
+            return Http::response(['referenceId'=>$request['referenceId'],'status'=>'Successful','amount'=>'20.00',
+                'currency'=>'ZMW','type'=>'Collection']);
+        });
+        $input = ['phone'=>'0977000000','amountMinor'=>2000,'requestId'=>(string) \Illuminate\Support\Str::uuid()];
+        $id = $this->send('agent','POST','wallet/purchases',$input)->assertOk()->json('data.id');
+        $this->send('agent','POST','wallet/purchases',$input)->assertJsonPath('data.id',$id);
+        $this->send('agent','POST','wallet/purchases',['amountMinor'=>3000]+$input)->assertStatus(409);
+        $this->assertDatabaseCount('operator_entries',0);
+        $this->send('driver','POST',"wallet/purchases/$id/verify")->assertNotFound();
+        for ($i=0;$i<2;$i++) $this->send('agent','POST',"wallet/purchases/$id/verify")->assertOk()->assertJsonPath('data.status','credited');
+        Http::assertSentCount(2);
+        $this->assertDatabaseCount('operator_entries',1);
+    }
+
+    public function test_float_percentage_reservation_released_on_decline(): void
+    {
+        $this->fund($this->terms('agent',['mode'=>'percentage','fee_bps'=>1250]),3000);
+        $this->ready('agent');
+        $this->action('agent','accept',1)->assertStatus(409);
+        OnlineBookingRequest::create(['reference'=>'LOCAL-TEST','client_id'=>$this->shipment->client_id,
+            'branch_id'=>$this->shipment->branch_id,'service'=>'local','pickup_address'=>'Depot','destination_address'=>'Customer',
+            'recipient_name'=>'Recipient','recipient_phone'=>'0977000000','payload'=>[],'shipment_id'=>$this->shipment->id,
+            'quoted_amount'=>'100.04','currency'=>'ZMW','submitted_at'=>now()]);
+        $quote = $this->send('agent','GET','assignments')->assertOk()->json('data.items.0.floatQuote');
+        $this->assertSame(1251,$quote['feeMinor']);
+        $this->send('agent','POST',"assignments/$this->id/actions",['action'=>'accept','revision'=>1,'float'=>$quote])->assertOk();
+        $this->send('agent','GET','wallet')->assertJsonPath('data.availableMinor',1749);
+        $this->action('driver','decline',2)->assertOk();
+        $this->send('agent','GET','wallet')->assertJsonPath('data.availableMinor',3000);
+        $this->assertDatabaseCount('operator_entries',1);
+    }
+
+    public function test_float_top_up_mismatch_cannot_create_credit(): void
+    {
+        $this->terms('agent',[]);
+        $input = ['phone'=>'0977000000','amountMinor'=>2000,'requestId'=>(string) \Illuminate\Support\Str::uuid()];
+        config(['lipila.enabled'=>false]);
+        $this->send('agent','POST','wallet/purchases',$input)->assertStatus(503);
+        config(['lipila.base_url'=>'https://api.lipila.dev','lipila.callback_url'=>'https://staging.newworldcargo.com/callback',
+            'lipila.enabled'=>true,'lipila.secret_key'=>'fixture','lipila.webhook_secret'=>base64_encode(random_bytes(32))]);
+        Http::fake(fn () => Http::response(['referenceId'=>'foreign','status'=>'Successful','amount'=>'20.00',
+            'currency'=>'ZMW','type'=>'Collection']));
+        $id = $this->send('agent','POST','wallet/purchases',$input)->assertOk()->json('data.id');
+        $this->send('agent','POST',"wallet/purchases/$id/verify")->assertJsonPath('data.status','review');
+        $this->assertDatabaseCount('operator_entries',0);
+    }
+
+    public function test_float_external_without_approved_terms_blocks_work_but_not_login_or_wallet(): void
+    {
+        DB::table('mobile_access_events')->where('user_id',$this->agent->id)->update(['engagement'=>'external']);
+        $this->send('agent','GET','wallet')->assertOk()->assertJsonPath('data.reasonCode','TERMS_REVIEW');
+        $this->send('agent','PUT','availability',['available'=>true,'revision'=>0])->assertStatus(409);
+        $this->action('agent','accept',1)->assertStatus(409);
+        $this->send('agent','GET','auth/me')->assertOk();
+        DB::table('mobile_access_events')->where('user_id',$this->driver->id)->update(['engagement'=>'internal']);
+        $this->ready('driver');
     }
 }

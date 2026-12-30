@@ -1,6 +1,6 @@
 # Local delivery earnings and float
 
-Design proposal for staging review. No balances, entitlements, endpoints or payment behavior change with this document. Start with standalone Lusaka local deliveries paid through the customer app in ZMW. Keep international onward legs, payroll and automated withdrawals outside the first release. All customer payments go through the mobile apps. Drivers cannot collect money. NWC fuel and operating expenses are outside this system.
+For the implemented staging subset see the [operator wallet contract](operator-wallet.md). This document describes the broader proposal. No balances, entitlements, endpoints or payment behavior change with this document. Start with standalone Lusaka local deliveries paid through the customer app in ZMW. Keep international onward legs, payroll and automated withdrawals outside the first release. All customer payments go through the mobile apps. Drivers cannot collect money. NWC fuel and operating expenses are outside this system.
 
 ## What exists
 

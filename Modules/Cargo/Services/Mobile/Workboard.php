@@ -80,6 +80,7 @@ final class Workboard
             'vehicle' => is_array($vehicle) && ($vehicle['branchId'] ?? null) == $branch->id
                 ? array_intersect_key($vehicle, array_flip(['registration', 'type'])) : null,
             'support' => $contacts['support'] ?? null, 'emergency' => $contacts['emergency'] ?? null,
+            'float' => (new OperatorWallet($operator))->summary(),
             'availability' => $operator->availability(), 'offers' => (int) ($states[$g->app.'_offer'] ?? 0),
             'active' => (int) $states->except(['agent_offer', 'driver_offer'])->sum(),
             'today' => $count(now()->startOfDay()), 'week' => $count(now()->startOfWeek(Carbon::MONDAY)),
@@ -87,7 +88,7 @@ final class Workboard
         ];
     }
 
-    public function item(Operator $operator, Shipment $s): array
+    public function item(Operator $operator, Shipment $s, array $quotes = []): array
     {
         $driver = $operator->grant->app === 'driver';
         $accepted = $s->state !== $operator->grant->app.'_offer';
@@ -95,6 +96,7 @@ final class Workboard
         return [
             'id' => (int) $s->assignment, 'revision' => (int) $s->version, 'state' => $s->state,
             'actions' => Dispatch::actions($s, $operator->grant->app),
+            'floatQuote' => $accepted ? null : ($quotes[$s->id] ?? null),
             'expiresAt' => $s->expires_at ? Carbon::parse($s->expires_at)->toIso8601String() : null,
             'shipmentId' => (int) $s->id, 'status_id' => (int) $s->status_id,
             'code' => $accepted ? $s->code : null, 'position' => (int) $s->position,

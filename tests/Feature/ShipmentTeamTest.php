@@ -193,4 +193,26 @@ class ShipmentTeamTest extends TestCase
         $this->postJson($url,$this->decision())->assertForbidden();
         $this->assertDatabaseCount('mobile_access_events',0);
     }
+
+    public function test_float_policy_requires_independent_review_and_valid_rates(): void
+    {
+        $user = $this->loginUser(4);
+        $input = ['action'=>'grant','version'=>0]+$this->input($user);
+        $access = app(MobileAccess::class);
+        $access->decide($this->admin,$user->id,'agent',$input);
+        $url = route('shipment.float',['user'=>$user->id,'app'=>'agent']);
+        $this->get($url)->assertOk()->assertSee('Propose terms');
+        $rules = ['engagement'=>'external','mode'=>'balance','minimum'=>150,'fee'=>0,'fee_bps'=>0,
+            'commission'=>0,'commission_bps'=>1000,'cutoff'=>'00:00','alert'=>500,'topup_min'=>100,'topup_max'=>100000,
+            'action'=>'propose','previous'=>0,'grant'=>$access->version($user,'agent'),'reason'=>'Pilot'];
+        $this->postJson($url,['fee'=>50]+$rules)->assertStatus(422);
+        $this->post($url,$rules)->assertSessionHasNoErrors()->assertRedirect();
+        $approve = ['action'=>'approve','proposal'=>DB::table('operator_terms')->value('id')];
+        $this->postJson($url,$approve)->assertForbidden();
+        $this->actingAs($user)->postJson($url,$approve)->assertForbidden();
+        $this->actingAs($this->reviewer)->get($url)->assertOk()->assertSee('Review proposed changes');
+        $this->post($url,$approve)->assertRedirect();
+        $this->postJson($url,$approve)->assertStatus(409);
+        $this->get($url)->assertOk()->assertSee('FLOAT_REQUIRED');
+    }
 }

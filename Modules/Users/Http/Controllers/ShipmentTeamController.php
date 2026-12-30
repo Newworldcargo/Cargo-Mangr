@@ -61,7 +61,7 @@ final class ShipmentTeamController
             ->orderBy('r.id')->paginate(10, ['r.*','u.role'], 'requests');
         foreach ($pending as $row) {
             $row->details = array_intersect_key(Crypt::decrypt($row->payload), array_flip([
-                'amend','partner_organization','national_id','responsible_name','country_code','responsible_mobile',
+                'engagement','amend','partner_organization','national_id','responsible_name','country_code','responsible_mobile',
             ]));
             unset($row->payload);
         }

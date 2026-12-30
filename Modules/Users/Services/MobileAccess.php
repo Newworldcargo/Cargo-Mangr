@@ -196,6 +196,9 @@ final class MobileAccess
             DB::table('mobile_access_events')->insert([
                 'user_id' => $target, 'app' => $app, 'granted' => $grant,
                 'team_status' => $status ?? null,
+                'engagement' => !$grant ? null : ($app === 'agent'
+                    ? ($partner !== null ? 'external' : 'internal')
+                    : ($shipmentTeam && ($input['engagement'] ?? null) === 'internal' ? 'internal' : 'external')),
                 'admin_confirmed' => $grant && $admin,
                 'partner_organization' => $grant ? $partner : ($shipmentTeam ? ($previous->partner_organization ?? null) : null),
                 'profile_id' => $profile, 'branch_id' => $branch, 'actor_id' => $actor->id,

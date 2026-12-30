@@ -72,7 +72,8 @@ final class ShipmentTeam
         $email = mb_strtolower($data['email']);
         $match = self::lookup($email);
         abort_unless($match?->id === $target?->id, 409, 'Login changed. Look it up again.');
-        $details = ['role' => $target?->role];
+        $request->validate(['engagement'=>'sometimes|in:internal,external']);
+        $details = ['role' => $target?->role, 'engagement' => $app === 'agent' ? 'external' : $request->input('engagement','external')];
         if (!$target) {
             $new = $request->validate(['name' => 'required|string|max:100', 'password' => 'required|string|min:8|max:72|confirmed']);
             $details['hash'] = Hash::make($new['password']);

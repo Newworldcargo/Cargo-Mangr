@@ -23,6 +23,7 @@ if (\Illuminate\Support\Facades\Schema::hasTable('translations') && check_module
             
         Route::middleware('auth')->prefix(env('PREFIX_ADMIN', 'admin'))->group(function() {
             if (app()->environment('staging', 'testing')) {
+                Route::match(['get', 'post'], 'shipment-team/float', 'FloatSettingsController@index')->name('shipment.float');
                 Route::match(['get', 'post'], 'shipment-team/{team}', 'ShipmentTeamController@index')
                     ->where('team', 'partners|link-driver')->name('shipment.team');
                 Route::get('mobile-applications/{id}/documents/{kind}', 'MobileApplicationController@download')
@@ -44,6 +45,7 @@ if (\Illuminate\Support\Facades\Schema::hasTable('translations') && check_module
 }else{
     Route::middleware('auth')->prefix(env('PREFIX_ADMIN', 'admin'))->group(function() {
         if (app()->environment('staging', 'testing')) {
+            Route::match(['get', 'post'], 'shipment-team/float', 'FloatSettingsController@index')->name('shipment.float');
             Route::match(['get', 'post'], 'shipment-team/{team}', 'ShipmentTeamController@index')
                 ->where('team', 'partners|link-driver')->name('shipment.team');
             Route::get('mobile-applications/{id}/documents/{kind}', 'MobileApplicationController@download')

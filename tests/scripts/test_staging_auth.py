@@ -70,6 +70,10 @@ class StagingRunnerTest(unittest.TestCase):
 
         self.assertEqual('off', gate('POST', 'mobile/agent/assignments/17/actions'))
         self.assertEqual('off', gate('GET', 'mobile/driver/assignments?page=2'))
+        self.assertEqual('off', gate('GET', 'mobile/driver/wallet'))
+        self.assertEqual('off', gate('POST', 'mobile/agent/wallet/purchases'))
+        self.assertIsNone(gate('POST', 'mobile/customer/wallet/purchases'))
+        self.assertIsNone(gate('POST', 'mobile/driver/wallet'))
         self.assertEqual('$nwc_staging_customer_gate', gate('GET', 'bookings?per_page=50'))
         self.assertEqual('$nwc_staging_customer_gate', gate('POST', 'mobile/customer/assignments/4/confirm'))
         self.assertIsNone(gate('GET', 'mobile/driver/dashboard', 'newworldcargo.com'))

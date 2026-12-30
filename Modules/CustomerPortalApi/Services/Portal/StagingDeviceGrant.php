@@ -44,12 +44,14 @@ final class StagingDeviceGrant
         ];
     }
 
-    public static function lookup(string $role, string $token)
+    public static function lookup(string $role, string $token, bool $lock = false)
     {
         if (!self::enabled() || $token === '') {
             return null;
         }
         return DB::table('staging_mobile_grants')->where('role', $role)
+            // Locking read avoids opening a repeatable-read snapshot before the operator lock.
+            ->when($lock, fn ($query) => $query->sharedLock())
             ->where('device_hash', self::key($role, $token))->first();
     }
 
