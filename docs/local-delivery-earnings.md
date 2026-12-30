@@ -1,6 +1,6 @@
 # Local delivery earnings and float
 
-Design proposal for staging review. No balances, entitlements, endpoints or payment behavior change with this document. Start with standalone Lusaka local deliveries paid through the customer app in ZMW. Keep international onward legs, cash collection, operator deposits, payroll and automated withdrawals outside the first release.
+Design proposal for staging review. No balances, entitlements, endpoints or payment behavior change with this document. Start with standalone Lusaka local deliveries paid through the customer app in ZMW. Keep international onward legs, payroll and automated withdrawals outside the first release. All customer payments go through the mobile apps. Drivers cannot collect money. NWC fuel and operating expenses are outside this system.
 
 ## What exists
 
@@ -8,6 +8,24 @@ Design proposal for staging review. No balances, entitlements, endpoints or paym
 - Cargo TransactionController and MissionStatusManagerHelper already use the transactions table for drivers, clients and branches. The delivery entry can include shipping, tax, insurance and money collected on behalf of others. Keep the existing reports and their meaning. Never convert that sum into operator pay.
 - ShipmentPaymentSummary handles multiple receipt representations. Reuse the authoritative settled shipment payment and reconcile its invoice, receipt and refunds. Never sum provider events and mirrored receipts as separate payments.
 - Mobile Dispatch records collection, handover, receipt, presentation and customer confirmation. The assignment references a specific Agent and Driver grant. Resolve the payee at service time and retain it across grant renewals. A grant ID alone cannot own a wallet.
+
+## Work eligibility and purchased float
+
+Use the approved Shipment Team membership to determine eligibility. The following operating models share the same identity and approval infrastructure.
+
+| Membership | Float requirement | Compensation |
+| --- | --- | --- |
+| Internal driver or internal agent | Exempt | Full-time or approved incentive terms |
+| External partner using the Agent app | Purchased float required | Independently configured commission |
+| External driver | Proposed purchased float requirement, confirm before enabling | Independently configured commission |
+
+An internal employee can earn commission without buying float. An external partner can buy float and earn commission on the same account. Neither customer status nor a web admin permission confers a float exemption. Keep the approved membership separate from work availability. A person working under different terms in each app must receive independent decisions.
+
+- The backend shows Approved with a separate work status such as Float required. A shortfall makes the operator unavailable for new work. Keep login, profile, earnings, wallet, top-up, support and accepted jobs accessible. Never suspend the underlying membership because of a shortfall.
+- Check available purchased float when going online in MobileOperationsController::availability, when selecting both operators in Dispatch::offer, before exposing a new driver offer and again in Dispatch::act at acceptance. Recheck under the wallet lock to prevent concurrent acceptances spending the same funds. Always allow going offline. Workboard must reflect effective eligibility even if the previous availability flag is still true.
+- Once an operator accepts a job, preserve their ability to complete custody, handover and delivery. A shortfall must not end an active trip. If funds run out, clear online availability for future offers. After a confirmed top-up, let the operator choose Go online again.
+- Proposed app response fields include floatRequired, availableFloatMinor, minimumFloatMinor, currency, canGoOnline, canAcceptNewWork and reasonCode. Return FLOAT_REQUIRED for insufficient funds. Keep role denial, suspension and expired sessions distinct. The app displays Buy float and refreshes eligibility after settlement. No continuous balance polling is needed.
+- Decide whether float is a minimum maintained balance, a consumable fee per delivery or a time-based subscription. A balance threshold alone does not consume money. If a per-job fee is chosen, reserve it once at acceptance, release it on a qualifying cancellation or expired downstream offer, and post it once on the agreed completion event. Do not invent a charge, minimum, refund rule or deduction from commissions.
 
 ## Terms and approval
 
@@ -31,11 +49,9 @@ At acceptance, save the approved terms version and the agreed fee breakdown per 
 | --- | --- | --- |
 | Customer | Verified customer funds or refund credit | Keep separate by customer and currency |
 | Operator earnings | Pending, available, reserved for payout, paid and reversed | Separate by payee, role and currency |
-| Company advance | NWC funds issued for approved expenses | Limit by branch and operator, require receipts and return of unused funds |
-| Cash in custody | Cash collected for NWC or a merchant | Only enable with collection limits, handover confirmation and daily reconciliation |
-| Operator deposit | Operator-funded working balance, if explicitly required | Separate policy and reconciliation before launch |
+| Purchased float | Funds an operator buys through the app to qualify for new work | Track verified credits, reservations, agreed usage, releases and reversals separately from earnings |
 
-For prepaid deliveries start with zero required operator float. For a ZMW 200 company advance, ZMW 140 of approved fuel receipts and ZMW 60 returned close the advance. Neither entry changes earnings. A ZMW 20 discrepancy remains outstanding for review. Never deduct customer payments, advances or shortages automatically from salary or commissions.
+Create a dedicated operator top-up payment intent bound to the payee, membership, amount and currency. Credit only once after verified provider settlement. Pending or failed purchases never unlock work. Reject replay, wrong currency, wrong owner and mismatched amounts. Keep customer shipment payments separate. A reversed top-up requires a balance recheck. Never use accrued commission or customer credit to cover a float shortfall automatically.
 
 ## Backend and app contract proposal
 
@@ -43,11 +59,11 @@ Use the existing relational database. Record immutable, balanced journal entries
 
 Proposed read-only routes under /api/v1/mobile/{role} for agent and driver are GET earnings/summary and GET earnings/entries with cursor pagination. Return currency, integer amountMinor values, period, role, settlement status, service reference, approved basis, adjustments and release timing. Resolve the operator from the app token. Keep customer financial data and admin privileges out of operator responses. Use the admin dashboard for staff reports with date, branch, role and payee filters. Keep historical earnings available to finance after suspension.
 
-Track offers, acceptance, completed legs, on-time rate, failed deliveries, returns, gross eligible fees, earned commission, pending and available amounts, payouts, reversals, outstanding advances and discrepancies. Define completion by custody evidence. Show salary-only workers their delivery metrics without presenting payroll as zero earnings. Count each shipment once in company revenue even when multiple operators participate.
+Track offers, acceptance, completed legs, on-time rate, failed deliveries, returns, gross eligible fees, earned commission, pending and available amounts, payouts, reversals, float purchased, available and reserved, time blocked by insufficient float and discrepancies. Define completion by custody evidence. Show salary-only workers their delivery metrics without presenting payroll as zero earnings. Count each shipment once in company revenue even when multiple operators participate.
 
 ## Rollout and regression gates
 
 1. Confirm business rules. Add terms and approval behind a staging feature flag. Keep unconfigured users and old shipments unchanged.
 2. Run shadow calculations without posting spendable balances. Compare against hand-calculated prepaid trips, partial payments, discounts, multi-role payees, rate changes, cancellations, reassignments and refunds. Require exact agreement per currency.
 3. Expose read-only reports after branch and role isolation tests. Verify duplicate callbacks, concurrent approvals, out-of-order completion and payment, suspension, restoration and payout retries. Compare existing dispatch, customer receipts, staff permissions and legacy transaction totals before and after.
-4. Enable reviewed settlement batches only after finance sign-off. Introduce advances, cash collection or deposits separately after selecting the float model. Keep a kill switch for new postings and retain all history for reconciliation.
+4. Enable reviewed settlement batches only after finance sign-off. Enable purchased float only after verifying settlement and approving the pricing policy. Test internal exemptions, low balances, concurrent offers, top-up retries, reversals, active-job completion and role isolation. Keep a kill switch for new postings and retain all history for reconciliation.
