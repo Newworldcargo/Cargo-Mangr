@@ -116,6 +116,12 @@ class StagingRunnerTest(unittest.TestCase):
         self.assertEqual('off', gate('POST', 'payments/lipila/webhook'))
         self.assertIsNone(gate('GET', 'payments/lipila/webhook'))
         self.assertIsNone(gate('POST', 'payments/lipila/webhook','admin.newworldcargo.com'))
+        for verb, path in [('GET','payment-methods'),('POST','payment-methods'),
+                           ('PATCH','payment-methods/1/default'),('DELETE','payment-methods/1')]:
+            self.assertEqual('$nwc_staging_customer_gate',gate(verb,path))
+            self.assertIsNone(gate(verb,path,'admin.newworldcargo.com'))
+        self.assertIsNone(gate('POST','payment-methods/1/default'))
+        self.assertIsNone(gate('DELETE','payment-methods'))
         self.assertIsNone(gate('POST', 'wallet/top-ups'))
         self.assertIsNone(gate('GET', 'payments/intents/ab12/refund'))
         self.assertIsNone(gate('POST', 'mobile/customer/assignments/1/actions'))

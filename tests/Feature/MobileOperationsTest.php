@@ -83,6 +83,72 @@ class MobileOperationsTest extends TestCase
             ->assertJsonPath('data.revision', 1)->assertJsonPath('data.available', true);
     }
 
+    public function test_mobile_saved_methods_and_operator_contracts(): void
+    {
+        $fixtures = [];
+        $this->ready('agent');
+        foreach (['agent', 'driver'] as $role) {
+            if ($role === 'driver') {
+                $this->action('agent', 'accept', 1)->assertOk();
+            }
+            $terms = $this->terms($role, []);
+            foreach (range(100, 150) as $amount) {
+                $this->fund($terms, $amount);
+            }
+            $fixtures[$role]['id'] = $this->$role->id;
+            foreach (['dashboard', 'wallet', 'assignments?page=1'] as $path) {
+                $fixtures[$role][$path] = $this->send($role, 'GET', $path)->assertOk()->json('data');
+            }
+            $this->assertCount(1, $fixtures[$role]['assignments?page=1']['items']);
+            $this->assertSame(1, $fixtures[$role]['dashboard']['offers']);
+            $wallet = $fixtures[$role]['wallet'];
+            $this->assertArrayHasKey('pendingPurchase', $wallet);
+            $this->assertIsInt($wallet['nextBefore']);
+            $next = 'wallet?limit=50&before='.$wallet['nextBefore'];
+            $fixtures[$role][$next] = $this->send($role, 'GET', $next)->assertOk()
+                ->assertJsonCount(1, 'data.entries')->assertJsonPath('data.nextBefore', null)->json('data');
+        }
+        $fixtures['dashboard'] = $this->send('customer', 'GET', 'dashboard')->assertOk()->json('data');
+        $url = '/api/v1/payment-methods';
+        $table = 'customer_portal_payment_methods';
+        $details = ['phone' => '+260977123456', 'provider' => 'Airtel'];
+        $input = ['method' => 'mobile', 'label' => 'Mobile money', 'detail' => 'Airtel · '.$details['phone']] + $details;
+        $fixtures['input'] = $input;
+        $this->withHeader('X-CSRF-Token', 'invalid')->postJson($url, $input)->assertStatus(419);
+        $this->withHeader('X-CSRF-Token', $this->csrf);
+        foreach (['phone' => 'invalid', 'provider' => 'invalid', 'method' => 'card'] as $key => $value) {
+            $this->postJson($url, [$key => $value] + $input)->assertStatus(422);
+        }
+        $saved = $this->postJson($url, $input)->assertCreated()->assertJsonPath('data.isDefault', true)
+            ->assertJsonFragment($details)->json('data');
+        $fixtures['saved'] = $saved;
+        $id = $saved['id'];
+        $this->assertIsString($id);
+        $row = DB::table($table)->find($id);
+        $this->assertStringNotContainsString($details['phone'], json_encode($row));
+        $this->assertNotEmpty($row->mobile_details);
+        $foreign = DB::table($table)->insertGetId(['client_id' => 99999, 'method' => 'mobile',
+            'label' => 'Other', 'detail' => 'Other']);
+        $this->deleteJson("$url/$foreign")->assertNotFound();
+        $this->patchJson("$url/$foreign/default")->assertNotFound();
+        $list = $this->getJson($url)->assertOk()->assertJsonCount(1, 'data')->assertJsonFragment($details);
+        $this->assertTrue($list->headers->hasCacheControlDirective('no-store'));
+        $fixtures['list'] = $list->json('data');
+        $this->postJson($url, ['isDefault' => true] + $input)->assertCreated();
+        $fixtures['default'] = $this->patchJson("$url/$id/default")->assertOk()
+            ->assertJsonPath('data.0.id', $id)->assertJsonPath('data.0.isDefault', true)
+            ->assertJsonPath('data.1.isDefault', false)->json('data');
+        $this->patchJson("$url/$id/default")->assertJsonPath('data.0.isDefault', true);
+        $this->deleteJson("$url/$id")->assertNoContent();
+        $this->assertNull(DB::table($table)->find($id)->mobile_details);
+        $this->patchJson("$url/$id/default")->assertNotFound();
+        $this->getJson($url)->assertJsonCount(1, 'data');
+
+        if ($path = getenv('NWC_MOBILE_FIXTURES')) {
+            file_put_contents($path, json_encode($fixtures, JSON_THROW_ON_ERROR));
+        }
+    }
+
     public function bookingPricing(): array
     {
         return ['staff price'=>[false], 'signed local quote'=>[true]];
@@ -867,6 +933,9 @@ class MobileOperationsTest extends TestCase
         $this->getJson($receipt)->assertStatus(409);
         $id = $this->getJson($latest)->assertOk()->assertJsonPath('data.status','processing')
             ->assertJsonPath('data.invoiceId',(string) $bill->id)->json('data.id');
+        if ($path = getenv('NWC_MOBILE_FIXTURES')) {
+            file_put_contents($path.'.intent', json_encode($this->getJson($latest)->assertOk()->json('data'), JSON_THROW_ON_ERROR));
+        }
         $provider = 'Successful';
         \Modules\CustomerPortalApi\Models\PortalPaymentIntent::where('intent_id',$id)->update(['last_checked_at'=>null]);
         $this->getJson($url.'/'.$id)->assertOk()->assertJsonPath('data.status','succeeded');
@@ -970,6 +1039,9 @@ class MobileOperationsTest extends TestCase
         $this->send('agent','POST',"wallet/purchases/$id/verify")->assertJsonPath('data.status','review');
         $this->send('agent','GET','wallet')->assertJsonPath('data.reviewPurchases.0.id',$id)
             ->assertJsonPath('data.purchasesEnabled',false)->assertJsonPath('data.pendingPurchase',null);
+        if ($path = getenv('NWC_MOBILE_FIXTURES')) {
+            file_put_contents($path.'.review', json_encode($this->send('agent', 'GET', 'wallet')->assertOk()->json('data'), JSON_THROW_ON_ERROR));
+        }
         $this->send('driver','GET','wallet')->assertJsonCount(0,'data.reviewPurchases');
         $this->send('agent','POST','wallet/purchases',$input)->assertJsonPath('data.status','review');
         $this->send('agent','POST','wallet/purchases',['requestId'=>(string) \Illuminate\Support\Str::uuid()]+$input)->assertStatus(409);
