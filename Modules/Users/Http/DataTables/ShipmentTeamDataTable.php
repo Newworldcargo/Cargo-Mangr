@@ -14,8 +14,8 @@ final class ShipmentTeamDataTable extends DataTable
     public function table(string $app, string $url, array $exports)
     {
         $columns = [
-            Column::make('id')->title('#')->width(55),
-            Column::make('name')->title($app === 'agent' ? 'Agent' : 'Driver')->responsivePriority(1),
+            Column::make('id')->title('#')->addClass('min-tablet')->width(55),
+            Column::make('name')->title($app === 'agent' ? 'Agent' : 'Driver')->addClass('all')->responsivePriority(1),
             Column::make('branch')->title('Branch'),
             Column::make('membership')->title($app === 'agent' ? 'Organization' : 'Engagement'),
             Column::make('status')->title('Status')->responsivePriority(2),

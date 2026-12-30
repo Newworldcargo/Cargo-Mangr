@@ -45,6 +45,13 @@
 </div>
 @section('styles')
     <link rel="stylesheet" href="{{ asset('assets/lte/plugins/custom/datatables/datatables.bundle.css') }}">
+    <style>
+        #team_members .team-contact { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+        @media (max-width: 767px) {
+            #team_members .team-contact { max-width: 46vw; }
+            #team_members_wrapper .dataTables_scrollBody { min-height: 0; }
+        }
+    </style>
 @endsection
 @section('scripts')
     <script src="{{ asset('assets/lte/plugins/custom/datatables/datatables.bundle.js') }}"></script>

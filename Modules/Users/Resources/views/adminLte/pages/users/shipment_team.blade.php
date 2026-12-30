@@ -6,7 +6,7 @@
     $label = $app === 'driver' ? 'driver' : 'partner';
     $roles = [0 => 'staff', 1 => 'admin', 2 => 'staff', 3 => 'branch', 4 => 'customer', 5 => 'driver', 6 => 'applicant'];
 @endphp
-<div class="container-fluid py-3">
+<div class="{{ $adding || $app === 'driver' ? 'container-fluid py-3' : '' }}">
     @if($adding || $app === 'driver')
         <div class="d-flex justify-content-between align-items-center mb-3">
             <h2>{{ $title }}</h2>
