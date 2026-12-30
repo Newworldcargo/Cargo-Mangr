@@ -25,7 +25,34 @@ An internal employee can earn commission without buying float. An external partn
 - Check available purchased float when going online in MobileOperationsController::availability, when selecting both operators in Dispatch::offer, before exposing a new driver offer and again in Dispatch::act at acceptance. Recheck under the wallet lock to prevent concurrent acceptances spending the same funds. Always allow going offline. Workboard must reflect effective eligibility even if the previous availability flag is still true.
 - Once an operator accepts a job, preserve their ability to complete custody, handover and delivery. A shortfall must not end an active trip. If funds run out, clear online availability for future offers. After a confirmed top-up, let the operator choose Go online again.
 - Proposed app response fields include floatRequired, availableFloatMinor, minimumFloatMinor, currency, canGoOnline, canAcceptNewWork and reasonCode. Return FLOAT_REQUIRED for insufficient funds. Keep role denial, suspension and expired sessions distinct. The app displays Buy float and refreshes eligibility after settlement. No continuous balance polling is needed.
-- Decide whether float is a minimum maintained balance, a consumable fee per delivery or a time-based subscription. A balance threshold alone does not consume money. If a per-job fee is chosen, reserve it once at acceptance, release it on a qualifying cancellation or expired downstream offer, and post it once on the agreed completion event. Do not invent a charge, minimum, refund rule or deduction from commissions.
+## Configurable float policies
+
+Proposed admin screen under Shipment Team → Float settings. Keep business amounts and schedules in approved, versioned policies. The examples below are illustrative. No live fee has been selected.
+
+| Setting | Options and controls |
+| --- | --- |
+| Coverage | Branch, operator type, role, individual membership, currency and effective dates. Resolve an approved individual override before a branch policy and then the organization default. Reject conflicting policies at the same priority. Internal memberships remain exempt. |
+| Charging model | Minimum balance only, daily access, fixed fee per completed delivery or percentage of eligible delivery charges. Select one model per membership. Stacking charges is disabled. |
+| Daily fee | Amount in minor units, optional weekday amounts and free service dates, local time zone, daily cutoff and charging trigger. A free day is explicit. Missing pricing requires review. |
+| Daily trigger | Recommended first successful go-online per service day. An optional first accepted delivery trigger requires eligibility checks before going online and at acceptance. No automatic charge for an inactive day. |
+| Balance rules | Minimum retained balance after deduction, low-balance alert threshold, top-up minimum and maximum. Never permit negative available float. |
+| Delivery fee | Fixed amount or basis points, eligible fee codes, rounding rule, per-job maximum, daily spending cap and handling when capped. Reserve on acceptance and release once on qualifying cancellations or expired downstream offers. |
+| Commission | Fixed or percentage incentive, eligible fee lines, limits and release schedule. Display both the commission and any float cost before work begins. |
+| Exceptions | Approved waivers with expiry, refund conditions for outages or no assignments, reviewer permissions and a reason for each adjustment. Refunds use linked reversals. |
+
+### Daily access sequence
+
+1. Show the operator the applicable fee, service-day boundary, minimum retained balance and projected balance before confirmation. Use server time and a named time zone such as Africa/Lusaka. A service day runs from the configured local cutoff to the next cutoff. It is independent of handset time.
+2. Check approval, role, branch and other eligibility first. Under a transaction lock the wallet, re-read the terms and check for an existing paid entitlement. If the displayed quote changed, ask for fresh confirmation. For the go-online trigger, debit the daily fee, record access and set availability in the same transaction. For the acceptance trigger, debit and record access atomically with successful acceptance. Failed attempts never consume float.
+3. Enforce one daily entitlement per stable billing membership and service day with a database unique constraint. Repeated taps, reconnection, device swaps, replacement grants and concurrent requests must reuse it. Store the policy version, charge, currency and exact coverage interval. Changing the rate, branch or cutoff cannot trigger a second charge during covered time. Apply approved changes at the next uncovered boundary.
+4. An already paid operator only needs the retained minimum. With a zero retained minimum, paying the exact daily price provides access for the entire covered day. If funds are insufficient, return the shortfall and a top-up action. A successful purchase never spends the balance automatically.
+5. At cutoff, expire access to new work even if the app remained online. Check expiry on offer and acceptance without polling every wallet. Existing deliveries remain completable. Require fresh confirmation before the next fee. A refund must record whether access continues or ends, and must never cause a silent recharge.
+
+Example for the go-online trigger with K50 available, K10 daily and K5 retained minimum. First go-online leaves K40. Reconnecting that day leaves K40. Skipping the next day also leaves K40. With K12 available on a new chargeable day, the operator needs K3 more before paying K10 and retaining K5.
+
+### Approval and reporting
+
+Require separate permissions to draft and approve terms. Show the old and new daily charge, affected operators and start date before approval. Preserve historical rates. Report fee days, daily deductions, refunds, float remaining and commissions separately by operator, branch and date. Verify simultaneous requests, cutoff crossings, a device offline overnight, insufficient funds, exact balance, free days, rate changes, role exemptions and reversal retries before enabling charges.
 
 ## Terms and approval
 
