@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 use Modules\Cargo\Entities\Driver;
 use Modules\Users\Services\MobileAccess;
 use Modules\Users\Services\ShipmentTeam;
+use Modules\Users\Http\DataTables\ShipmentTeamDataTable;
 
 final class ShipmentTeamController
 {
@@ -62,17 +63,6 @@ final class ShipmentTeamController
                 compact('team','app','url','branches','target','driver','email','last','can','actor','adding'))
                 ->header('Cache-Control', 'private, no-store');
         }
-        $pending = DB::table('shipment_team_requests as r')->leftJoin('users as u', 'u.id', '=', 'r.user_id')
-            ->where('r.app', $app)->where('r.status', 'pending')->whereIn('r.branch_id', $ids)
-            ->when(!$admin, fn ($q) => $q->where(fn ($q) => $q->whereNull('u.role')->orWhere('u.role','!=',1)))
-            ->orderBy('r.id')->paginate(10, ['r.*','u.role'], 'requests');
-        foreach ($pending as $row) {
-            $row->details = array_intersect_key(Crypt::decrypt($row->payload), array_flip([
-                'engagement','amend','partner_organization','national_id','responsible_name','country_code','responsible_mobile',
-            ]));
-            unset($row->payload);
-        }
-
         $latest = DB::table('mobile_access_events')->where('app', $app)->selectRaw('MAX(id)')->groupBy('user_id');
         $events = DB::table('mobile_access_events')->whereIn('id', $latest);
         $members = DB::table('users as u')->when(!$admin, fn ($q) => $q->where('u.role', '!=', 1));
@@ -85,10 +75,33 @@ final class ShipmentTeamController
                 ->where(fn ($q) => $q->where('e.granted', true)->orWhereNotNull('e.team_status'))
                 ->select('e.branch_id', 'e.partner_organization');
         }
-        $members = $members->addSelect('u.id','u.name','u.email','u.role','e.id as version','e.granted','e.team_status')
-            ->orderBy('u.name')->orderBy('u.id')->paginate(20);
+        $members->addSelect('u.id','u.name','u.email','u.role','e.id as version','e.granted','e.team_status');
+        $table = app(ShipmentTeamDataTable::class);
+        if ($request->isMethod('get') && $request->has('draw')) {
+            return $table->rows($request,$members,$app,$url,$admin);
+        }
+        $member = null;
+        if ($request->has('member')) {
+            $id = $request->validate(['member'=>'required|integer|min:1'])['member'];
+            $member = $members->where('u.id',$id)->first() ?? abort(404);
+        }
+        $btn_exports = $admin || ($app === 'driver' && $actor->can('export-table-drivers')) ? ['excel','print','pdf'] : [];
+        $dataTable = $table->table($app,$url,$btn_exports);
+        $statuses = ShipmentTeamDataTable::STATES;
+        $pending = DB::table('shipment_team_requests as r')->leftJoin('users as u', 'u.id', '=', 'r.user_id')
+            ->where('r.app', $app)->where('r.status', 'pending')->whereIn('r.branch_id', $ids)
+            ->when(!$admin, fn ($q) => $q->where(fn ($q) => $q->whereNull('u.role')->orWhere('u.role','!=',1)))
+            ->orderBy('r.id')->paginate(10, ['r.*','u.role'], 'requests');
+        foreach ($pending as $row) {
+            $row->details = array_intersect_key(Crypt::decrypt($row->payload), array_flip([
+                'engagement','amend','partner_organization','national_id','responsible_name','country_code','responsible_mobile',
+            ]));
+            unset($row->payload);
+        }
+
         return response()->view('users::adminLte.pages.users.shipment_team',
-            compact('team','app','url','branches','target','driver','email','last','pending','members','can','actor','adding'))
+            compact('team','app','url','branches','target','driver','email','last','pending','member','can','actor','adding',
+                'dataTable','btn_exports','statuses'))
             ->header('Cache-Control', 'private, no-store');
     }
 }

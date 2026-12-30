@@ -218,4 +218,32 @@ class ShipmentTeamTest extends TestCase
         $this->postJson($url,$approve)->assertStatus(409);
         $this->get($url)->assertOk()->assertSee('FLOAT_REQUIRED');
     }
+
+    public function test_roster_search_filters_and_member_details_are_scoped(): void
+    {
+        $url = route('shipment.team','partners');
+        $staff = $this->loginUser(0);
+        Staff::create(['user_id'=>$staff->id,'branch_id'=>$this->branch->id,'code'=>701,'responsible_mobile'=>'123456789']);
+        $staff->givePermissionTo(['manage-partners','view-partners']);
+        $other = Branch::create(['name'=>'Remote','email'=>'remote@example.test','code'=>124,'user_id'=>$this->reviewer->id]);
+        $local = $this->loginUser(4);
+        $foreign = $this->loginUser(4);
+        foreach ([$local,$foreign] as $user) {
+            app(MobileAccess::class)->decide($this->admin,$user->id,'agent',[
+                'action'=>'grant','version'=>0,'branch_id'=>$user === $local ? $this->branch->id : $other->id,
+                'partner_organization'=>'Courier <test>',
+            ]+$this->input($user));
+        }
+        $this->actingAs($staff);
+        $draw = $url.'?draw=1&start=0&length=10&order[0][column]=1&order[0][dir]=asc';
+        $this->getJson($draw.'&search[value]='.urlencode($local->email))->assertOk()->assertJsonPath('recordsTotal',1)
+            ->assertJsonPath('recordsFiltered',1)->assertJsonPath('data.0.id',$local->id)
+            ->assertJsonPath('data.0.membership','Courier &lt;test&gt;')->assertDontSee('Float &amp; earnings',false);
+        $this->getJson($draw.'&branch='.$other->id)->assertJsonPath('recordsFiltered',0);
+        $this->getJson($draw.'&status=suspended')->assertJsonPath('recordsFiltered',0);
+        $this->get($url.'?member='.$foreign->id)->assertNotFound();
+        $this->get($url.'?member='.$local->id)->assertOk()->assertSee($local->email)->assertDontSee('Edit partnership');
+        $this->actingAs($this->admin)->getJson($draw)->assertJsonPath('recordsTotal',2);
+        $this->get($url.'?member='.$local->id)->assertOk()->assertSee('Edit partnership');
+    }
 }
