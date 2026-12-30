@@ -20,13 +20,13 @@ final class ShipmentTeamController
         $url = route('shipment.team', $team);
         $can = fn ($action) => $policy->allows($actor, $app, $action);
         abort_unless($can('view'), 403);
-        $adding = $app === 'agent' && ($request->boolean('add') || $request->input('action') === 'lookup');
-        if ($adding) abort_unless($can('create'), 403);
         $branches = $policy->branches($actor)->pluck('name', 'id');
         $ids = $branches->keys();
         $admin = (int) $actor->role === User::ADMIN;
         $email = $target = $driver = $last = null;
         $lookupId = $app === 'driver' && $request->isMethod('get') ? session('driver_lookup') : null;
+        $adding = $lookupId || $request->boolean('add') || $request->input('action') === 'lookup';
+        if ($adding) abort_unless($can('create'), 403);
         if ($request->isMethod('post') || $lookupId) {
             $action = $lookupId ? 'lookup' : $request->validate(['action' => 'required|in:lookup,submit,amend,approve,reject,cancel,edit,suspend,deactivate'])['action'];
             if (in_array($action, ['approve','reject','cancel','edit'], true)) {

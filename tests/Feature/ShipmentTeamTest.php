@@ -121,6 +121,17 @@ class ShipmentTeamTest extends TestCase
         $this->assertDatabaseHas('users',['email'=>$input['email'],'role'=>6]);
     }
 
+    public function test_driver_lookup_is_separate_from_the_approval_roster(): void
+    {
+        $url = route('shipment.team','link-driver');
+        $this->actingAs($this->admin)->get($url)->assertOk()->assertSee('team_members')
+            ->assertSee($url.'?add=1')->assertDontSee('Check account');
+        $this->get($url.'?add=1')->assertOk()->assertSee('Check account')->assertDontSee('team_members');
+        $this->post($url,['action'=>'lookup','email'=>$this->admin->email])
+            ->assertOk()->assertSee('an admin user')->assertDontSee('team_members');
+        $this->assertDatabaseCount('shipment_team_requests',0);
+    }
+
     public function test_duplicate_on_original_create_form_opens_confirmation_without_writing(): void
     {
         $url = route('shipment.team','link-driver');

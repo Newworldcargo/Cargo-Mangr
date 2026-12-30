@@ -24,7 +24,7 @@ final class ShipmentTeamDataTable extends DataTable
         return $this->builder()->setTableId('team_members')->columns($columns)
             ->minifiedAjax($url, "data.branch = $('#team_branch').val(); data.status = $('#team_status').val();")
             ->orderBy(0, 'desc')->responsive(true)->autoWidth(false)
-            ->parameters(['dom'=>'Bfrtip','scrollX'=>true,'processing'=>true,'serverSide'=>true,
+            ->parameters(['dom'=>'Brtip','scrollX'=>true,'processing'=>true,'serverSide'=>true,
                 'buttons'=>array_map(fn ($type) => ['extend'=>$type,'exportOptions'=>['columns'=>'th:not(.not-export)']], $exports)])
             ->addTableClass('align-middle table-row-dashed fs-6 gy-5');
     }
@@ -42,7 +42,7 @@ final class ShipmentTeamDataTable extends DataTable
             ->addSelect('b.name as branch','e.engagement')
             ->selectRaw("COALESCE(e.team_status, CASE WHEN e.granted=1 THEN 'approved' ELSE 'web' END) AS state");
         $members->selectRaw($app === 'agent' ? "COALESCE(e.partner_organization,'Staff agent') AS membership"
-            : "COALESCE(e.engagement,'Driver') AS membership");
+            : "COALESCE(e.engagement,'Not set') AS membership");
         $q = $members->getConnection()->query()->fromSub($members,'roster');
         $total = $q->count();
         if (!empty($args['branch'])) $q->where('branch_id',$args['branch']);

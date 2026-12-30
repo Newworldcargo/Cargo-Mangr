@@ -1,30 +1,23 @@
 @extends('users::adminLte.layouts.master')
-@section('pageTitle', $app === 'driver' ? 'Driver approvals' : ($adding ? 'Add Partner Agent' : 'Agents & Partners'))
+@section('pageTitle', $app === 'driver' ? ($adding ? 'Add driver' : 'Driver approvals') : ($adding ? 'Add Partner Agent' : 'Agents & Partners'))
 @section('content')
 @php
-    $title = $app === 'driver' ? 'Driver approvals' : ($adding ? 'Add Partner Agent' : 'Agents & Partners');
+    $title = $app === 'driver' ? ($adding ? 'Add driver' : 'Driver approvals') : ($adding ? 'Add Partner Agent' : 'Agents & Partners');
     $label = $app === 'driver' ? 'driver' : 'partner';
     $roles = [0 => 'staff', 1 => 'admin', 2 => 'staff', 3 => 'branch', 4 => 'customer', 5 => 'driver', 6 => 'applicant'];
 @endphp
-<div class="{{ $adding || $app === 'driver' ? 'container-fluid py-3' : '' }}">
-    @if($adding || $app === 'driver')
-        <div class="d-flex justify-content-between align-items-center mb-3">
-            <h2>{{ $title }}</h2>
-            @if($adding)<a class="btn btn-light" href="{{ $url }}">Agent &amp; Partner List</a>
-            @else<a class="btn btn-light" href="{{ route('drivers.index') }}">All drivers</a>@endif
-        </div>
+<div class="team-page {{ $adding ? 'team-add mx-auto' : '' }}">
+    @if($adding)
+        <a class="d-inline-block mb-3" href="{{ $url }}"><i class="fas fa-arrow-left me-2"></i>{{ $app === 'driver' ? 'Driver approvals' : 'Agent & Partner List' }}</a>
     @endif
     @if(session('team_message'))<div class="alert alert-success">{{ session('team_message') }}</div>@endif
     @foreach($errors->all() as $error)<div class="alert alert-danger" role="alert">{{ $error }}</div>@endforeach
     @if($adding)
-        <p>Enter the rider’s email to link an existing login or register a new external partner for the Agent app.</p>
-    @endif
-    @if($can('create') && ($adding || $app === 'driver'))
-        @include('users::adminLte.pages.users.team_lookup')
+        @include('users::adminLte.pages.users.team_lookup', ['lookupTitle' => $title])
         @if($email)
             <div class="card"><div class="card-body">
             @if($target)
-                <h4>{{ $target->name }} · {{ $target->email }}</h4>
+                <h4>{{ $target->name }}</h4><p class="text-muted">{{ $target->email }}</p>
                 <p>This person already exists as {{ (int) $target->role === 1 ? 'an admin' : 'a '.($roles[$target->role] ?? 'registered') }} user.</p>
             @endif
             @if($last && $last->granted)
@@ -34,7 +27,7 @@
             @else
                 <h5>{{ $target ? "Would you like to add them as a $label?" : "Create a new $label account for $email?" }}</h5>
                 <p>Another authorized reviewer must approve this request. Existing passwords and admin permissions stay unchanged.</p>
-                <form action="{{ $url }}" method="post">
+                <form class="team-request" action="{{ $url }}" method="post">
                     @csrf
                     <input type="hidden" name="user_id" value="{{ $target?->id ?? 0 }}">
                     <input type="hidden" name="email" value="{{ $email }}">
@@ -55,10 +48,11 @@
                     @if($app === 'driver')
                     <label class="d-block">Driver engagement
                         <select name="engagement" class="form-control" required>
-                            <option value="external">External · float plan required before going online</option>
-                            <option value="internal">Internal · float exempt</option>
+                            <option value="external">External</option>
+                            <option value="internal">Internal</option>
                         </select>
                     </label>
+                        <p class="small text-muted">External drivers need a float plan to go online. Internal drivers are exempt.</p>
                     @else
                         <p>External partners need approved float terms before going online.</p>
                     @endif
@@ -124,7 +118,7 @@
             @endif
             </div>
         </div>
-    @endif
+    @else
     @include('users::adminLte.pages.users.team_table')
     @if($pending->total())
     <div class="card" id="team-pending">
@@ -171,6 +165,24 @@
         </div>
     </div>
     @endif
+    @endif
     @endunless
 </div>
 @endsection
+
+@if($adding || isset($member))
+@section('styles')
+<style>
+    .team-add { max-width: 760px; }
+    .team-page .card-body { overflow-wrap: anywhere; }
+    .team-page label { margin-bottom: 1rem; font-weight: 600; }
+    .team-page .form-control { margin-top: .35rem; font-weight: 400; }
+    .team-page summary { cursor: pointer; padding: .8rem 0; font-weight: 600; }
+    .team-page .btn { margin-block: .25rem; }
+    @media(max-width: 575px) {
+        .team-page .card-body { padding: 1.15rem; }
+        .team-page label, .team-add .btn { width: 100%; }
+    }
+</style>
+@endsection
+@endif

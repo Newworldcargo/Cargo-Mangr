@@ -390,6 +390,7 @@ $user_role == $driver)
 @php
     $teamPolicy = app(\Modules\Users\Services\ShipmentTeam::class);
     $showPartners = $teamPolicy->allows(auth()->user(), 'agent', 'view');
+    $onDriverApprovals = request()->routeIs('shipment.team') && request()->route('team') === 'link-driver';
     $onPartners = request()->routeIs('shipment.team') && request()->route('team') === 'partners'
         || request()->routeIs('shipment.float') && request()->query('app') === 'agent';
     $addingPartner = $onPartners && (request()->boolean('add') || request()->input('action') === 'lookup');
@@ -531,9 +532,9 @@ $user_role == $branch)
         $user_role == $branch)
 
         <li
-            class="nav-item {{ active_uri('drivers', ['class_name' => 'show']) }}  {{ areActiveRoutes(['drivers.index', 'drivers.create', 'drivers'], 'menu-is-opening menu-open active') }}">
+            class="nav-item {{ active_uri('drivers', ['class_name' => 'show']) }}  {{ $onDriverApprovals ? 'menu-open active' : areActiveRoutes(['drivers.index', 'drivers.create', 'drivers'], 'menu-is-opening menu-open active') }}">
             <a href="#"
-                class="nav-link {{ areActiveRoutes(['drivers.index', 'drivers.create', 'drivers'], 'menu-is-opening menu-open active') }}">
+                class="nav-link {{ $onDriverApprovals ? 'menu-open active' : areActiveRoutes(['drivers.index', 'drivers.create', 'drivers'], 'menu-is-opening menu-open active') }}">
                 <i class="fas fa-people-carry"></i>
                 <p>
                     {{ __('cargo::view.drivers') }}
@@ -550,6 +551,15 @@ $user_role == $branch)
                     <a href="{{ fr_route('drivers.index') }}" class="nav-link {{ areActiveRoutes(['drivers.index']) }}">
                         <i class="fas fa-list fa-fw"></i>
                         <p>{{ __('cargo::view.driver_list') }}</p>
+                    </a>
+                </li>
+                @endif
+
+                @if($teamPolicy->allows(auth()->user(), 'driver', 'view'))
+                <li class="nav-item">
+                    <a href="{{ route('shipment.team', 'link-driver') }}" class="nav-link {{ $onDriverApprovals ? 'active' : '' }}">
+                        <i class="fas fa-user-check fa-fw"></i>
+                        <p>Driver approvals</p>
                     </a>
                 </li>
                 @endif
