@@ -95,9 +95,12 @@ class ShipmentTeamTest extends TestCase
         $this->actingAs($staff)->postJson($url,$input)->assertForbidden();
         $this->postJson(route('drivers.store'),[])->assertForbidden();
         $staff->givePermissionTo(['manage-partners','view-partners']);
-        $this->get($url)->assertOk();
+        $this->get($url)->assertOk()->assertDontSee('Add Partner Agent');
+        $this->get($url.'?add=1')->assertForbidden();
         $this->postJson($url,$input)->assertForbidden();
         $staff->givePermissionTo('create-partners');
+        $this->get($url.'?add=1')->assertOk()->assertSee('Add Partner Agent')->assertSee('Check account')
+            ->assertDontSee('Pending approval (');
         $this->postJson($url,['branch_id'=>98765]+$input)->assertForbidden();
         $this->postJson($url,$this->input($this->admin))->assertForbidden();
         $this->post($url,$input)->assertRedirect();

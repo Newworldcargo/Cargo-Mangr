@@ -387,16 +387,23 @@ $user_role == $driver)
 </li>
 @endif
 
+@php
+    $teamPolicy = app(\Modules\Users\Services\ShipmentTeam::class);
+    $showPartners = $teamPolicy->allows(auth()->user(), 'agent', 'view');
+    $onPartners = request()->routeIs('shipment.team') && request()->route('team') === 'partners'
+        || request()->routeIs('shipment.float') && request()->query('app') === 'agent';
+    $addingPartner = $onPartners && (request()->boolean('add') || request()->input('action') === 'lookup');
+@endphp
 @if (auth()->user()->can('manage-branches') ||
 auth()->user()->can('manage-customers') ||
-auth()->user()->can('manage-partners') ||
+$showPartners ||
 auth()->user()->can('manage-drivers') ||
 $user_role == $admin ||
 $user_role == $branch)
 <li
-    class="nav-item {{ active_uri('shipment-team', ['class_name' => 'show']) }} {{ areActiveRoutes(['branches','branches.create','branches.index','branches','clients.index','clients.create','clients','drivers.index','drivers.create','drivers','shipment-team'],'menu-is-opening menu-open active') }}">
+    class="nav-item {{ active_uri('shipment-team', ['class_name' => 'show']) }} {{ areActiveRoutes(['branches','branches.create','branches.index','branches','clients.index','clients.create','clients','drivers.index','drivers.create','drivers','shipment-team','shipment.team','shipment.float'],'menu-is-opening menu-open active') }}">
     <a href="#"
-        class="nav-link {{ areActiveRoutes(['branches','branches.create','branches.index','branches','clients.index','clients.create','clients','drivers.index','drivers.create','drivers','shipment-team'],'menu-is-opening menu-open active') }}">
+        class="nav-link {{ areActiveRoutes(['branches','branches.create','branches.index','branches','clients.index','clients.create','clients','drivers.index','drivers.create','drivers','shipment-team','shipment.team','shipment.float'],'menu-is-opening menu-open active') }}">
         <i class="fas fa-users"></i>
         <p>
             {{ __('cargo::view.shipment_team') }}
@@ -494,11 +501,28 @@ $user_role == $branch)
         </li>
         @endif
 
-        @if(app(\Modules\Users\Services\ShipmentTeam::class)->allows(auth()->user(), 'agent', 'view'))
-        <li class="nav-item">
-            <a href="{{ route('shipment.team', 'partners') }}" class="nav-link {{ request()->is('*/shipment-team/partners') ? 'active' : '' }}">
-                <i class="fas fa-handshake"></i> <p>Agents &amp; Partners</p>
+        @if($showPartners)
+        <li class="nav-item {{ $onPartners ? 'menu-open' : '' }}">
+            <a href="#" class="nav-link {{ $onPartners ? 'active' : '' }}">
+                <i class="fas fa-motorcycle fa-fw"></i>
+                <p>Agents &amp; Partners <i class="right fas fa-angle-left"></i></p>
             </a>
+            <ul class="nav nav-treeview">
+                <li class="nav-item">
+                    <a href="{{ route('shipment.team', 'partners') }}" class="nav-link {{ $onPartners && !$addingPartner ? 'active' : '' }}">
+                        <i class="fas fa-list fa-fw"></i>
+                        <p>Agent &amp; Partner List</p>
+                    </a>
+                </li>
+                @if($teamPolicy->allows(auth()->user(), 'agent', 'create'))
+                <li class="nav-item">
+                    <a href="{{ route('shipment.team', ['team'=>'partners','add'=>1]) }}" class="nav-link {{ $addingPartner ? 'active' : '' }}">
+                        <i class="fas fa-plus fa-fw"></i>
+                        <p>Add Partner Agent</p>
+                    </a>
+                </li>
+                @endif
+            </ul>
         </li>
         @endif
         <!-- Driver Menu -->

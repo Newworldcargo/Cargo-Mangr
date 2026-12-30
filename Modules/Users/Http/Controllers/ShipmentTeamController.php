@@ -19,6 +19,8 @@ final class ShipmentTeamController
         $url = route('shipment.team', $team);
         $can = fn ($action) => $policy->allows($actor, $app, $action);
         abort_unless($can('view'), 403);
+        $adding = $app === 'agent' && ($request->boolean('add') || $request->input('action') === 'lookup');
+        if ($adding) abort_unless($can('create'), 403);
         $branches = $policy->branches($actor)->pluck('name', 'id');
         $ids = $branches->keys();
         $admin = (int) $actor->role === User::ADMIN;
@@ -55,6 +57,11 @@ final class ShipmentTeamController
                 return redirect($url)->with('team_message', 'Pending review by another authorized user.');
             }
         }
+        if ($adding) {
+            return response()->view('users::adminLte.pages.users.shipment_team',
+                compact('team','app','url','branches','target','driver','email','last','can','actor','adding'))
+                ->header('Cache-Control', 'private, no-store');
+        }
         $pending = DB::table('shipment_team_requests as r')->leftJoin('users as u', 'u.id', '=', 'r.user_id')
             ->where('r.app', $app)->where('r.status', 'pending')->whereIn('r.branch_id', $ids)
             ->when(!$admin, fn ($q) => $q->where(fn ($q) => $q->whereNull('u.role')->orWhere('u.role','!=',1)))
@@ -81,7 +88,7 @@ final class ShipmentTeamController
         $members = $members->addSelect('u.id','u.name','u.email','u.role','e.id as version','e.granted','e.team_status')
             ->orderBy('u.name')->orderBy('u.id')->paginate(20);
         return response()->view('users::adminLte.pages.users.shipment_team',
-            compact('team','app','url','branches','target','driver','email','last','pending','members','can','actor'))
+            compact('team','app','url','branches','target','driver','email','last','pending','members','can','actor','adding'))
             ->header('Cache-Control', 'private, no-store');
     }
 }

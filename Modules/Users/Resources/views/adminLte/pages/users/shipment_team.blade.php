@@ -1,18 +1,26 @@
 @extends('users::adminLte.layouts.master')
-@section('pageTitle', $app === 'driver' ? 'Driver approvals' : 'Agents & Partners')
+@section('pageTitle', $app === 'driver' ? 'Driver approvals' : ($adding ? 'Add Partner Agent' : 'Agents & Partners'))
 @section('content')
 @php
-    $title = $app === 'driver' ? 'Driver approvals' : 'Agents & Partners';
+    $title = $app === 'driver' ? 'Driver approvals' : ($adding ? 'Add Partner Agent' : 'Agents & Partners');
     $label = $app === 'driver' ? 'driver' : 'partner';
     $roles = [0 => 'staff', 1 => 'admin', 2 => 'staff', 3 => 'branch', 4 => 'customer', 5 => 'driver', 6 => 'applicant'];
 @endphp
 <div class="container-fluid py-3">
     <div class="d-flex justify-content-between align-items-center mb-3">
         <h2>{{ $title }}</h2>
+        @if($adding)
+            <a class="btn btn-light" href="{{ $url }}">Agent &amp; Partner List</a>
+        @elseif($app === 'agent' && $can('create'))
+            <a class="btn btn-primary" href="{{ route('shipment.team', ['team'=>'partners','add'=>1]) }}">Add Partner Agent</a>
+        @endif
         @if($app === 'driver')<a class="btn btn-light" href="{{ route('drivers.index') }}">All drivers</a>@endif
     </div>
     @if(session('team_message'))<div class="alert alert-success">{{ session('team_message') }}</div>@endif
     @foreach($errors->all() as $error)<div class="alert alert-danger" role="alert">{{ $error }}</div>@endforeach
+    @if($adding)
+        <p>Enter the rider’s email to link an existing login or register a new external partner for the Agent app.</p>
+    @endif
     @if($can('create'))
         @include('users::adminLte.pages.users.team_lookup')
         @if($email)
@@ -73,6 +81,7 @@
             </div></div>
         @endif
     @endif
+    @unless($adding)
     <div class="card">
         <div class="card-header"><h3 class="card-title">Pending approval ({{ $pending->total() }})</h3></div>
         <div class="card-body">
@@ -177,5 +186,6 @@
         </div>
         <div class="card-footer">To restore access, look up the email and request approval again. {{ $members->links() }}</div>
     </div>
+    @endunless
 </div>
 @endsection
