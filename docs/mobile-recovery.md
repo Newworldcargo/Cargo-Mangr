@@ -22,7 +22,7 @@ Use a private terminal. The password prompt hides input and the runner keeps cre
 
 ## Password reset
 
-Only run `--otp-reset` with an explicit request to change the selected login's password. Choose one app. The command needs the current password, explicit confirmation, a new password and the code delivered to the configured QA inbox. A successful reset affects **every app sharing this login** and invalidates earlier sessions. The runner checks replay rejection, old credentials, the new login and logout. No password is saved. If the run stops after the server accepts the reset, the new password is already in effect.
+Only run `--otp-reset` with an explicit request to change the selected login's password. Choose one app. The command needs the current password, explicit confirmation, a new password and the code delivered to the enrolled account email. A successful reset affects **every app sharing this login** and invalidates earlier sessions. The runner checks replay rejection, old credentials, the new login and logout. No password is saved. If the run stops after the server accepts the reset, the new password is already in effect.
 
 ## Nginx
 

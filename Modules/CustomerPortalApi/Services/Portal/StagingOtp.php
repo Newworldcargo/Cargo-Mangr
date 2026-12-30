@@ -31,7 +31,6 @@ final class StagingOtp
     {
         $s = config('mobile_staging.smtp', []);
         if (!app()->environment('staging') ||
-            !filter_var($s['to'] ?? '', FILTER_VALIDATE_EMAIL) ||
             !filter_var($s['from'] ?? '', FILTER_VALIDATE_EMAIL) ||
             !filter_var($s['host'] ?? '', FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) ||
             !in_array($s['port'] ?? 0, [465, 587], true) ||
@@ -41,21 +40,29 @@ final class StagingOtp
         return $s;
     }
 
-    public static function deliver(User $user, string $code, string $purpose): void
+    public static function message(User $user, string $code, string $purpose): \Swift_Message
     {
         if (!self::approved($user) || !preg_match('/^[0-9]{6}$/D', $code) ||
             !in_array($purpose, ['password reset', 'account verification', 'application verification'], true)) {
             throw new RuntimeException('Staging OTP recipient denied.');
         }
+        // approved() binds the database user ID to this exact account email.
+        $from = self::settings()['from'];
+        return (new \Swift_Message('New World Cargo '.$purpose.' code'))
+            ->setFrom([$from => 'New World Cargo'])
+            ->setTo([$user->email])
+            ->setBody("Your New World Cargo {$purpose} code is {$code}.\n\nIt expires in 10 minutes. Do not share it with anyone.\n\nIf you didn't request this code, you can ignore this email.");
+    }
+
+    public static function deliver(User $user, string $code, string $purpose): void
+    {
+        $message = self::message($user, $code, $purpose);
         $s = self::settings();
         $transport = new \Swift_SmtpTransport($s['host'], $s['port'], $s['port'] === 465 ? 'ssl' : 'tls');
         $transport->setUsername($s['username'])->setPassword($s['password'])->setTimeout(10);
-        // Only this fixed QA mailbox receives codes. No request or user data sets the recipient.
-        $message = (new \Swift_Message('NWC staging '.$purpose))
-            ->setFrom([$s['from'] => 'NWC Staging'])->setTo([$s['to']])
-            ->setBody("Your NWC staging {$purpose} code is {$code}.\nIt expires in 10 minutes. Do not share it.");
         if ((new \Swift_Mailer($transport))->send($message) !== 1) {
             throw new RuntimeException('Staging SMTP did not accept the message.');
         }
+        \Illuminate\Support\Facades\Log::info('OTP accepted by SMTP', ['purpose' => $purpose]);
     }
 }

@@ -325,7 +325,7 @@ def otp_reset(role, account):
         require(request(auth+'logout',{},token,csrf)[0]==204,'Logout failed.')
         status,body,_=request(me,token=token)
         require(status==401 and isinstance(body,dict),'Token remained usable after logout.')
-    print('This sends a code to the QA inbox and changes the shared staging password for every app.')
+    print('This sends a code to the account email and changes the shared staging password for every app.')
     require(input('Type RESET '+role+' to proceed: ')=='RESET '+role,'Cancelled.')
     old=account['password']
     new=secret('New unique staging test password (12-64 ASCII characters): ')
@@ -339,7 +339,7 @@ def otp_reset(role, account):
         identifier={'identifier':account['email']}
         status,resp,_=request(auth+'password/forgot',identifier)
         require(status==200 and isinstance(resp,dict),'OTP request HTTP '+str(status))
-        otp=secret('Enter the six-digit code from the QA inbox within 10 minutes: ')
+        otp=secret('Enter the six-digit code from the account email within 10 minutes: ')
         require(re.fullmatch('[0-9]{6}',otp),'Expected six digits.')
         body=dict(identifier,code=otp,password=new,password_confirmation=new)
         status,response,_=request(auth+'password/reset',body)

@@ -1,6 +1,6 @@
 <?php
 
-// Explicit synthetic account approval. Empty lists deny all access.
+// Explicit database account approval. Empty lists deny all access.
 return [
     'verify' => [
         'account' => env('NWC_STAGING_VERIFY_ACCOUNT'),
@@ -11,7 +11,6 @@ return [
     'application_invites' => json_decode((string) env('NWC_STAGING_APPLICATION_INVITES', '{}'), true) ?: [],
     'otp_users' => json_decode((string) env('NWC_STAGING_OTP_USERS', '{}'), true) ?: [],
     'smtp' => [
-        'to' => env('NWC_STAGING_OTP_TO'),
         'from' => env('NWC_STAGING_OTP_FROM'),
         'host' => env('NWC_STAGING_OTP_HOST'),
         'port' => (int) env('NWC_STAGING_OTP_PORT', 587),

@@ -9,11 +9,10 @@ use Modules\CustomerPortalApi\Services\Portal\StagingOtp;
 
 class ApplicantEmail
 {
-    // Staging confirms control of the QA inbox only. Never mark the user's phone
-    // or the copied account's email verified through this channel.
+    // Scope proof to the current account address and invalidate earlier redirected codes.
     public static function binding(User $user): string
     {
-        return hash_hmac('sha256', json_encode([$user->id, $user->email, config('mobile_staging.smtp.to')]),
+        return hash_hmac('sha256', json_encode(['account-email-v2', $user->id, $user->email]),
             config('app.key'));
     }
 

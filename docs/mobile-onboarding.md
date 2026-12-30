@@ -7,7 +7,7 @@ Each app uses its own base path. Use `/api/v1/mobile/driver/onboarding` in Drive
 | Request | Fields | Result |
 | --- | --- | --- |
 | POST /session | identifier, password | A verified existing login can apply even without an app grant. Admin and branch identities are excluded. |
-| POST /email/send | None | Sends a code to the staging QA inbox, HTTP 204 |
+| POST /email/send | None | Sends a code to the enrolled account email, HTTP 204 |
 | POST /email/check | code | Confirms inbox access for this application session, HTTP 204 |
 | POST /phone/send | phone | Sends a verification code to the configured QA phone for this user, HTTP 204 |
 | POST /phone/check | phone, code | Verifies the applicant phone for this application session, HTTP 204 |
@@ -29,7 +29,7 @@ The staging Customer API and onboarding sessions require an enrolled database id
 
 ## Verify a self-service application
 
-Read verification_channels from GET /application. Choose **one** available channel. Use email when SMS is unavailable. For email, POST /email/send with an empty JSON object followed by POST /email/check with code as a six-digit string. The application session and app must match. Allow one minute between sends. Codes expire in ten minutes or after five incorrect attempts. Save or submit in the same session. Email confirmation records access to the configured QA inbox only. The server leaves the login email verification date and phone verification status unchanged.
+Read verification_channels from GET /application. Choose **one** available channel. Use email when SMS is unavailable. For email, POST /email/send with an empty JSON object followed by POST /email/check with code as a six-digit string. The application session and app must match. Allow one minute between sends. Codes expire in ten minutes or after five incorrect attempts. Save or submit in the same session. Email confirmation records access to the enrolled account email only. The server leaves the login email verification date and phone verification status unchanged.
 
 Approval remains a separate admin decision. A verified contact does not grant app access. The applicant must still provide a valid phone number. Direct admin grants do not send a code.
 
@@ -92,7 +92,7 @@ Top administrators use **Users → App access → Review mobile applications**. 
 ## Staging deployment
 
 1. Back up staging and inspect migration status. Confirm that the staging device grants migration and the five 2026_12_30 migrations ran in order. Refresh configuration and route caches. Use a persistent shared cache.
-2. Enroll the intended staging logins and configure the dedicated NWC_STAGING_OTP_* settings. The approved QA inbox receives staging application and recovery codes. Use separate database grants for each operational app. Leave NWC_STAGING_AGENT_USER_IDS and NWC_STAGING_DRIVER_USER_IDS empty for database-only access.
+2. Enroll the intended staging logins and configure the dedicated NWC_STAGING_OTP_* settings. Each enrolled account receives codes at its registered email. Use separate database grants for each operational app. Leave NWC_STAGING_AGENT_USER_IDS and NWC_STAGING_DRIVER_USER_IDS empty for database-only access.
 3. SMS is optional. To enable it use a dedicated [Twilio Verify service](https://www.twilio.com/docs/verify/api/verification-check) and set NWC_STAGING_VERIFY_ACCOUNT, NWC_STAGING_VERIFY_TOKEN and NWC_STAGING_VERIFY_SERVICE in staging only. Set NWC_STAGING_VERIFY_RECIPIENTS to a JSON object mapping user IDs to their approved international test phone numbers. Keep debug disabled.
 4. Exempt only the listed methods and paths on the staging hostname. Keep unknown routes, registration, and the admin dashboard protected. Never embed staging Basic Auth credentials in apps.
 5. Run scripts/identity-regression.sh and scripts/identity-regression.sh --full in a disposable checkout. Never put personal credentials into automated account reset fixtures. Test self-service applications using an enrolled account without an active grant. Use synthetic evidence for file uploads. Do not enable staging routes in production.

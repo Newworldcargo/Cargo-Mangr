@@ -11,8 +11,7 @@ class PortalPasswordChallenge
     private function key(User $user): string
     {
         if (!app()->environment('staging')) return 'portal-password-challenge:'.$user->id;
-        return 'staging-recovery:'.$user->id.':'.hash('sha256',
-            strtolower($user->email).'|'.config('mobile_staging.smtp.to'));
+        return 'staging-account-recovery:v2:'.$user->id.':'.hash('sha256', strtolower($user->email));
     }
 
     protected function sendStaging(User $user, string $code): void
