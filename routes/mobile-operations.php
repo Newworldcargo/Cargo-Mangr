@@ -3,6 +3,8 @@
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1/mobile')->middleware('throttle:90,1,mobile-operations')->group(function () {
+    Route::post('{role}/realtime/token', 'Api\MobileOperationsController@ticket')
+        ->where('role', 'customer|agent|driver')->middleware('throttle:15,1,mobile-ticket');
     Route::get('customer/dashboard', 'Api\MobileOperationsController@customerDashboard');
     Route::post('customer/assignments/{assignment}/confirm', 'Api\MobileOperationsController@confirm')
         ->where('assignment', '[1-9][0-9]{0,17}');

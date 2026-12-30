@@ -1,0 +1,12 @@
+[Unit]
+Description=NWC staging local publication socket
+
+[Socket]
+ListenStream=/run/nwc-staging-publish.sock
+SocketUser=root
+SocketGroup=nwc-staging
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

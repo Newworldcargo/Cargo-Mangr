@@ -1,0 +1,14 @@
+[Unit]
+Description=NWC staging private Centrifugo API socket
+After=nwc-staging-realtime.service
+Wants=nwc-staging-realtime.service
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:18901
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+IPAddressDeny=any
+IPAddressAllow=localhost

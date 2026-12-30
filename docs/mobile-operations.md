@@ -1,6 +1,6 @@
 # Mobile operations on staging
 
-[OpenAPI contract for all nine operational paths](mobile-operations.openapi.yaml)
+[OpenAPI contract for all ten operational paths](mobile-operations.openapi.yaml)
 
 The backend contracts below follow the dashboard notes in [Agent](https://github.com/Greenwebb/ncw-agents/blob/7f3ae65fac78adc58b29f1a04353860e1ca61c50/docs/dashboard-integration.md), [Driver](https://github.com/Greenwebb/nwc-driver/blob/3255d265439a1eb7ee243505599863d6c0d907bb/docs/dashboard-integration.md) and [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/blob/2630c583b5e6a7aa63f234e1f90d796d25aafa2e/docs/dashboard-integration.md). The published Agent and Driver builds still need adapters for the new endpoints. No changes to their existing login or session schemas are required.
 
@@ -8,7 +8,7 @@ The backend contracts below follow the dashboard notes in [Agent](https://github
 
 Use https://staging.newworldcargo.com/api/v1 with JSON, Accept application/json, X-NWC-Mobile-Client 1 and the bearer token for the current app. [Authentication details](mobile-auth-backend.md). Send X-CSRF-Token from the native Customer session on Customer writes. Requests return a data envelope. On 401 or 403 immediately clear operational data. Do not retain destinations across logouts or account switches. Re-read after 404 or 409. Correct invalid fields or references on 422. Respect Retry-After on 429.
 
-Use REST on foreground, resume and after writes. Poll activity every 30 seconds in the foreground with jitter and backoff. Refresh assignments and dashboard on changes, resume and offer expiry. No client currently needs a persistent socket or background GPS. This is an in-app feed. No APNs, FCM, emergency dispatch or background alert delivery is implied.
+Use the [private WebSocket connection](mobile-realtime.md) for foreground refresh signals. REST is authoritative. Read on login, resume, reconnect, expiry and after writes. Without a socket, poll activity every 30 seconds in the foreground with jitter and backoff. No APNs, FCM, emergency dispatch or background alert delivery is implied.
 
 ## Agent and Driver
 

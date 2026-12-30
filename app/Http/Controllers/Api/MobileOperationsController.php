@@ -7,7 +7,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Modules\Cargo\Entities\{OnlineBookingRequest, Shipment};
-use Modules\Cargo\Services\Mobile\{Dispatch, Operator, Workboard};
+use Modules\Cargo\Services\Mobile\{Dispatch, Operator, Realtime, Workboard};
 use Modules\CustomerPortalApi\Models\StagingCustomerCredential;
 use Modules\CustomerPortalApi\Services\Portal\{PortalBffService, PortalCustomerAccess, StagingDeviceGrant, StagingOtp};
 
@@ -20,6 +20,11 @@ final class MobileOperationsController
     private function response(array $data): JsonResponse
     {
         return response()->json(['data' => $data])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function ticket(Request $request, string $role, Realtime $realtime): JsonResponse
+    {
+        return $this->response($realtime->ticket($request, $role));
     }
 
     public function dashboard(Request $request, string $role): JsonResponse

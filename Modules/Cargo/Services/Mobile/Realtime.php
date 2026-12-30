@@ -1,0 +1,121 @@
+<?php
+
+namespace Modules\Cargo\Services\Mobile;
+
+use App\Models\User;
+use Firebase\JWT\JWT;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Modules\CustomerPortalApi\Services\Portal\{PortalBffService, PortalCustomerAccess, StagingDeviceGrant, StagingOtp};
+use Modules\Users\Services\MobileAccess;
+
+final class Realtime
+{
+    const TTL = 300;
+    const GATEWAY = 'wss://staging.newworldcargo.com/connection/websocket';
+
+    public function enabled(): bool
+    {
+        return StagingDeviceGrant::enabled() && !config('app.debug')
+            && strlen(config('mobile_realtime.secret')) >= 32 && strlen(config('mobile_realtime.key')) >= 32;
+    }
+
+    private function channel(object $device): string
+    {
+        return 'nwc.'.hash_hmac('sha256', $device->role.'|'.$device->device_hash, config('mobile_realtime.secret'));
+    }
+
+    public function ticket(Request $request, string $role): array
+    {
+        abort_unless(StagingDeviceGrant::enabled(), 404);
+        $device = StagingDeviceGrant::lookup($role, (string) $request->bearerToken());
+        abort_unless($device, 401);
+        if ($role === 'customer') {
+            $portal = app(PortalBffService::class);
+            $user = $portal->authenticateMobileToken($request);
+            abort_unless($user && $user->verified && StagingOtp::customer($user)
+                && StagingDeviceGrant::matches($device, $user), 401);
+            abort_unless($portal->validMobileCsrf($request), 419);
+        } else {
+            Operator::session($request, $role);
+        }
+        abort_unless($this->enabled(), 503, 'Use REST polling.');
+        $channel = $this->channel($device);
+        $now = time();
+        $token = JWT::encode([
+            'iat' => $now, 'exp' => $now + self::TTL, 'iss' => 'nwc-staging',
+            'aud' => 'nwc-mobile', 'sub' => $channel, 'channels' => [$channel],
+        ], config('mobile_realtime.secret'), 'HS256');
+        return ['url' => self::GATEWAY, 'token' => $token, 'expiresIn' => self::TTL];
+    }
+
+    private function channels(string $role, int $id, ?int $client = null): array
+    {
+        if ($role === 'customer') {
+            $user = User::find($id);
+            if (!$user || !$user->verified || !StagingOtp::customer($user)
+                || app(PortalCustomerAccess::class)->clientFor($user)?->id != $client) return [];
+        } else {
+            $grant = DB::table('mobile_access_events')->where('app', $role)->find($id);
+            if (!$grant) return [];
+            $user = User::find($grant->user_id);
+            if (app(MobileAccess::class)->version($user, $role) !== $id) return [];
+        }
+        return DB::table('staging_mobile_grants')->where('role', $role)->where('user_id', $user->id)
+            ->where('password_binding', hash('sha256', $user->password))
+            ->when($role !== 'customer', fn ($q) => $q->where('access_version', $id))
+            ->when($role === 'customer', fn ($q) => $q->whereIn('portal_session_id',
+                DB::table('customer_portal_bff_sessions')->where('user_id', $user->id)->whereNull('revoked_at')->select('id')))
+            ->get(['device_hash', 'role'])->map(fn ($d) => $this->channel($d))->all();
+    }
+
+    /** Coalesce committed changes. No shipment, account, event or location data leaves Laravel. */
+    public function relay(): int
+    {
+        if (!$this->enabled()) throw new \RuntimeException('Realtime unavailable');
+        $events = DB::table('mobile_dispatch_events as e')
+            ->join('mobile_assignments as a', 'a.id', '=', 'e.assignment_id')
+            ->whereNull('e.relayed_at')->orderBy('e.id')->limit(100)
+            ->get(['e.id','e.state','e.revision','a.agent_grant','a.driver_grant','a.customer_id','a.client_id']);
+        $availability = DB::table('mobile_availability as v')
+            ->join('mobile_access_events as g', 'g.id', '=', 'v.grant_id')
+            ->whereNull('v.relayed_at')->limit(100)->get(['g.app','v.grant_id','v.revision']);
+        $targets = [];
+        foreach ($events as $e) {
+            $targets['agent'][$e->agent_grant] = null;
+            if ($e->state !== 'agent_offer' && $e->revision > 1) $targets['driver'][$e->driver_grant] = null;
+            if (in_array($e->state, ['in_transit','awaiting_customer','delivered'], true)) {
+                $targets['customer'][$e->customer_id] = $e->client_id;
+            }
+        }
+        foreach ($availability as $v) $targets[$v->app][$v->grant_id] = null;
+        $channels = [];
+        foreach ($targets as $role => $ids) {
+            foreach ($ids as $id => $client) {
+                array_push($channels, ...$this->channels($role, $id, $client));
+            }
+        }
+        foreach (array_chunk(array_unique($channels), 100) as $batch) {
+            $response = Http::withHeaders(['X-API-Key' => config('mobile_realtime.key')])
+                ->withOptions(['allow_redirects' => false, 'proxy' => '', 'curl' => [
+                    CURLOPT_UNIX_SOCKET_PATH => '/run/nwc-staging-publish.sock',
+                ]])->timeout(3)->post('http://localhost/api/broadcast', [
+                    'channels' => $batch, 'data' => ['type' => 'refresh'],
+                ]);
+            $replies = $response->json('result.responses');
+            if (!$response->successful() || !is_array($replies) || count($replies) !== count($batch)
+                || collect($replies)->contains(fn ($item) => isset($item['error']))) {
+                throw new \RuntimeException('Gateway did not acknowledge publication');
+            }
+        }
+        if ($events->isNotEmpty()) {
+            DB::table('mobile_dispatch_events')->whereIn('id', $events->pluck('id'))->update(['relayed_at' => now()]);
+        }
+        foreach ($availability as $v) {
+            DB::table('mobile_availability')->where('grant_id', $v->grant_id)->where('revision', $v->revision)
+                ->update(['relayed_at' => now()]);
+        }
+        return $events->count() + $availability->count();
+    }
+}

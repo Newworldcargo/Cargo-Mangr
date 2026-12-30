@@ -1,12 +1,56 @@
 openapi: 3.0.3
 info:
   title: Newworld Cargo staging mobile operations
-  version: 1.0.0
+  version: 1.1.0
 servers:
 - url: https://staging.newworldcargo.com/api/v1/mobile
 security:
 - device: []
 paths:
+  /{role}/realtime/token:
+    post:
+      operationId: realtimeTicket
+      description: Issue a private Centrifugo connection token for the existing mobile session.
+      parameters:
+      - in: path
+        name: role
+        required: true
+        schema:
+          type: string
+          enum: [customer, agent, driver]
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema:
+          type: string
+          enum: ['1']
+      - in: header
+        name: X-CSRF-Token
+        description: Required on Customer requests.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: A short-lived device ticket. Keep in memory.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [url, token, expiresIn]
+                    properties:
+                      url:
+                        type: string
+                        format: uri
+                      token:
+                        type: string
+                      expiresIn:
+                        type: integer
+        default:
+          description: 401 or 403 clear session, 419 refresh Customer CSRF, 429 back off, 503 use REST polling.
   /{role}/dashboard:
     get:
       operationId: dashboard

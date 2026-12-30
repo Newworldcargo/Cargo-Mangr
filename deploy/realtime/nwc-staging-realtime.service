@@ -1,0 +1,23 @@
+[Unit]
+Description=NWC staging private Centrifugo gateway
+After=network.target
+
+[Service]
+DynamicUser=yes
+LoadCredential=gateway.json:/etc/nwc-staging-realtime/centrifugo.json
+ExecStart=/usr/local/lib/nwc-staging/centrifugo -c %d/gateway.json
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=4096
+MemoryMax=192M
+CPUQuota=40%
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

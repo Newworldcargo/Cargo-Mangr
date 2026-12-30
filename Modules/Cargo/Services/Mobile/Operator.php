@@ -52,7 +52,7 @@ final class Operator
         if ($old['revision'] === $revision + 1 && $old['available'] === $available) return $old;
         abort_unless($old['revision'] === $revision, 409, 'Refresh availability.');
         DB::table('mobile_availability')->updateOrInsert(['grant_id' => $this->grant->id],
-            ['available' => $available, 'revision' => $revision + 1, 'updated_at' => now()]);
+            ['available' => $available, 'relayed_at' => null, 'revision' => $revision + 1, 'updated_at' => now()]);
         return $this->availability();
     }
 }

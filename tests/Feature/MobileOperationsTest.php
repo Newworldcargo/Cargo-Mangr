@@ -3,6 +3,9 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use Firebase\JWT\{JWT, Key};
+use Illuminate\Support\Facades\Http;
+use Modules\Cargo\Services\Mobile\Realtime;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Modules\Cargo\Entities\{Branch, Client, Country, Driver, OnlineBookingRequest, Shipment, State};
@@ -222,5 +225,86 @@ class MobileOperationsTest extends TestCase
             $this->withToken($this->tokens['customer'])->getJson('/api/v1/'.$path)->assertOk();
             $this->withToken($this->tokens['driver'])->getJson('/api/v1/'.$path)->assertUnauthorized();
         }
+    }
+    private function configureRealtime(): void
+    {
+        config(['mobile_realtime.secret' => bin2hex(random_bytes(32)), 'mobile_realtime.key' => bin2hex(random_bytes(32))]);
+    }
+
+    private function ticketChannel(string $role): string
+    {
+        $response = $this->send($role, 'POST', 'realtime/token', ['channel' => 'untrusted'])->assertOk()
+            ->assertJsonPath('data.expiresIn', 300)->assertJsonPath('data.url', Realtime::GATEWAY);
+        $claims = JWT::decode($response->json('data.token'), new Key(config('mobile_realtime.secret'), 'HS256'));
+        $this->assertSame([$claims->sub], $claims->channels);
+        $this->assertMatchesRegularExpression('/^nwc\.[0-9a-f]{64}$/', $claims->sub);
+        $this->assertSame('nwc-mobile', $claims->aud);
+        $this->assertSame(300, $claims->exp - $claims->iat);
+        return $claims->sub;
+    }
+
+    public function test_realtime_is_scoped_to_native_device_and_excludes_revoked_grants(): void
+    {
+        $this->send('agent', 'POST', 'realtime/token')->assertStatus(503);
+        $this->configureRealtime();
+        $this->withToken($this->tokens['agent'])->postJson('/api/v1/mobile/driver/realtime/token')->assertUnauthorized();
+        $this->send('customer', 'POST', 'realtime/token')->assertStatus(419);
+        $this->withHeader('X-CSRF-Token', $this->csrf);
+        $channels = [];
+        foreach (['customer','driver','agent'] as $role) $channels[$role] = $this->ticketChannel($role);
+        $this->assertCount(3, array_unique($channels));
+        $this->assertSame($channels['driver'], $this->ticketChannel('driver'));
+        $access = app(MobileAccess::class);
+        $access->decide($this->admin, $this->agent->id, 'agent', ['action' => 'revoke',
+            'reason' => 'Removed', 'version' => $access->latest($this->agent->id, 'agent')->id]);
+        $this->send('agent', 'POST', 'realtime/token')->assertForbidden();
+        Http::fake();
+        $this->assertSame(1, app(Realtime::class)->relay());
+        Http::assertNothingSent();
+        $this->send('driver', 'POST', 'auth/logout')->assertNoContent();
+        $this->send('driver', 'POST', 'realtime/token')->assertUnauthorized();
+        $this->app->detectEnvironment(fn () => 'production');
+        $this->send('customer', 'POST', 'realtime/token')->assertNotFound();
+    }
+
+    public function test_relay_coalesces_signals_and_retries_outage_without_repeating_operations(): void
+    {
+        $this->configureRealtime();
+        $this->withHeader('X-CSRF-Token', $this->csrf);
+        $agent = $this->ticketChannel('agent');
+        $driver = $this->ticketChannel('driver');
+        $customer = $this->ticketChannel('customer');
+        $calls = [];
+        Http::fake(function ($request) use (&$calls) {
+            $calls[] = $request->data();
+            if (count($calls) === 1) return Http::response([], 503);
+            return Http::response(['result' => ['responses' => array_fill(0, count($request['channels']), ['result' => []])]]);
+        });
+        $this->ready('agent');
+        $relay = app(Realtime::class);
+        try {
+            $relay->relay();
+            $this->fail('Expected publication failure');
+        } catch (\RuntimeException $error) {
+            $this->assertStringContainsString('acknowledge', $error->getMessage());
+        }
+        $this->assertSame(2, $relay->relay());
+        $this->assertSame($calls[0], $calls[1]);
+        $this->assertSame(['channels' => [$agent], 'data' => ['type' => 'refresh']], $calls[1]);
+        $this->assertSame(0, $relay->relay());
+        $this->ready('driver');
+        $this->action('agent', 'accept', 1)->assertOk();
+        $this->assertSame(2, $relay->relay());
+        $this->assertEqualsCanonicalizing([$agent, $driver], $calls[2]['channels']);
+        $this->action('driver', 'accept', 2)->assertOk();
+        $this->action('agent', 'collect', 3)->assertOk();
+        $this->action('agent', 'release', 4)->assertOk();
+        $this->action('driver', 'receive', 5)->assertOk();
+        $this->assertSame(4, $relay->relay());
+        $this->assertEqualsCanonicalizing([$agent, $driver, $customer], $calls[3]['channels']);
+        $this->send('driver', 'PUT', 'availability', ['available' => false, 'revision' => 1])->assertOk();
+        $this->assertSame(1, $relay->relay());
+        $this->assertSame([$driver], $calls[4]['channels']);
+        $this->assertDatabaseCount('shipment_log', 1);
     }
 }

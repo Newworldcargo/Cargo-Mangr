@@ -1,0 +1,15 @@
+{
+  "http_server": {"address":"127.0.0.1","port":18900,"internal_address":"127.0.0.1","internal_port":18901},
+  "client": {
+    "token": {"hmac_secret_key":"","issuer":"nwc-staging","audience":"nwc-mobile"},
+    "allowed_origins":["https://staging.newworldcargo.com"],
+    "disallow_anonymous_connection_tokens":true,
+    "user_connection_limit":4,
+    "connection_limit":160,
+    "channel_limit":1,
+    "queue_max_size":65536
+  },
+  "websocket":{"message_size_limit":8192,"use_write_buffer_pool":true},
+  "http_api":{"key":""},
+  "log":{"level":"warn"}
+}

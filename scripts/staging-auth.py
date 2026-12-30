@@ -59,6 +59,8 @@ def render(source, address):
              r'    ~^staging\.newworldcargo\.com:(GET|PUT):/api/v1/mobile/(agent|driver)/onboarding/application(?:\?.*)?$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:DELETE:/api/v1/mobile/(agent|driver)/onboarding/(session|documents)(?:\?.*)?$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/auth/password/(forgot|reset)(?:\?.*)?$ off;'+'\n'
+             r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/realtime/token$ off;'+'\n'
+             r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/customer/realtime/token$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/mobile/(agent|driver)/(dashboard|assignments|activity)(?:\?.*)?$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/mobile/driver/deliveries/[1-9][0-9]*(?:\?.*)?$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:PUT:/api/v1/mobile/(agent|driver)/availability$ off;'+'\n'
@@ -225,6 +227,7 @@ def probe():
     checks=[('session',None,401)]
     checks += [(path,None,401) for path in ('profile','shipments','bookings?per_page=50','invoices',
               'notifications','mobile/customer/dashboard','mobile/driver/deliveries/1')]
+    checks += [('mobile/'+role+'/realtime/token',{},401) for role in ['customer','agent','driver']]
     checks += [('mobile/'+role+'/'+path,None,401) for role in ROLES
                for path in ('dashboard','assignments','activity?after=0')]
     checks += [('auth/'+action,{},422 if action in ('register','login','password/forgot','password/reset') else 401) for action in CUSTOMER]
