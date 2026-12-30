@@ -16,9 +16,9 @@ class ClientRequest extends FormRequest
     {
         $email_validation = 'required|max:50|email|unique:users,email';
         $password_validation = 'string|min:6';
-        if ($this->method() == 'PUT') {
+        if ($this->isMethod('put') || $this->isMethod('patch')) {
             $user_id = Client::where('id',$this->route('client'))->pluck('user_id')->first();
-            $email_validation .= (',' . $user_id . 'id');
+            $email_validation = ['required', 'max:50', 'email', \Illuminate\Validation\Rule::unique('users', 'email')->ignore($user_id)];
             $password_validation = 'nullable|' . $password_validation;
         } else {
             $password_validation = 'required|' . $password_validation;

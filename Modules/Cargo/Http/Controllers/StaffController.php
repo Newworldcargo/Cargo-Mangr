@@ -8,6 +8,7 @@ use Illuminate\Routing\Controller;
 use Modules\Cargo\Http\DataTables\StaffsDataTable;
 use Modules\Cargo\Http\Requests\StaffRequest;
 use Modules\Cargo\Entities\Staff;
+use Modules\Cargo\Services\ProfileDeletionService;
 use Modules\Cargo\Entities\Branch;
 use App\Models\User;
 use Modules\Cargo\Http\Helpers\UserRegistrationHelper;
@@ -240,16 +241,7 @@ class StaffController extends Controller
 
         $data = $request->only(['responsible_mobile', 'country_code','national_id','branch_id','can_collect_payments']);
         $Userdata = $request->only(['name', 'email', 'password' , 'image']);
-
-
-        $Userdata['role']     = 0;
-
-        $roles = $request->input('roles', []);
-        $permissions = $request->input('permissions', []);
-
-        $userRegistrationHelper  = new UserRegistrationHelper($model->user_id);
-		$response = $userRegistrationHelper->NewUser($Userdata, $roles, $permissions);
-
+        $response = UserRegistrationHelper::updateProfile($model, $Userdata);
         if(!$response['success']){
             throw new \Exception($response['error_msg']);
         }
@@ -309,7 +301,7 @@ class StaffController extends Controller
             return redirect()->back()->with(['error_message_alert' => __('view.demo_mode')]);
         }
 
-        Staff::destroy($id);
+        app(ProfileDeletionService::class)->deleteStaff([$id]);
         return response()->json(['message' => __('cargo::messages.staffs.deleted')]);
     }
 
@@ -326,7 +318,7 @@ class StaffController extends Controller
         }
 
         $ids = $request->ids;
-        Staff::destroy($ids);
+        app(ProfileDeletionService::class)->deleteStaff($ids);
         return response()->json(['message' => __('cargo::messages.staffs.multi_deleted')]);
     }
 }

@@ -4,6 +4,7 @@ namespace Modules\Cargo\Http\Controllers;
 
 use Illuminate\Contracts\Support\Renderable;
 use Illuminate\Http\Request;
+use Modules\Cargo\Services\ProfileDeletionService;
 use Illuminate\Routing\Controller;
 use Modules\Cargo\Http\DataTables\ClientsDataTable;
 use Modules\Cargo\Http\DataTables\ClientAddressDataTable;
@@ -46,7 +47,7 @@ class ClientController extends Controller
         $this->middleware('user_role:1|0|3')->only('create', 'store');
         $this->middleware('user_role:1|0|3')->only('edit');
         $this->middleware('user_role:1|0|3|4')->only('update');
-        $this->middleware('user_role:1|0|3')->only('delete', 'multiDestroy');
+        $this->middleware('user_role:1|0|3')->only('destroy', 'multiDestroy');
         $this->middleware('user_role:4')->only('profile');
     }
 
@@ -621,9 +622,8 @@ class ClientController extends Controller
 
         $Userdata['name']     = $data['name'];
         $Userdata['email']    = $data['email'];
-        $Userdata['password'] = $data['password'];
-        $userRegistrationHelper = new UserRegistrationHelper($client->user_id);
-		$response = $userRegistrationHelper->NewUser($Userdata);
+        $Userdata['password'] = $data['password'] ?? null;
+        $response = UserRegistrationHelper::updateProfile($client, $Userdata);
         if(!$response['success']){
             throw new \Exception($response['error_msg']);
         }
@@ -772,11 +772,7 @@ class ClientController extends Controller
             return redirect()->back()->with(['error_message_alert' => __('view.demo_mode')]);
         }
 
-        $client = Client::findOrFail($id);
-        $client_addresses = ClientAddress::where('client_id',$client->id)->get();
-        $client_addresses->each->delete();
-        User::destroy($client->user_id);
-        Client::destroy($id);
+        app(ProfileDeletionService::class)->delete(Client::class, [$id]);
         return response()->json(['message' => __('cargo::messages.deleted')]);
     }
 
@@ -853,14 +849,7 @@ class ClientController extends Controller
             return redirect()->back()->with(['error_message_alert' => __('view.demo_mode')]);
         }
 
-        $ids = $request->ids;
-        $clients_user_ids = Client::whereIn('id',$ids)->pluck('user_id');
-        foreach($ids as $id){
-            $client_addresses = ClientAddress::where('client_id',$id)->get();
-            $client_addresses->each->delete();
-        }
-        User::destroy($clients_user_ids);
-        Client::destroy($ids);
+        app(ProfileDeletionService::class)->delete(Client::class, $request->input('ids', []));
         return response()->json(['message' => __('cargo::messages.multi_deleted')]);
     }
 

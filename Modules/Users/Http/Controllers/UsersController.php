@@ -16,6 +16,7 @@ use Modules\Users\Http\Requests\AssignPermissionToUserRequest;
 use App\Models\User;
 use Illuminate\Support\Facades\Storage;
 use Modules\Cargo\Entities\Branch;
+use Modules\Cargo\Services\ProfileDeletionService;
 
 class UsersController extends Controller
 {
@@ -199,7 +200,7 @@ class UsersController extends Controller
         }
 
         if ($id == 1) return response()->json(['message' => __('users::messages.users.deleted_failed_admin')], 403);
-        User::destroy($id);
+        app(ProfileDeletionService::class)->deleteInternalUsers([$id]);
         return response()->json(['message' => __('users::messages.users.deleted')]);
     }
 
@@ -217,9 +218,9 @@ class UsersController extends Controller
             return redirect()->back()->with(['error_message_alert' => __('view.demo_mode')]);
         }
 
-        $ids = $request->ids;
+        $ids = $request->validate(['ids' => 'required|array'])['ids'];
         if (in_array(1, $ids)) return response()->json(['message' => __('users::messages.users.multi_deleted_failed_admin')], 403);
-        User::destroy($ids);
+        app(ProfileDeletionService::class)->deleteInternalUsers($ids);
         return response()->json(['message' => __('users::messages.users.multi_deleted')]);
     }
 

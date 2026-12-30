@@ -73,9 +73,9 @@ class ShipmentOperationAccessService
         // Drivers may update only a shipment assigned to them, and only for
         // the delivery milestones exposed by the barcode workflow.
         if ((int) $user->role === 5) {
-            $driverId = Driver::where('user_id', $user->id)->value('id');
+            $driverId = Driver::where('user_id', $user->id)->where('is_archived', 0)->value('id');
 
-            return (int) $shipment->captain_id === (int) $driverId
+            return $driverId !== null && (int) $shipment->captain_id === (int) $driverId
                 && in_array($permission, ['received-shipments', 'deliverd-shipments'], true);
         }
 

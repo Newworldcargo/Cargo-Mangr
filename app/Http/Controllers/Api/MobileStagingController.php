@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Models\User;
+use Modules\Users\Services\MobileAccess;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\Request;
 use Modules\CustomerPortalApi\Services\Portal\PortalAccountIdentifier;
@@ -20,14 +22,8 @@ final class MobileStagingController
         abort_if(app()->environment('staging') && in_array(config('cache.default'), ['null', 'array'], true), 503);
     }
 
-    private function eligible($user, string $role): bool
+    public function __construct(private MobileAccess $access)
     {
-        if (!$user || !$user->verified || !in_array((int) $user->role, [2, 4, 5], true)
-            || !in_array((string) $user->id, config('mobile_staging.'.$role, []), true)) {
-            return false;
-        }
-        return $role === 'agent' || ((int) $user->role === 5 &&
-            DB::table('drivers')->where('user_id', $user->id)->exists());
     }
 
     private function key(string $role, string $token): string
@@ -47,12 +43,13 @@ final class MobileStagingController
             'password' => 'required|string|max:512',
         ]);
         $user = app(PortalAccountIdentifier::class)->find($input['identifier']);
-        if (!$this->eligible($user, $role) || !Hash::check($input['password'], $user->password)) {
+        $version = $this->access->version($user, $role);
+        if ($version === null || !Hash::check($input['password'], $user->password)) {
             return response()->json(['message' => 'Invalid staging credentials or role.'], 401);
         }
 
         $token = Str::random(64);
-        StagingDeviceGrant::issue($role, $token, $user);
+        StagingDeviceGrant::issue($role, $token, $user, null, $version);
 
         return response()->json(['data' => [
             'role' => $role, 'access_token' => $token, 'token_type' => 'Bearer', 'expires_in' => null, 'remembered' => true,
@@ -63,7 +60,7 @@ final class MobileStagingController
     {
         $user = app(PortalAccountIdentifier::class)->find($identifier);
         // Only approved staging staff, partners and drivers. Keep admin recovery on the web.
-        return $this->eligible($user, $role) ? $user : null;
+        return $this->access->version($user, $role) !== null ? $user : null;
     }
 
     public function forgot(Request $request, string $role)
@@ -124,11 +121,11 @@ final class MobileStagingController
         $this->guard($role);
         $token = (string) $request->bearerToken();
         $grant = StagingDeviceGrant::lookup($role, $token);
-        // Existing cache-only sessions retain their original lifetime.
-        $session = $grant ? ['id' => $grant->user_id, 'binding' => $grant->password_binding]
-            : Cache::get($this->key($role, $token));
-        $user = $session ? DB::table('users')->find($session['id']) : null;
-        if (!$this->eligible($user, $role) || !hash_equals($session['binding'], hash('sha256', $user->password))) {
+        $session = $grant ? ['id' => $grant->user_id, 'version' => (int) $grant->access_version,
+            'binding' => $grant->password_binding] : Cache::get($this->key($role, $token));
+        $user = $session ? User::find($session['id']) : null;
+        if (!$user || $this->access->version($user, $role) !== ($session['version'] ?? 0)
+            || !hash_equals($session['binding'], hash('sha256', $user->password))) {
             return response()->json(['message' => 'Unauthenticated.'], 401);
         }
         return response()->json(['data' => ['role' => $role, 'user_id' => $user->id]])

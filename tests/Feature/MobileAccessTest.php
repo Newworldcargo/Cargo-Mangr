@@ -1,0 +1,171 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Validation\ValidationException;
+use Modules\Cargo\Entities\Branch;
+use Modules\Cargo\Services\ProfileDeletionService;
+use Modules\Cargo\Entities\Staff;
+use Modules\Users\Services\MobileAccess;
+use Tests\TestCase;
+
+class MobileAccessTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private User $admin;
+    private User $user;
+    private Branch $branch;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->admin = $this->identity(1);
+        $this->user = $this->identity(0);
+        $this->branch = Branch::create(['name' => 'Branch', 'email' => 'branch@example.test', 'code' => 909, 'user_id' => $this->admin->id]);
+        Staff::create(['user_id' => $this->user->id, 'branch_id' => $this->branch->id, 'code' => 701, 'responsible_mobile' => '123456789']);
+        config(['mobile_staging.agent' => [], 'mobile_staging.driver' => []]);
+    }
+
+    private function identity(int $role): User
+    {
+        return User::create(['name' => 'Test user', 'role' => $role, 'verified' => true,
+            'email' => uniqid().'@example.test', 'password' => bcrypt('fixture')]);
+    }
+
+    private function input(): array
+    {
+        return ['branch_id' => $this->branch->id, 'version' => 0, 'reason' => 'Reviewed test record',
+            'action' => 'grant', 'responsible_mobile' => '123456789', 'country_code' => '260',
+            'responsible_name' => 'Test', 'national_id' => 'test-only', 'confirm_link' => 1];
+    }
+
+    private function endpoint(string $app): string
+    {
+        return route('users.mobile-access.store', [$this->user->id, $app]);
+    }
+
+    private function login(string $app)
+    {
+        return $this->postJson('/api/v1/mobile/'.$app.'/auth/login', ['identifier' => $this->user->email, 'password' => 'fixture']);
+    }
+
+    public function test_admin_screen_supports_exact_lookup_and_history(): void
+    {
+        $this->actingAs($this->admin);
+        $this->post(route('users.mobile-access'), ['identity' => $this->user->email])->assertRedirect(route('users.mobile-access', ['identity' => $this->user->id]));
+        $this->get(route('users.mobile-access', ['identity' => $this->user->id]))->assertOk()->assertSee('Grant Agent access')->assertSee('Grant Driver access');
+        $this->post($this->endpoint('agent'), $this->input())->assertRedirect();
+        $this->get(route('users.mobile-access', ['identity' => $this->user->id]))->assertOk()->assertSee('Revoke Agent access')->assertSee('Reviewed test record');
+    }
+
+    public function test_independent_sessions_and_revocation_survive_regrant(): void
+    {
+        $this->login('agent')->assertStatus(401);
+        $before = $this->user->password;
+        $access = app(MobileAccess::class);
+        foreach (['agent','driver'] as $app) {
+            $access->decide($this->admin, $this->user->id, $app, $this->input());
+            $tokens[$app] = $this->login($app)->assertOk()->json('data.access_token');
+        }
+        $this->assertSame(0, (int) $this->user->refresh()->role);
+        $this->assertSame($before, $this->user->password);
+        $this->assertDatabaseCount('drivers', 1);
+        $this->withToken($tokens['agent'])->getJson('/api/v1/mobile/driver/auth/me')->assertStatus(401);
+        foreach (['revoke','grant'] as $action) {
+            $version = $access->latest($this->user->id, 'agent')->id;
+            $access->decide($this->admin, $this->user->id, 'agent', ['action' => $action, 'version' => $version] + $this->input());
+            $this->withToken($tokens['agent'])->getJson('/api/v1/mobile/agent/auth/me')->assertStatus(401);
+            $this->withToken($tokens['driver'])->getJson('/api/v1/mobile/driver/auth/me')->assertOk();
+        }
+        $this->login('agent')->assertOk();
+        $this->assertDatabaseCount('mobile_access_events', 4);
+    }
+
+    public function test_staff_cannot_grant_and_impersonation_cannot_manage_access(): void
+    {
+        $this->actingAs($this->user)->get(route('users.mobile-access'))->assertForbidden();
+        $this->actingAs($this->user)->postJson($this->endpoint('driver'), $this->input())->assertForbidden();
+        $this->actingAs($this->admin)->withSession(['impersonator_id'=>77])->postJson($this->endpoint('agent'), $this->input())->assertForbidden();
+        $this->assertDatabaseCount('mobile_access_events', 0);
+    }
+
+    public function test_invalid_branch_stale_decision_and_lost_staff_access(): void
+    {
+        $this->actingAs($this->admin);
+        $this->postJson($this->endpoint('agent'), ['branch_id'=>999999] + $this->input())->assertStatus(422);
+        $this->user->update(['role'=>2]);
+        $this->postJson($this->endpoint('agent'), $this->input())->assertRedirect();
+        $this->postJson($this->endpoint('agent'), $this->input())->assertStatus(409);
+        $this->login('agent')->assertOk();
+        Staff::where('user_id', $this->user->id)->update(['is_archived'=>1]);
+        $this->login('agent')->assertStatus(401);
+    }
+
+    public function test_driver_link_is_atomic_and_requires_verified_user(): void
+    {
+        $this->actingAs($this->admin);
+        $this->user->update(['verified'=>false]);
+        $this->postJson($this->endpoint('driver'), $this->input())->assertStatus(422);
+        $this->assertDatabaseCount('drivers', 0);
+        $this->user->update(['verified'=>true, 'role'=>4]);
+        $this->postJson($this->endpoint('driver'), ['confirm_link'=>0]+$this->input())->assertStatus(422);
+        $this->postJson($this->endpoint('driver'), $this->input())->assertRedirect();
+        $this->assertDatabaseCount('users', 2);
+        $this->assertDatabaseCount('drivers', 1);
+        $this->login('driver')->assertOk();
+        $this->login('agent')->assertStatus(401);
+    }
+
+    public function test_production_denies_preview_even_after_approval(): void
+    {
+        $access = app(MobileAccess::class);
+        $access->decide($this->admin, $this->user->id, 'agent', $this->input());
+        $this->app['env'] = 'production';
+        $this->assertNull($access->version($this->user, 'agent'));
+        $this->actingAs($this->admin)->get(route('users.mobile-access'))->assertNotFound();
+        $this->login('agent')->assertNotFound();
+    }
+
+    public function test_agent_must_be_revoked_before_staff_removal(): void
+    {
+        $access = app(MobileAccess::class);
+        $access->decide($this->admin, $this->user->id, 'agent', $this->input());
+        $staffId = Staff::where('user_id', $this->user->id)->value('id');
+        $deletion = app(ProfileDeletionService::class);
+        try {
+            $deletion->deleteStaff([$staffId]);
+            $this->fail('Active grant should block deletion');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('identity', $e->errors());
+        }
+        $access->decide($this->admin, $this->user->id, 'agent', [
+            'version' => $access->latest($this->user->id, 'agent')->id,
+            'action' => 'revoke', 'reason' => 'Left team',
+        ]);
+        $deletion->deleteStaff([$staffId]);
+        $this->assertDatabaseMissing('staffs', ['id' => $staffId]);
+        $this->assertDatabaseHas('users', ['id' => $this->user->id]);
+    }
+
+    public function test_revocation_overrides_preview_allowlist(): void
+    {
+        $this->user->update(['role' => 2]);
+        config(['mobile_staging.agent' => [(string) $this->user->id]]);
+        $this->login('agent')->assertOk();
+        app(MobileAccess::class)->decide($this->admin, $this->user->id, 'agent',
+            ['action' => 'revoke'] + $this->input());
+        $this->login('agent')->assertStatus(401);
+    }
+
+    public function test_admin_cannot_grant_self_or_assign_another_administrator(): void
+    {
+        $this->actingAs($this->admin);
+        $this->postJson(route('users.mobile-access.store', [$this->admin->id, 'driver']), $this->input())->assertForbidden();
+        $this->user->update(['role' => 1]);
+        $this->postJson($this->endpoint('driver'), $this->input())->assertStatus(422);
+        $this->assertDatabaseCount('drivers', 0);
+    }
+}

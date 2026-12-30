@@ -22,6 +22,11 @@ if (\Illuminate\Support\Facades\Schema::hasTable('translations') && check_module
         ], function(){
             
         Route::middleware('auth')->prefix(env('PREFIX_ADMIN', 'admin'))->group(function() {
+            if (app()->environment('staging', 'testing')) {
+                Route::match(['get', 'post'], 'mobile-access', 'MobileAccessController@index')->name('users.mobile-access');
+                Route::post('mobile-access/{id}/{app}', 'MobileAccessController@store')
+                    ->where(['id' => '[0-9]+', 'app' => 'agent|driver'])->name('users.mobile-access.store');
+            }
             Route::resource('/users', 'UsersController')->parameters(['users' => 'id']);
             Route::delete('/users-multi-destroy', 'UsersController@multiDestroy')->name('users.multi-destroy');
             Route::get('/users/{id}/manage-access', 'UsersController@assignPermissionToUserView')->name('users.view-manage-access');
@@ -32,6 +37,11 @@ if (\Illuminate\Support\Facades\Schema::hasTable('translations') && check_module
     });
 }else{
     Route::middleware('auth')->prefix(env('PREFIX_ADMIN', 'admin'))->group(function() {
+        if (app()->environment('staging', 'testing')) {
+            Route::match(['get', 'post'], 'mobile-access', 'MobileAccessController@index')->name('users.mobile-access');
+            Route::post('mobile-access/{id}/{app}', 'MobileAccessController@store')
+                ->where(['id' => '[0-9]+', 'app' => 'agent|driver'])->name('users.mobile-access.store');
+        }
         Route::resource('/users', 'UsersController')->parameters(['users' => 'id']);
         Route::delete('/users-multi-destroy', 'UsersController@multiDestroy')->name('users.multi-destroy');
         Route::get('/users/{id}/manage-access', 'UsersController@assignPermissionToUserView')->name('users.view-manage-access');

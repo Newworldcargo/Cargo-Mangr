@@ -7,7 +7,7 @@ use App\Models\{User, Transxn};
 use App\Services\AdminGlobalSearch;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\{Cache, Gate};
+use Illuminate\Support\Facades\{Cache, Gate, Schema};
 use Modules\Cargo\Entities\{Client, Shipment};
 use Tests\TestCase;
 
@@ -19,6 +19,10 @@ class AdminGlobalSearchTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // Match the legacy shipment relationship used by the search query.
+        if (Schema::getConnection()->getDriverName() === 'sqlite' && !Schema::hasColumn('shipments', 'consignment_id')) {
+            Schema::table('shipments', fn ($table) => $table->unsignedBigInteger('consignment_id')->nullable());
+        }
         Cache::flush();
         $user = User::create(['name' => 'Search Staff', 'email' => 'search@example.test', 'password' => bcrypt('test'), 'role' => 0]);
         $this->actingAs($user);

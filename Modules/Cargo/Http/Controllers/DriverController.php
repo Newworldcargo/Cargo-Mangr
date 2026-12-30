@@ -4,6 +4,7 @@ namespace Modules\Cargo\Http\Controllers;
 
 use Illuminate\Contracts\Support\Renderable;
 use Illuminate\Http\Request;
+use Modules\Cargo\Services\ProfileDeletionService;
 use Illuminate\Routing\Controller;
 use Modules\Cargo\Http\DataTables\DriversDataTable;
 use Modules\Cargo\Http\Requests\DriverRequest;
@@ -31,7 +32,7 @@ class DriverController extends Controller
         $this->middleware('user_role:1|0|3')->only('create', 'store');
         $this->middleware('user_role:1|0|3')->only('edit');
         $this->middleware('user_role:1|0|3|5')->only('update');
-        $this->middleware('user_role:1|0|3')->only('delete', 'multiDestroy');
+        $this->middleware('user_role:1|0|3')->only('destroy', 'multiDestroy');
         $this->middleware('user_role:5')->only('profile');
     }
 
@@ -229,9 +230,8 @@ class DriverController extends Controller
 
         $Userdata['name']     = $data['name'];
         $Userdata['email']    = $data['email'];
-        $Userdata['password'] = $data['password'];
-        $userRegistrationHelper = new UserRegistrationHelper($driver->user_id);
-		$response = $userRegistrationHelper->NewUser($Userdata);
+        $Userdata['password'] = $data['password'] ?? null;
+        $response = UserRegistrationHelper::updateProfile($driver, $Userdata);
         if(!$response['success']){
             throw new \Exception($response['error_msg']);
         }
@@ -258,9 +258,7 @@ class DriverController extends Controller
             return redirect()->back()->with(['error_message_alert' => __('view.demo_mode')]);
         }
 
-        $driver = Driver::findOrFail($id);
-        User::destroy($driver->user_id);
-        Driver::destroy($id);
+        app(ProfileDeletionService::class)->delete(Driver::class, [$id]);
         return response()->json(['message' => __('cargo::messages.deleted')]);
     }
 
@@ -276,10 +274,7 @@ class DriverController extends Controller
             return redirect()->back()->with(['error_message_alert' => __('view.demo_mode')]);
         }
 
-        $ids = $request->ids;
-        $drivers_user_ids = Driver::whereIn('id',$ids)->pluck('user_id');
-        User::destroy($drivers_user_ids);
-        Driver::destroy($ids);
+        app(ProfileDeletionService::class)->delete(Driver::class, $request->input('ids', []));
         return response()->json(['message' => __('cargo::messages.multi_deleted')]);
     }
 

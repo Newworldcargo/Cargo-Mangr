@@ -4,6 +4,7 @@ namespace Modules\Cargo\Http\Controllers;
 
 use Illuminate\Contracts\Support\Renderable;
 use Illuminate\Http\Request;
+use Modules\Cargo\Services\ProfileDeletionService;
 use Illuminate\Routing\Controller;
 use Modules\Cargo\Http\DataTables\BranchesDataTable;
 use Modules\Cargo\Http\Requests\BranchRequest;
@@ -34,7 +35,7 @@ class BranchController extends Controller
         $this->middleware('user_role:1|0')->only('create', 'store');
         $this->middleware('user_role:1|0')->only('edit');
         $this->middleware('user_role:1|0|3')->only('update');
-        $this->middleware('user_role:1|0')->only('delete', 'multiDestroy');
+        $this->middleware('user_role:1|0')->only('destroy', 'multiDestroy');
         $this->middleware('user_role:3')->only('profile');
     }
 
@@ -251,9 +252,8 @@ class BranchController extends Controller
 
         $Userdata['name']     = $data['name'];
         $Userdata['email']    = $data['email'];
-        $Userdata['password'] = $data['password'];
-        $userRegistrationHelper = new UserRegistrationHelper($branch->user_id);
-		$response = $userRegistrationHelper->NewUser($Userdata);
+        $Userdata['password'] = $data['password'] ?? null;
+        $response = UserRegistrationHelper::updateProfile($branch, $Userdata);
         if(!$response['success']){
             throw new \Exception($response['error_msg']);
         }
@@ -299,9 +299,7 @@ class BranchController extends Controller
             return redirect()->back()->with(['error_message_alert' => __('view.demo_mode')]);
         }
 
-        $branch = Branch::findOrFail($id);
-        User::destroy($branch->user_id);
-        Branch::destroy($id);
+        app(ProfileDeletionService::class)->delete(Branch::class, [$id]);
         return response()->json(['message' => __('cargo::messages.deleted')]);
     }
 
@@ -317,10 +315,7 @@ class BranchController extends Controller
             return redirect()->back()->with(['error_message_alert' => __('view.demo_mode')]);
         }
 
-        $ids = $request->ids;
-        $branchs_user_ids = Branch::whereIn('id',$ids)->pluck('user_id');
-        User::destroy($branchs_user_ids);
-        Branch::destroy($ids);
+        app(ProfileDeletionService::class)->delete(Branch::class, $request->input('ids', []));
         return response()->json(['message' => __('cargo::messages.multi_deleted')]);
     }
 

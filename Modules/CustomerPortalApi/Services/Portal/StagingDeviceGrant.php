@@ -17,7 +17,7 @@ final class StagingDeviceGrant
         return hash('sha256', 'nwc-device:'.$role.':'.$token);
     }
 
-    public static function issue(string $role, string $token, $user, $portalId = null): void
+    public static function issue(string $role, string $token, $user, $portalId = null, int $version = 0): void
     {
         abort_unless(self::enabled(), 503);
         abort_unless(DB::table('staging_mobile_grants')->insert([
@@ -25,7 +25,7 @@ final class StagingDeviceGrant
             'user_id' => $user->id,
             'role' => $role,
             'password_binding' => hash('sha256', $user->password),
-            'portal_session_id' => $portalId,
+            'portal_session_id' => $portalId, 'access_version' => $version,
             'created_at' => now(), 'updated_at' => now(),
         ]), 503);
     }
