@@ -12,6 +12,8 @@ Route::prefix('v1/mobile')->middleware('throttle:90,1,mobile-operations')->group
         ->where('assignment', '[1-9][0-9]{0,17}');
     Route::prefix('{role}')->where(['role' => 'agent|driver', 'assignment' => '[1-9][0-9]{0,17}'])->group(function () {
         Route::post('assignments/{assignment}/location/reply', 'Api\MobileOperationsController@locationReply');
+        Route::get('current-stop', 'Api\MobileOperationsController@currentStop');
+        Route::post('current-stop/{operation}', 'Api\MobileOperationsController@changeStop')->where('operation', 'start|end');
         Route::get('dashboard', 'Api\MobileOperationsController@dashboard');
         Route::put('availability', 'Api\MobileOperationsController@availability');
         Route::get('activity', 'Api\MobileOperationsController@activity');

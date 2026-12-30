@@ -121,9 +121,9 @@ final class Realtime
         return $events->count() + $availability->count();
     }
 
-    public function prompt(object $grant, array $data): void
+    public function prompt(object $stop, array $data): void
     {
-        $this->publish($this->channels($grant->app, $grant->id), $data);
+        $this->publish([$this->channel($stop)], $data);
     }
 
     public function publish(array $channels, array $data): void

@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Newworld Cargo staging mobile operations
-  version: 1.2.0
+  version: 1.3.0
 servers:
 - url: https://staging.newworldcargo.com/api/v1/mobile
 security:
@@ -714,13 +714,14 @@ paths:
             schema:
               oneOf:
               - type: object
-                required: [requestId, decision, capturedAt, latitude, longitude, foreground, consent]
+                required: [requestId, decision, capturedAt, accuracyMeters, latitude, longitude, foreground, consent]
                 properties:
                   requestId: {type: string, format: uuid}
                   decision:
                     type: string
                     enum: [share]
-                  capturedAt: {type: integer, minimum: 1}
+                  capturedAt: {type: integer, minimum: 1, description: Fresh sample in Unix seconds taken after the request}
+                  accuracyMeters: {type: number, minimum: 0, exclusiveMinimum: true, maximum: 100}
                   latitude: {type: number, minimum: -90, maximum: 90}
                   longitude: {type: number, minimum: -180, maximum: 180}
                   foreground:
@@ -754,6 +755,100 @@ paths:
                         enum: [true]
         default: {description: 'Access denied, inactive service, expired request, invalid input, cooldown or gateway
             unavailable'}
+  /{role}/current-stop:
+    get:
+      operationId: currentStop
+      description: Optional selection for one-time foreground location prompts. No custody transition or automatic GPS.
+      parameters:
+      - in: path
+        name: role
+        required: true
+        schema:
+          type: string
+          enum: [agent, driver]
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema:
+          type: string
+          enum: ['1']
+      responses:
+        '200':
+          description: Current selection on this device. Busy means another login holds the stop.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CurrentStopResponse'}
+        default: {description: '401 or 403 access denied, 404 unavailable assignment, 409 busy or stale revision, 415
+            expected JSON without query, 422 invalid fields, 429 back off'}
+  /{role}/current-stop/start:
+    post:
+      operationId: startCurrentStop
+      description: Optional selection for one-time foreground location prompts. No custody transition or automatic GPS.
+      parameters:
+      - in: path
+        name: role
+        required: true
+        schema:
+          type: string
+          enum: [agent, driver]
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema:
+          type: string
+          enum: ['1']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [assignmentId, revision]
+              properties:
+                assignmentId: {type: integer, minimum: 1}
+                revision: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: Current selection on this device. Busy means another login holds the stop.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CurrentStopResponse'}
+        default: {description: '401 or 403 access denied, 404 unavailable assignment, 409 busy or stale revision, 415
+            expected JSON without query, 422 invalid fields, 429 back off'}
+  /{role}/current-stop/end:
+    post:
+      operationId: endCurrentStop
+      description: Optional selection for one-time foreground location prompts. No custody transition or automatic GPS.
+      parameters:
+      - in: path
+        name: role
+        required: true
+        schema:
+          type: string
+          enum: [agent, driver]
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema:
+          type: string
+          enum: ['1']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sessionId]
+              properties:
+                sessionId: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Current selection on this device. Busy means another login holds the stop.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CurrentStopResponse'}
+        default: {description: '401 or 403 access denied, 404 unavailable assignment, 409 busy or stale revision, 415
+            expected JSON without query, 422 invalid fields, 429 back off'}
 components:
   securitySchemes:
     stagingBasic: {type: http, scheme: basic}
@@ -762,6 +857,27 @@ components:
       type: http
       scheme: bearer
   schemas:
+    CurrentStopResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [busy, currentStop]
+          properties:
+            busy: {type: boolean}
+            currentStop:
+              type: object
+              required: [sessionId, assignmentId, revision, kind, expiresAt]
+              properties:
+                sessionId: {type: string, format: uuid}
+                assignmentId: {type: integer, minimum: 1}
+                revision: {type: integer, minimum: 1}
+                kind:
+                  type: string
+                  enum: [collection, delivery]
+                expiresAt: {type: integer, description: Unix seconds}
+              nullable: true
     AvailabilityUpdate:
       type: object
       required:

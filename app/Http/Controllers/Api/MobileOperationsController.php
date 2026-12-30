@@ -7,7 +7,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Modules\Cargo\Entities\{OnlineBookingRequest, Shipment};
-use Modules\Cargo\Services\Mobile\{Dispatch, LocationExchange, Operator, Realtime, Workboard};
+use Modules\Cargo\Services\Mobile\{Dispatch, LocationExchange, Operator, Realtime, ServiceStop, Workboard};
 use Modules\CustomerPortalApi\Models\StagingCustomerCredential;
 use Modules\CustomerPortalApi\Services\Portal\{PortalBffService, PortalCustomerAccess, StagingDeviceGrant, StagingOtp};
 
@@ -92,6 +92,25 @@ final class MobileOperationsController
         return [$user, app(PortalCustomerAccess::class)->clientFor($user)];
     }
 
+    public function currentStop(Request $request, string $role, ServiceStop $stops): JsonResponse
+    {
+        return $this->response($stops->status(Operator::session($request, $role)));
+    }
+
+    public function changeStop(Request $request, string $role, string $operation, ServiceStop $stops): JsonResponse
+    {
+        return DB::transaction(function () use ($request, $role, $operation, $stops) {
+            $operator = Operator::session($request, $role);
+            abort_unless($request->isJson() && !$request->query(), 415);
+            if ($operation === 'end') {
+                $input = $request->validate(['sessionId' => 'required|uuid']);
+                return $this->response($stops->end($operator, $input['sessionId']));
+            }
+            $input = $request->validate(['assignmentId' => 'required|integer|min:1', 'revision' => 'required|integer|min:1']);
+            return $this->response($stops->start($operator, $input['assignmentId'], $input['revision']));
+        }, 3);
+    }
+
     public function customerLocation(Request $request, int $assignment, string $operation, LocationExchange $exchange): JsonResponse
     {
         [$user, $client] = $this->customer($request);
@@ -125,6 +144,14 @@ final class MobileOperationsController
             'unpaidInvoices' => Transxn::whereHas('shipment', fn ($q) => $q->where('client_id', $client->id))
                 ->whereNotIn('status', [...Transxn::settledStatuses(), Transxn::STATUS_VOIDED_DUPLICATE, Transxn::STATUS_REFUNDED])->count(),
             'locationAssignments' => DB::table('mobile_assignments as a')
+                ->join('mobile_service_stops as stop', 'stop.assignment_id', '=', 'a.id')
+                ->join('staging_mobile_grants as device', 'device.device_hash', '=', 'stop.device_hash')
+                ->whereColumn('stop.grant_id', 'device.access_version')
+                ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mobile_access_events as newer')
+                    ->whereColumn('newer.user_id', 'stop.user_id')->whereColumn('newer.app', 'stop.role')
+                    ->whereColumn('newer.id', '>', 'stop.grant_id'))
+                ->whereColumn('stop.revision', 'a.revision')->whereColumn('stop.position', 'a.position')
+                ->where('stop.expires_at', '>', now())
                 ->join('shipments as s', 's.id', '=', 'a.active_shipment')
                 ->where('a.customer_id', $user->id)->where('a.client_id', $client->id)->where('s.client_id', $client->id)
                 ->whereColumn('a.shipment_revision', 's.revision')->whereIn('a.state', ['assigned', 'in_transit'])

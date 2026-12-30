@@ -4,6 +4,7 @@ namespace Modules\Cargo\Services\Mobile;
 
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\{Cache, Crypt, DB, Validator};
 use Illuminate\Support\Str;
 use Modules\Cargo\Entities\{Client, Shipment};
@@ -15,7 +16,7 @@ final class LocationExchange
     private const WINDOW = 45;
     private const FRESH = 20;
 
-    public function __construct(private Realtime $gateway, private Workboard $board)
+    public function __construct(private Realtime $gateway, private ServiceStop $stops)
     {
     }
 
@@ -39,9 +40,7 @@ final class LocationExchange
             $operator = Operator::current($event->user_id, $role);
         }
         abort_unless($operator->grant->app === $role && $operator->grant->id == $grant, 403);
-        abort_unless($this->board->active($operator)->where('a.id', $job->id)
-            ->where('a.revision', $job->revision)->exists(), 404);
-        return $operator->grant;
+        return $this->stops->forJob($operator, $job);
     }
 
     public function view(Request $request, int $id, string $operation, ?Client $client): array
@@ -54,12 +53,12 @@ final class LocationExchange
             abort_unless(app(ShipmentDispatchService::class)->canManage($request->user(),
                 Shipment::findOrFail($job->active_shipment)), 403);
         }
-        $grant = $this->active($job);
+        $stop = $this->active($job);
         $channel = $this->gateway->viewer($request, !$client);
         if ($operation === 'ticket') return $this->gateway->connection($channel);
 
         $binding = ['channel' => $channel, 'assignmentId' => $id, 'revision' => (int) $job->revision,
-            'grant' => (int) $grant->id];
+            'session' => $stop->session_id];
         if ($operation === 'read') {
             $input = Validator::make($request->json()->all(), ['envelope' => 'required|string|max:4096'])->validate();
             try {
@@ -78,10 +77,10 @@ final class LocationExchange
         $audience = $client ? 'customer' : 'dispatch';
         abort_unless(Cache::add("location:cooldown:$id:$audience", true, 60), 429);
         $prompt = ['requestId' => (string) Str::uuid(), 'assignmentId' => $id, 'requestedBy' => $audience,
-            'expiresAt' => now()->timestamp + self::WINDOW];
-        Cache::put('location:pending:'.$prompt['requestId'], $binding + ['expiresAt' => $prompt['expiresAt']], self::WINDOW);
+            'expiresAt' => min(now()->timestamp + self::WINDOW, Carbon::parse($stop->expires_at)->timestamp)];
+        Cache::put('location:pending:'.$prompt['requestId'], $binding + ['requestedAt' => now()->timestamp, 'expiresAt' => $prompt['expiresAt']], self::WINDOW);
         try {
-            $this->gateway->prompt($grant, ['type' => 'location.request'] + $prompt);
+            $this->gateway->prompt($stop, ['type' => 'location.request'] + $prompt);
         } catch (\RuntimeException|\Illuminate\Http\Client\ConnectionException $e) {
             abort(503, 'Location unavailable.');
         }
@@ -91,8 +90,10 @@ final class LocationExchange
     public function reply(Request $request, int $id, Operator $operator): array
     {
         $job = $this->job($request, $id);
-        $grant = $this->active($job, $operator);
+        $stop = $this->active($job, $operator);
+        abort_unless($stop->device_hash === $operator->deviceHash, 403);
         $input = Validator::make($request->json()->all(), [
+            'accuracyMeters' => 'required_if:decision,share|prohibited_if:decision,decline|numeric|gt:0|max:100',
             'requestId' => 'required|uuid', 'decision' => 'required|in:share,decline',
             'foreground' => 'accepted_if:decision,share', 'consent' => 'accepted_if:decision,share',
             'latitude' => 'required_if:decision,share|prohibited_if:decision,decline|numeric|between:-90,90',
@@ -102,9 +103,12 @@ final class LocationExchange
         $requestId = $input['requestId'];
         $binding = Cache::get('location:pending:'.$requestId);
         abort_unless($binding && $binding['assignmentId'] === $id && $binding['revision'] == $job->revision
-            && $binding['grant'] == $grant->id && $binding['expiresAt'] > now()->timestamp, 410);
+            && $binding['session'] === $stop->session_id && $binding['expiresAt'] > now()->timestamp, 410);
         $expiresAt = min($binding['expiresAt'], now()->timestamp + self::FRESH);
-        unset($binding['expiresAt']);
+        if ($input['decision'] === 'share') {
+            abort_unless($input['capturedAt'] >= $binding['requestedAt'], 422, 'Obtain a fresh location.');
+        }
+        unset($binding['expiresAt'], $binding['requestedAt']);
         $result = ['status' => 'unavailable'];
         if ($input['decision'] === 'share') {
             $expiresAt = min($expiresAt, $input['capturedAt'] + self::FRESH);

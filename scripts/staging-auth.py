@@ -61,6 +61,8 @@ def render(source, address):
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/auth/password/(forgot|reset)(?:\?.*)?$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/realtime/token$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/customer/realtime/token$ $nwc_staging_customer_gate;'+'\n'
+             r'    ~^staging\.newworldcargo\.com:GET:/api/v1/mobile/(agent|driver)/current-stop$ off;'+'\n'
+             r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/current-stop/(start|end)$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/assignments/[1-9][0-9]*/location/reply$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/customer/assignments/[1-9][0-9]*/location/(request|read)$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/mobile/(agent|driver)/(dashboard|assignments|activity)(?:\?.*)?$ off;'+'\n'
@@ -231,6 +233,8 @@ def probe():
     print('PASS Basic protection on dispatch location')
     checks=[('session',None,401)]
     checks += [('mobile/customer/assignments/1/location/'+op,{},401) for op in ('request','read')]
+    checks += [('mobile/'+role+'/current-stop'+suffix,body,401) for role in ROLES
+               for suffix,body in [('',None),('/start',{}),('/end',{})]]
     checks += [('mobile/'+role+'/assignments/1/location/reply',{},401) for role in ROLES]
     checks += [(path,None,401) for path in ('profile','shipments','bookings?per_page=50','invoices',
               'notifications','mobile/customer/dashboard','mobile/driver/deliveries/1')]

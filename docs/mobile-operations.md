@@ -1,6 +1,6 @@
 # Mobile operations on staging
 
-[OpenAPI contract for all ten operational paths](mobile-operations.openapi.yaml)
+[OpenAPI contract](mobile-operations.openapi.yaml) · [Current-stop integration for mobile developers](mobile-current-stop.md)
 
 The backend contracts below follow the dashboard notes in [Agent](https://github.com/Greenwebb/ncw-agents/blob/7f3ae65fac78adc58b29f1a04353860e1ca61c50/docs/dashboard-integration.md), [Driver](https://github.com/Greenwebb/nwc-driver/blob/3255d265439a1eb7ee243505599863d6c0d907bb/docs/dashboard-integration.md) and [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/blob/2630c583b5e6a7aa63f234e1f90d796d25aafa2e/docs/dashboard-integration.md). The published Agent and Driver builds still need adapters for the new endpoints. No changes to their existing login or session schemas are required.
 
@@ -21,6 +21,9 @@ Replace {role} with agent or driver. Every request checks the live device, passw
 | GET /assignments | ?page=1 | items, hasMore. Up to 50 entries sorted by dispatch position then ID |
 | POST /assignments/{id}/scan | {"reference":"BOX-1"} | Matching accepted item. No custody change |
 | POST /assignments/{id}/actions | action, revision, reference when required | Committed receipt |
+| GET /current-stop | none | currentStop or null, busy |
+| POST /current-stop/start | assignmentId, revision | Current selection for one-time requests |
+| POST /current-stop/end | sessionId | Remaining selection, if any |
 | GET /activity | ?after=0 | events, nextAfter, hasMore. Up to 50 events in ascending ID order |
 
 Availability starts off at revision 0. Use the latest revision and display the acknowledged value. Availability is independent per app and grant. Going offline prevents new acceptance and leaves existing obligations intact. Dispatch may queue an offer while offline. Daily and Monday-based weekly counts cover collected, handovers and delivered for mobile assignments under the current grant. These are counts of recorded milestones, not performance estimates.
@@ -55,7 +58,7 @@ Receipts contain id (event cursor), assignmentId, revision, receipt (UUID), acto
 
 ## Provisioning for staging operators
 
-1. Apply migration 2026_12_30_000008_create_mobile_operations after the identity migrations. Deploy routes/mobile-operations.php alongside routes/api.php. Keep any VPS-only warehouse routes. The staging auth script renders the exact Nginx methods and paths, preserves any Customer network gate and restores the previous map on probe failure.
+1. After the identity migrations, apply 2026_12_30_000008_create_mobile_operations, 2026_12_30_000009_mobile_realtime_delivery and 2026_12_30_000010_mobile_service_stops in order before deploying the corresponding readers. Follow the [gateway runbook](../deploy/realtime/README.md) for private real-time delivery. Deploy routes/mobile-operations.php alongside routes/api.php. Keep any VPS-only warehouse routes. The staging auth script renders the exact Nginx methods and paths, preserves any Customer network gate and restores the previous map on probe failure.
 2. Use three distinct approved test logins for a single delivery. One person may hold all three app grants but cannot sign off both ends of a transfer. Use an eligible staging Customer who can confirm receipt, an Agent at the branch and the active assigned Driver there. Use only a designated test shipment. Do not repurpose records from the production copy.
 3. After staff review, queue the shipment through the existing dispatch screen with the Driver selected. Use an eligible standalone shipment with a valid label, destination, no cash to collect, no flag, no mission and no consignment. Pre-existing missions and financial workflows keep their existing controls.
 4. A trusted staging operator runs the following command using user IDs for the last two arguments. This is the explicit offer step. It does not expose a dispatch endpoint to mobile users.

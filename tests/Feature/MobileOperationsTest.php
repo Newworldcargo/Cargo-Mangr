@@ -324,6 +324,8 @@ class MobileOperationsTest extends TestCase
         $this->ready('driver');
         $this->action('agent', 'accept', 1)->assertOk();
         $this->action('driver', 'accept', 2)->assertOk();
+        $this->send('customer', 'POST', "$path/request")->assertNotFound();
+        $this->send('agent', 'POST', 'current-stop/start', ['assignmentId' => $this->id, 'revision' => 3])->assertOk();
         return $path;
     }
 
@@ -335,11 +337,14 @@ class MobileOperationsTest extends TestCase
         $this->assertSame([$this->ticketChannel('agent')], $this->published[0]['channels']);
         $this->send('customer', 'POST', "$path/request")->assertStatus(429);
         $body = compact('requestId') + ['decision' => 'share', 'latitude' => -15.123456, 'longitude' => 28.456789,
-            'capturedAt' => now()->timestamp, 'foreground' => true];
+            'capturedAt' => now()->timestamp, 'foreground' => true, 'accuracyMeters' => 12.5];
         $this->send('driver', 'POST', "$path/reply", $body)->assertForbidden();
         $this->send('agent', 'POST', "$path/reply", $body)->assertStatus(422);
         $body['consent'] = true;
-        foreach (['foreground' => false, 'capturedAt' => now()->timestamp - 24, 'longitude' => -181] as $key => $value) {
+        $this->send('agent', 'POST', "$path/reply", array_diff_key($body, ['accuracyMeters' => true]))->assertStatus(422);
+        $this->send('agent', 'POST', "$path/reply", ['accuracyMeters' => 0] + $body)->assertStatus(422);
+        $this->send('agent', 'POST', "$path/reply", ['capturedAt' => now()->timestamp - 24] + $body)->assertStatus(422);
+        foreach (['foreground' => false, 'accuracyMeters' => 101, 'capturedAt' => now()->timestamp - 12, 'longitude' => -181] as $key => $value) {
             $this->send('agent', 'POST', "$path/reply", [$key => $value] + $body)->assertStatus(422);
         }
         $this->send('agent', 'POST', "$path/reply", $body)->assertOk();
@@ -368,6 +373,7 @@ class MobileOperationsTest extends TestCase
         $this->send('customer', 'POST', "$path/request")->assertNotFound();
         $this->action('agent', 'release', 4)->assertOk();
         $this->action('driver', 'receive', 5)->assertOk();
+        $this->send('driver', 'POST', 'current-stop/start', ['assignmentId' => $this->id, 'revision' => 6])->assertOk();
         $requestId = $this->send('customer', 'POST', "$path/request")->assertOk()->json('data.requestId');
         $this->assertSame([$this->ticketChannel('driver')], $this->published[1]['channels']);
         $this->send('driver', 'POST', "$path/reply", compact('requestId') + ['decision' => 'decline'])->assertOk();
@@ -402,5 +408,87 @@ class MobileOperationsTest extends TestCase
         $message = $this->published[1]['data'];
         $this->send('customer', 'POST', "$path/read", $message)->assertNotFound();
         $this->postJson("$base/read", $message)->assertOk()->assertJsonPath('data.status', 'unavailable');
+    }
+
+    public function test_stop_is_bound_to_the_selected_phone_and_ends_on_logout(): void
+    {
+        $path = $this->pickup();
+        $first = $this->tokens['agent'];
+        $this->tokens['agent'] = $this->postJson('/api/v1/mobile/agent/auth/login',
+            ['identifier' => $this->agent->email, 'password' => 'fixture'])->assertOk()->json('data.access_token');
+        $this->send('agent', 'GET', 'current-stop')->assertExactJson(['data' => ['busy' => true, 'currentStop' => null]]);
+        $this->send('agent', 'POST', 'current-stop/start', ['assignmentId' => $this->id, 'revision' => 3])->assertStatus(409);
+        $requestId = $this->send('customer', 'POST', "$path/request")->assertOk()->json('data.requestId');
+        $this->send('agent', 'POST', "$path/reply", compact('requestId') + ['decision' => 'decline'])->assertForbidden();
+        $this->tokens['agent'] = $first;
+        $this->assertSame([$this->ticketChannel('agent')], $this->published[0]['channels']);
+        $this->send('agent', 'POST', 'auth/logout')->assertNoContent();
+        $this->send('customer', 'GET', 'dashboard')->assertJsonCount(0, 'data.locationAssignments');
+        $this->send('customer', 'POST', "$path/request")->assertNotFound();
+    }
+
+    public function test_restart_invalidates_pending_responses_and_delayed_end_cannot_stop_new_session(): void
+    {
+        $path = $this->pickup();
+        $start = ['assignmentId' => $this->id, 'revision' => 3];
+        $sessionId = $this->send('agent', 'GET', 'current-stop')->assertOk()->json('data.currentStop.sessionId');
+        $this->assertNotEmpty($sessionId);
+        $this->send('agent', 'POST', 'current-stop/start', $start)->assertJsonPath('data.currentStop.sessionId', $sessionId);
+        $this->send('driver', 'POST', 'current-stop/start', $start)->assertStatus(409);
+        $this->send('agent', 'POST', 'current-stop/start', ['revision' => 1] + $start)->assertStatus(409);
+        $requestId = $this->send('customer', 'POST', "$path/request")->assertOk()->json('data.requestId');
+        $this->send('agent', 'POST', "$path/reply", compact('requestId') + ['decision' => 'decline'])->assertOk();
+        $this->send('agent', 'POST', 'current-stop/end', compact('sessionId'))->assertJsonPath('data.currentStop', null);
+        $new = $this->send('agent', 'POST', 'current-stop/start', $start)->assertOk()->json('data.currentStop.sessionId');
+        $this->assertNotSame($sessionId, $new);
+        $this->send('agent', 'POST', 'current-stop/end', compact('sessionId'))->assertJsonPath('data.currentStop.sessionId', $new);
+        $this->send('customer', 'POST', "$path/read", $this->published[1]['data'])->assertNotFound();
+        $this->travel(31)->minutes();
+        $this->send('agent', 'GET', 'current-stop')->assertJsonPath('data.currentStop', null);
+        $this->send('customer', 'POST', "$path/request")->assertNotFound();
+        $this->action('agent', 'collect', 3)->assertOk();
+    }
+
+    public function test_two_customers_on_one_route_only_see_the_selected_delivery(): void
+    {
+        $this->pickup();
+        $first = $this->id;
+        $owner = User::create(['role' => 4, 'verified' => true, 'name' => 'Second',
+            'email' => 'second@example.test', 'password' => bcrypt('fixture')]);
+        config(['mobile_staging.otp_users' => config('mobile_staging.otp_users') + [$owner->id => $owner->email]]);
+        $client = Client::create(['name' => 'Second', 'email' => $owner->email, 'user_id' => $owner->id,
+            'code' => 872, 'responsible_mobile' => '+260970000002', 'is_archived' => 0]);
+        $second = Shipment::create(['code' => 'BOX-2', 'status_id' => Shipment::APPROVED_STATUS,
+            'branch_id' => $this->shipment->branch_id, 'client_id' => $client->id, 'type' => Shipment::DROPOFF,
+            'shipping_date' => now()->toDateString(), 'client_address' => 'Pickup', 'reciver_address' => 'Another stop']);
+        app(ShipmentDispatchService::class)->send($this->admin, $second->id, Driver::sole()->id);
+        $next = app(Dispatch::class)->offer($second->id, $this->agent->id, $this->driver->id, 2, 30);
+        foreach ([$first => 'BOX-1', $next => 'BOX-2'] as $id => $label) {
+            $this->id = $id;
+            if ($id === $next) {
+                $this->action('agent', 'accept', 1)->assertOk();
+                $this->action('driver', 'accept', 2)->assertOk();
+            }
+            $this->action('agent', 'collect', 3, $label)->assertOk();
+            $this->action('agent', 'release', 4, $label)->assertOk();
+            $this->action('driver', 'receive', 5, $label)->assertOk();
+        }
+        $sessionId = $this->send('driver', 'POST', 'current-stop/start', ['assignmentId' => $first, 'revision' => 6])
+            ->assertOk()->json('data.currentStop.sessionId');
+        $this->send('customer', 'POST', "assignments/$first/location/request")->assertOk();
+        $start = ['assignmentId' => $next, 'revision' => 6];
+        $this->send('driver', 'POST', 'current-stop/start', $start)->assertStatus(409);
+        $other = $this->postJson('/api/v1/auth/login', ['identifier' => $owner->email,
+            'password' => 'fixture'])->assertOk()->json('meta.mobileSession');
+        $this->tokens['customer'] = $other['token'];
+        $this->withHeader('X-CSRF-Token', $other['csrfToken']);
+        $this->send('customer', 'GET', 'dashboard')->assertJsonCount(0, 'data.locationAssignments');
+        foreach ([$first, $next] as $id) {
+            $this->send('customer', 'POST', "assignments/$id/location/request")->assertNotFound();
+        }
+        $this->send('driver', 'POST', 'current-stop/end', compact('sessionId'))->assertOk();
+        $this->send('driver', 'POST', 'current-stop/start', $start)->assertOk();
+        $this->send('customer', 'POST', "assignments/$next/location/request")->assertOk();
+        $this->assertCount(2, $this->published);
     }
 }

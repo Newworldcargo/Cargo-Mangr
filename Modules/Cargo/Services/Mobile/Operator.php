@@ -11,7 +11,7 @@ use Modules\Users\Services\MobileAccess;
 /** A single app grant, never a web guard or a primary-role shortcut. */
 final class Operator
 {
-    private function __construct(public readonly User $user, public readonly object $grant)
+    private function __construct(public readonly User $user, public readonly object $grant, public readonly ?string $deviceHash = null)
     {
     }
 
@@ -23,7 +23,7 @@ final class Operator
         $operator = self::current($device->user_id, $role);
         abort_unless((int) $operator->grant->id === (int) $device->access_version
             && StagingDeviceGrant::matches($device, $operator->user), 401);
-        return $operator;
+        return new self($operator->user, $operator->grant, $device->device_hash);
     }
 
     public static function current(int $id, string $role): self

@@ -4,6 +4,10 @@ Backend baseline [c0d11879](https://github.com/Newworldcargo/Cargo-Mangr/commit/
 
 **Decision.** Keep Laravel, Centrifugo and the existing shipment event database. Add a dedicated expiring Redis store for live positions when piloting movement. Kafka would become relevant if several independent systems needed durable replay of high-volume samples. This pilot needs the latest eligible fix and durable custody records. Keep live sharing off until the following checks pass.
 
+## Follow-up
+
+[Current stop selection](mobile-current-stop.md) addresses the service boundary and tightens one-time fix validation after this baseline. The continuous tracking design below remains a proposal. Shared-IP limits still apply.
+
 ## Findings from the implementation
 
 - [LocationExchange](../Modules/Cargo/Services/Mobile/LocationExchange.php) checks current work, grant, customer or staff scope, assignment revision and viewer channel. Its 45-second prompt, one-use reply, 20-second freshness window, coarse precision and minute cooldown suit occasional requests. Repeating this endpoint on a timer would hit the cooldown. The server receives foreground and consent flags from the client and cannot independently verify GPS provenance or OS permission.
