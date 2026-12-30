@@ -5,7 +5,7 @@ namespace Modules\Cargo\Services\Mobile;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\{Crypt, Validator};
+use Illuminate\Support\Facades\{Cache, Crypt, Validator};
 use Illuminate\Support\Str;
 use Predis\Client;
 
@@ -37,27 +37,30 @@ final class LiveLocation
     }
 
     // A missed signal is repaired by rewatching or renewing. Never retry a GPS write for fan-out.
-    private function signal(object $stop, ?array $channels): void
+    private function notify(callable $send): void
     {
+        $key = 'mobile-live:gateway-unavailable';
+        if (Cache::has($key)) return;
         try {
-            if ($channels === null) {
-                $this->gateway->prompt($stop, ['type' => 'location.demand']);
-            } elseif ($channels) {
-                $this->gateway->publish($channels, ['type' => 'location.changed']);
-            }
+            $send();
         } catch (ConnectionException|\RuntimeException $e) {
-            logger()->warning('Live location signal unavailable.');
+            if (Cache::add($key, true, 5)) logger()->warning('Live location signal unavailable.');
         }
+    }
+
+    private function demand(object $stop): void
+    {
+        $this->notify(fn () => $this->gateway->prompt($stop, ['type' => 'location.demand'], 0.35));
     }
 
     public function viewer(object $stop, string $op, string $channel, string $audience, int $userId): array
     {
         $result = $this->execute($stop, $op, $channel, $audience.':'.$userId, [$channel, $audience]);
         if ($op === 'unwatch') {
-            if (!$result[1]) $this->signal($stop, null);
+            if (!$result[1]) $this->demand($stop);
             return ['watching' => false];
         }
-        if ($op === 'watch' && !$result[3]) $this->signal($stop, null);
+        if ($op === 'watch' && !$result[3]) $this->demand($stop);
         $fix = $result[2] === '' ? null : json_decode(Crypt::decryptString($result[2]), true, 8, JSON_THROW_ON_ERROR);
         if ($fix && $fix['expiresAt'] <= now()->timestamp) $fix = null;
         return ['watchUntil' => $result[1], 'position' => $fix, 'serverTime' => now()->timestamp];
@@ -98,13 +101,11 @@ final class LiveLocation
         }
         $result = $this->execute($stop, $op, $stop->device_hash, 'grant:'.$stop->grant_id, $args);
         if ($op === 'start' && in_array('customer', $input['audiences'], true)) {
-            try {
-                $this->gateway->refreshOwner($stop->assignment_id);
-            } catch (ConnectionException|\RuntimeException $e) {
-                logger()->warning('Live location availability signal unavailable.');
-            }
+            $this->notify(fn () => $this->gateway->refreshOwner($stop->assignment_id));
         }
-        if ($op === 'update' || $op === 'end') $this->signal($stop, $result[3]);
+        if (($op === 'update' || $op === 'end') && $result[3]) {
+            $this->notify(fn () => $this->gateway->publish($result[3], ['type' => 'location.changed'], 0.35));
+        }
         if ($op === 'end') return ['sharing' => false];
         return ['liveId' => $id, 'expiresAt' => $result[1], 'demandUntil' => $result[2] ?? 0,
             'serverTime' => now()->timestamp];

@@ -67,6 +67,19 @@ class RouteServiceProvider extends ServiceProvider
      */
     protected function configureRateLimiting()
     {
+        if (app()->environment('staging', 'testing')) {
+            RateLimiter::for('nwc-live-edge', function (Request $request) {
+                $op = $request->route('operation');
+                $dispatch = $request->is('api/v1/mobile/dispatch/*');
+                $key = $dispatch ? 'dispatch:'.$request->user()->id : 'mobile:'.$request->ip();
+                // Stop and unwatch must remain available when a busy network exhausts its read budget.
+                if (in_array($op, ['end', 'unwatch'], true)) {
+                    return Limit::perMinute(60)->by($op.':'.$key);
+                }
+                return Limit::perMinute($dispatch ? 72 : 240)->by($key);
+            });
+        }
+
         RateLimiter::for('api', function (Request $request) {
             return Limit::perMinute(60)->by(optional($request->user())->id ?: $request->ip());
         });

@@ -97,8 +97,33 @@ class PortalBffService
 
     public function validMobileCsrf(Request $request)
     {
-        $provided = (string) $request->header(config('customerportalapi.csrf_header', 'X-CSRF-Token'), '');
+        return $this->matchesMobileCsrf($request, $this->mobileSession($request));
+    }
+
+    /** Reuse one verified session only within this location request. */
+    public function liveLocationClient(Request $request)
+    {
+        $device = StagingDeviceGrant::lookup('customer', (string) $request->bearerToken());
+        abort_unless($device, 401);
         $session = $this->mobileSession($request);
+        abort_unless($session && $session->id == $device->portal_session_id && !$session->revoked_at
+            && $session->user && $session->user->verified && StagingDeviceGrant::matches($device, $session->user)
+            && StagingOtp::customer($session->user), 401);
+        abort_unless($this->matchesMobileCsrf($request, $session), 419);
+        $client = app(PortalCustomerAccess::class)->clientFor($session->user);
+        abort_unless($client, 403);
+        // Keep account activity useful without touching the session row for every marker update.
+        if (!$session->last_used_at || $session->last_used_at->lte(now()->subMinute())) {
+            PortalBffSession::whereKey($session->id)->whereNull('revoked_at')
+                ->where(fn ($q) => $q->whereNull('last_used_at')->orWhere('last_used_at', '<=', now()->subMinute()))
+                ->update(['last_used_at' => now()]);
+        }
+        return $client;
+    }
+
+    private function matchesMobileCsrf(Request $request, ?PortalBffSession $session): bool
+    {
+        $provided = (string) $request->header(config('customerportalapi.csrf_header', 'X-CSRF-Token'), '');
 
         return $provided !== '' && $session
             && hash_equals((string) $session->csrf_hash, hash('sha256', $provided));

@@ -113,7 +113,13 @@ final class MobileOperationsController
 
     public function customerLocation(Request $request, int $assignment, string $operation, LocationExchange $exchange): JsonResponse
     {
-        [$user, $client] = $this->customer($request);
+        if (in_array($operation, ['watch', 'snapshot', 'unwatch'], true)) {
+            abort_unless(StagingDeviceGrant::enabled(), 404);
+            abort_if(StagingCustomerCredential::fromToken($request), 403);
+            $client = app(PortalBffService::class)->liveLocationClient($request);
+        } else {
+            [, $client] = $this->customer($request);
+        }
         abort_unless($client, 403);
         return $this->response($exchange->view($request, $assignment, $operation, $client));
     }

@@ -3,8 +3,6 @@
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1/mobile')->middleware('throttle:90,1,mobile-operations')->group(function () {
-    Route::post('{role}/realtime/token', 'Api\MobileOperationsController@ticket')
-        ->where('role', 'customer|agent|driver')->middleware('throttle:15,1,mobile-ticket');
     Route::post('customer/assignments/{assignment}/location/{operation}', 'Api\MobileOperationsController@customerLocation')
         ->where(['assignment' => '[1-9][0-9]{0,17}', 'operation' => 'request|read']);
     Route::get('customer/dashboard', 'Api\MobileOperationsController@customerDashboard');
@@ -23,8 +21,12 @@ Route::prefix('v1/mobile')->middleware('throttle:90,1,mobile-operations')->group
     });
 });
 
+Route::post('v1/mobile/{role}/realtime/token', 'Api\MobileOperationsController@ticket')
+    ->where('role', 'customer|agent|driver')->withoutMiddleware('throttle:api')
+    ->middleware('throttle:60,1,mobile-ticket-edge');
+
 // Location traffic has its own coarse IP limit and authenticated budgets in Redis.
-Route::prefix('v1/mobile')->withoutMiddleware('throttle:api')->middleware('throttle:240,1,mobile-live')
+Route::prefix('v1/mobile')->withoutMiddleware('throttle:api')->middleware('throttle:nwc-live-edge')
     ->where(['assignment' => '[1-9][0-9]{0,17}'])->group(function () {
         Route::post('customer/assignments/{assignment}/location/live/{operation}', 'Api\MobileOperationsController@customerLocation')
             ->where('operation', 'watch|snapshot|unwatch');

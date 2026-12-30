@@ -27,7 +27,7 @@ cd "$NWC_LIVE_TEST_DIR"
 LD_LIBRARY_PATH="$PWD/usr/lib/x86_64-linux-gnu" usr/bin/redis-server --port 0 --unixsocket "$PWD/check.sock" --unixsocketperm 700 --save '' --appendonly no --slowlog-log-slower-than -1
 ~~~
 
-Run scripts/identity-regression.sh --full in a checkout without a live .env with NWC_LIVE_TEST_DIR set, plus python3 -B tests/scripts/test_staging_auth.py. Without the disposable instance the four Redis integration tests require the variable and are skipped if it is absent. Stop the disposable server after testing.
+Run scripts/identity-regression.sh --full in a checkout without a live .env with NWC_LIVE_TEST_DIR set, plus python3 -B tests/scripts/test_staging_auth.py. Redis integration tests are skipped if the variable is absent. See the [architecture review](../../docs/mobile-architecture.md) for capacity checks and the manual staging health probe. Stop the disposable server after testing.
 
 For a new install as root, ensure /usr/local/lib/nwc-staging/location and the unit do not already exist. The staging installation uses Redis 7 and Predis 2.2.2. Keep the root-owned libraries separate from Composer and system PHP. Do not enable a shared Redis daemon.
 

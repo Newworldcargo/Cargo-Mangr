@@ -169,6 +169,6 @@ if (app()->environment('staging', 'testing')) {
         ->where(['assignment' => '[1-9][0-9]{0,17}', 'operation' => 'ticket|request|read']);
     Route::post('api/v1/mobile/dispatch/assignments/{assignment}/location/live/{operation}',
         [\App\Http\Controllers\Api\MobileOperationsController::class, 'dispatchLocation'])
-        ->middleware(['auth', 'throttle:72,1,dispatch-live'])
+        ->middleware(['auth', 'throttle:nwc-live-edge'])
         ->where(['assignment' => '[1-9][0-9]{0,17}', 'operation' => 'watch|snapshot|unwatch']);
 }

@@ -309,12 +309,14 @@ class MobileOperationsTest extends TestCase
     }
 
     private array $published = [];
+    private bool $gatewayOffline = false;
 
     private function pickup(): string
     {
         $this->configureRealtime();
         Http::fake(function ($request) {
             $this->published[] = $request->data();
+            if ($this->gatewayOffline) return Http::response([], 503);
             return Http::response(['result' => ['responses' => array_fill(0, count($request['channels']), ['result' => []])]]);
         });
         $this->withHeader('X-CSRF-Token', $this->csrf);
@@ -589,11 +591,14 @@ class MobileOperationsTest extends TestCase
 
     public function test_live_rate_limit_does_not_consume_the_standard_mobile_budget(): void
     {
-        [$path] = $this->liveSetup();
+        [$path, $identity] = $this->liveSetup();
         $this->send('customer', 'POST', "$path/watch")->assertOk();
         for ($i = 1; $i < 36; $i++) $this->send('customer', 'POST', "$path/snapshot")->assertOk();
-        for ($i = 0; $i < 30; $i++) $this->send('customer', 'POST', "$path/snapshot")->assertStatus(429);
+        for ($i = 0; $i < 205; $i++) $this->send('customer', 'POST', "$path/snapshot")->assertStatus(429);
+        // The entire IP is at the edge limit, including another authenticated device.
+        $this->send('agent', 'POST', "$path/renew", $identity)->assertStatus(429);
         $this->send('customer', 'POST', "$path/unwatch")->assertOk();
+        $this->send('agent', 'POST', "$path/end", $identity)->assertOk();
         $this->send('driver', 'GET', 'dashboard')->assertOk();
         $this->send('agent', 'GET', 'assignments')->assertOk();
     }
@@ -604,5 +609,53 @@ class MobileOperationsTest extends TestCase
         config(['mobile_live.socket' => null]);
         $this->send('customer', 'POST', "$path/watch")->assertStatus(503);
         $this->action('agent', 'collect', 3)->assertOk();
+    }
+
+    public function test_ticket_budget_is_device_scoped_behind_shared_wifi(): void
+    {
+        $this->configureRealtime();
+        for ($i = 0; $i < 15; $i++) $this->send('driver', 'POST', 'realtime/token')->assertOk();
+        $this->send('driver', 'POST', 'realtime/token')->assertStatus(429);
+        $this->send('agent', 'POST', 'realtime/token')->assertOk();
+        $this->withHeader('X-CSRF-Token', $this->csrf);
+        $this->send('customer', 'POST', 'realtime/token')->assertOk();
+        $this->send('driver', 'GET', 'dashboard')->assertOk();
+    }
+
+    public function test_live_snapshot_checks_session_and_csrf_without_writing_on_every_read(): void
+    {
+        [$path] = $this->liveSetup();
+        $this->withHeader('X-CSRF-Token', 'invalid');
+        $this->send('customer', 'POST', "$path/watch")->assertStatus(419);
+        $this->withHeader('X-CSRF-Token', $this->csrf);
+        $this->send('customer', 'POST', "$path/watch")->assertOk();
+        $writes = 0;
+        DB::listen(function ($query) use (&$writes) {
+            if (str_starts_with(strtolower($query->sql), 'update') && str_contains($query->sql, 'customer_portal_bff_sessions')) $writes++;
+        });
+        $this->travel(15)->seconds();
+        $this->send('customer', 'POST', "$path/snapshot")->assertOk();
+        $this->assertSame(0, $writes);
+        $this->travel(46)->seconds();
+        $this->send('customer', 'POST', "$path/watch")->assertOk();
+        $this->assertSame(1, $writes);
+        DB::table('customer_portal_bff_sessions')->where('user_id', $this->customer->id)->update(['revoked_at' => now()]);
+        $this->send('customer', 'POST', "$path/snapshot")->assertUnauthorized();
+    }
+
+    public function test_gateway_failure_pauses_optional_signals_and_recovers_without_losing_state(): void
+    {
+        [$path, $identity, $fix] = $this->liveSetup();
+        $this->gatewayOffline = true;
+        $this->send('customer', 'POST', "$path/watch")->assertOk();
+        $this->assertCount(2, $this->published);
+        $this->send('agent', 'POST', "$path/update", $fix)->assertOk();
+        $this->assertCount(2, $this->published);
+        $this->send('customer', 'POST', "$path/snapshot")->assertJsonPath('data.position.sequence', 1);
+        $this->travel(6)->seconds();
+        $this->gatewayOffline = false;
+        $this->send('agent', 'POST', "$path/update", ['sequence' => 2, 'capturedAt' => now()->timestamp] + $fix)->assertOk();
+        $this->assertSame(['type' => 'location.changed'], $this->published[2]['data']);
+        $this->send('agent', 'POST', "$path/end", $identity)->assertOk();
     }
 }

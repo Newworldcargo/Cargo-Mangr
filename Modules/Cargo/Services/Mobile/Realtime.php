@@ -7,6 +7,7 @@ use Firebase\JWT\JWT;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\RateLimiter;
 use Modules\CustomerPortalApi\Services\Portal\{PortalBffService, PortalCustomerAccess, StagingDeviceGrant, StagingOtp};
 use Modules\Users\Services\MobileAccess;
 
@@ -41,6 +42,11 @@ final class Realtime
             Operator::session($request, $role);
         }
         abort_unless($this->enabled(), 503, 'Use REST polling.');
+        $budget = 'mobile-ticket:'.$device->device_hash;
+        if (RateLimiter::tooManyAttempts($budget, 15)) {
+            abort(429, 'Slow down.', ['Retry-After' => (string) max(1, RateLimiter::availableIn($budget))]);
+        }
+        RateLimiter::hit($budget, 60);
         return $this->connection($this->channel($device));
     }
 
@@ -125,22 +131,22 @@ final class Realtime
     {
         $job = DB::table('mobile_assignments')->whereNotNull('active_shipment')->find($assignment);
         if ($job) {
-            $this->publish($this->channels('customer', $job->customer_id, $job->client_id), ['type' => 'refresh']);
+            $this->publish($this->channels('customer', $job->customer_id, $job->client_id), ['type' => 'refresh'], 0.35);
         }
     }
 
-    public function prompt(object $stop, array $data): void
+    public function prompt(object $stop, array $data, float $timeout = 3): void
     {
-        $this->publish([$this->channel($stop)], $data);
+        $this->publish([$this->channel($stop)], $data, $timeout);
     }
 
-    public function publish(array $channels, array $data): void
+    public function publish(array $channels, array $data, float $timeout = 3): void
     {
         foreach (array_chunk(array_unique($channels), 100) as $batch) {
             $response = Http::withHeaders(['X-API-Key' => config('mobile_realtime.key')])
-                ->withOptions(['allow_redirects' => false, 'proxy' => '', 'curl' => [
+                ->withOptions(['timeout' => $timeout, 'allow_redirects' => false, 'proxy' => '', 'curl' => [
                     CURLOPT_UNIX_SOCKET_PATH => '/run/nwc-staging-publish.sock',
-                ]])->timeout(3)->post('http://localhost/api/broadcast', [
+                ]])->post('http://localhost/api/broadcast', [
                     'channels' => $batch, 'data' => $data,
                 ]);
             $replies = $response->json('result.responses');

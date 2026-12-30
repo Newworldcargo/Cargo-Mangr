@@ -23,8 +23,14 @@ final class ServiceStop
     {
         $stop = DB::table('mobile_service_stops')->where('user_id', $operator->user->id)
             ->where('expires_at', '>', now())->first();
-        if (!$stop || app(MobileAccess::class)->version($operator->user, $stop->role) != $stop->grant_id) return null;
-        $owner = $stop->role === $operator->grant->app ? $operator : Operator::current($operator->user->id, $stop->role);
+        if (!$stop) return null;
+        // Operator::session/current already resolved the active grant on this request.
+        $owner = $operator;
+        if ($stop->role !== $operator->grant->app) {
+            if (app(MobileAccess::class)->version($operator->user, $stop->role) != $stop->grant_id) return null;
+            $owner = Operator::current($operator->user->id, $stop->role);
+        }
+        if ($owner->grant->id != $stop->grant_id) return null;
         $device = DB::table('staging_mobile_grants')->where('device_hash', $stop->device_hash)
             ->where('user_id', $stop->user_id)->where('role', $stop->role)->where('access_version', $stop->grant_id)
             ->where('password_binding', hash('sha256', $operator->user->password))->exists();
