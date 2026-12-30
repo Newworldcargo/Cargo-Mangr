@@ -36,6 +36,7 @@ class User extends Authenticatable implements HasMedia
     // Users Types
     const STAFF  = 0;
     const ADMIN  = 1;
+    const MOBILE_APPLICANT = 6;
 
 
     /**

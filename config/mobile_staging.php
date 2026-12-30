@@ -2,6 +2,7 @@
 
 // Explicit synthetic account approval. Empty lists deny all access.
 return [
+    'application_invites' => json_decode((string) env('NWC_STAGING_APPLICATION_INVITES', '{}'), true) ?: [],
     'otp_users' => json_decode((string) env('NWC_STAGING_OTP_USERS', '{}'), true) ?: [],
     'smtp' => [
         'to' => env('NWC_STAGING_OTP_TO'),

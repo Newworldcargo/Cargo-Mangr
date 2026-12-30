@@ -18,6 +18,7 @@ final class MobileAccessController extends Controller
         $apps = [];
         $history = [];
         $needsDriver = false;
+        $partnerBranches = [];
         if ($request->filled('identity')) {
             $input = $request->validate(['identity' => 'required|string|max:255']);
             $key = trim($input['identity']);
@@ -31,6 +32,7 @@ final class MobileAccessController extends Controller
             if ($request->isMethod('post') || !ctype_digit($key)) {
                 return redirect()->route('users.mobile-access', ['identity' => $target->id]);
             }
+            $partnerBranches = \Modules\Cargo\Entities\Branch::where('is_archived', 0)->orderBy('name')->get(['id', 'name']);
             $needsDriver = !Driver::where('user_id', $target->id)->exists();
             foreach (['agent', 'driver'] as $app) {
                 $last = $access->latest($target->id, $app);
@@ -43,7 +45,7 @@ final class MobileAccessController extends Controller
             }
             $history = DB::table('mobile_access_events')->where('user_id', $target->id)->latest('id')->limit(20)->get();
         }
-        return view('users::adminLte.pages.users.mobile_access', compact('target', 'apps', 'history', 'needsDriver'));
+        return view('users::adminLte.pages.users.mobile_access', compact('target', 'apps', 'history', 'needsDriver', 'partnerBranches'));
     }
 
     public function store(Request $request, MobileAccess $access, int $id, string $app)

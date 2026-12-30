@@ -4,6 +4,7 @@
 <div class="container py-4">
     <a href="{{ route('users.index') }}">← Users</a>
     <h1 class="mt-3">App access</h1>
+    <a href="{{ route('users.applications') }}">Review mobile applications</a>
     <p>Find an existing login. App access leaves account type, password and dispatch permissions unchanged.</p>
     @if(session('access_saved'))<div class="alert alert-success">Access decision saved.</div>@endif
     @foreach($errors->all() as $error)<div class="alert alert-danger" role="alert">{{ $error }}</div>@endforeach
@@ -22,12 +23,12 @@
         @foreach($apps as $app => $state)
             <div class="col-lg-6 mb-3"><div class="card h-100"><div class="card-body">
                 <h3>{{ ucfirst($app) }} · {{ $state['active'] ? 'Active' : 'Inactive' }}</h3>
-                <p>{{ $app === 'agent' ? 'Requires active staff and an assigned branch.' : 'Uses the linked driver profile and its branch.' }}</p>
+                <p>{{ $app === 'agent' ? 'Internal agents require active staff and an assigned branch.' : 'Uses the linked driver profile and its branch.' }}</p>
                 @if($target->id !== auth()->id())
                 <form method="post" action="{{ route('users.mobile-access.store', [$target->id, $app]) }}">
                     @csrf
                     <input type="hidden" name="version" value="{{ $state['version'] }}">
-                    @if(!$state['active'] && !$state['granted'] && $target->verified && in_array((int) $target->role, $app === 'agent' ? [0,2] : [0,2,4,5], true) && $state['branches']->isNotEmpty())
+                    @if(!$state['active'] && !$state['granted'] && $target->verified && in_array((int) $target->role, $app === 'agent' ? [0,2] : [0,2,4,5,6], true) && $state['branches']->isNotEmpty())
                         <label for="{{ $app }}-branch">Operating branch</label>
                         <select id="{{ $app }}-branch" class="form-control mb-2" name="branch_id" required>
                             <option value="">Select a branch</option>
@@ -57,6 +58,25 @@
             </div></div></div>
         @endforeach
         </div>
+        @if(!$apps['agent']['active'] && !$apps['agent']['granted'] && $target->verified && in_array((int) $target->role, [0,2,4,5,6], true))
+            <details class="mb-4">
+                <summary>Grant external partner access</summary>
+                <form method="post" action="{{ route('users.mobile-access.store', [$target->id, 'agent']) }}">
+                    @csrf
+                    <input type="hidden" name="version" value="{{ $apps['agent']['version'] }}">
+                    <label>Partner organization <input class="form-control" name="partner_organization" required maxlength="120"></label>
+                    <label>Branch
+                        <select class="form-control" name="branch_id" required>
+                            <option value="">Select a branch</option>
+                            @foreach($partnerBranches as $branch)<option value="{{ $branch->id }}">{{ $branch->name }}</option>@endforeach
+                        </select>
+                    </label>
+                    <label>Reason <input class="form-control" name="reason" required maxlength="255"></label>
+                    <label><input type="checkbox" name="confirm_link" value="1" required> I verified this external partnership.</label>
+                    <button class="btn btn-primary" name="action" value="grant">Grant partner Agent access</button>
+                </form>
+            </details>
+        @endif
         <h3>Recent decisions</h3>
         <div class="table-responsive"><table class="table">
             <thead><tr><th>Time</th><th>App</th><th>Decision</th><th>Branch ID</th><th>Admin ID</th><th>Reason</th></tr></thead>

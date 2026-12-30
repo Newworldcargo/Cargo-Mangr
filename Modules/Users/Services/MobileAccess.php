@@ -51,7 +51,7 @@ final class MobileAccess
             }
             $query = Staff::where('user_id', $user->id);
         } else {
-            if (!in_array((int) $user->role, [0, 2, 4, 5], true)) {
+            if (!in_array((int) $user->role, [0, 2, 4, 5, User::MOBILE_APPLICANT], true)) {
                 return null;
             }
             $query = Driver::where('user_id', $user->id);
@@ -76,6 +76,11 @@ final class MobileAccess
         }
         $event = $this->latest($user->id, $app);
         if ($event) {
+            if ($app === 'agent' && isset($event->partner_organization)) {
+                return $event->granted && in_array((int) $user->role, [0, 2, 4, 5, User::MOBILE_APPLICANT], true)
+                    && Branch::whereKey($event->branch_id)->where('is_archived', 0)->exists()
+                    ? (int) $event->id : null;
+            }
             return $event->granted && $this->profile($user, $app, (int) $event->branch_id) === (int) $event->profile_id
                 ? (int) $event->id : null;
         }
@@ -87,7 +92,7 @@ final class MobileAccess
             ->where('is_archived', 0)->exists()) ? 0 : null;
     }
 
-    public function decide(User $actor, int $target, string $app, array $input): void
+    public function decide(User $actor, int $target, string $app, array $input, bool $reviewed = false): void
     {
         $this->authorize($actor);
         abort_if($actor->id === $target || !in_array($app, ['agent', 'driver'], true), 403);
@@ -96,19 +101,27 @@ final class MobileAccess
             'version' => 'required|integer|min:0',
             'branch_id' => 'required_if:action,grant|nullable|integer|min:1',
             'reason' => 'required|string|max:255',
+            'partner_organization' => 'nullable|string|max:120',
         ])->validate();
 
-        DB::transaction(function () use ($actor, $target, $app, $data, $input) {
+        DB::transaction(function () use ($actor, $target, $app, $data, $input, $reviewed) {
             $user = User::lockForUpdate()->findOrFail($target);
             $previous = $this->latest($target, $app);
             abort_if((int) $data['version'] !== (int) ($previous->id ?? 0), 409, 'Access changed. Refresh and retry.');
             $grant = $data['action'] === 'grant';
-            if ($grant && (!$user->verified || !in_array((int) $user->role, [0, 2, 4, 5], true))) {
+            if ($grant && (!$user->verified || !in_array((int) $user->role, [0, 2, 4, 5, User::MOBILE_APPLICANT], true))) {
                 throw ValidationException::withMessages(['access' => 'An eligible verified login is required.']);
             }
             $branch = $previous->branch_id ?? null;
             $profile = $previous->profile_id ?? null;
-            if ($grant) {
+            $partner = $data['partner_organization'] ?? null;
+            if ($grant && $partner !== null) {
+                validator($input, ['confirm_link' => 'accepted'])->validate();
+                abort_unless($app === 'agent' && !empty(trim($partner)), 422);
+                $branch = (int) $data['branch_id'];
+                Branch::where('is_archived', 0)->lockForUpdate()->findOrFail($branch);
+                $profile = null;
+            } elseif ($grant) {
                 $branch = (int) $data['branch_id'];
                 if ($app === 'driver' && !Driver::where('user_id', $target)->exists()) {
                     $details = validator($input, [
@@ -133,9 +146,13 @@ final class MobileAccess
             }
             DB::table('mobile_access_events')->insert([
                 'user_id' => $target, 'app' => $app, 'granted' => $grant,
+                'partner_organization' => $grant ? $partner : null,
                 'profile_id' => $profile, 'branch_id' => $branch, 'actor_id' => $actor->id,
                 'reason' => $data['reason'], 'created_at' => now(),
             ]);
+            if ($grant) {
+                MobileApplications::granted($target, $app, $actor->id, $reviewed);
+            }
         }, 3);
     }
 }

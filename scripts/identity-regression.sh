@@ -16,6 +16,6 @@ APP_KEY="base64:$("$php_bin" -r 'echo base64_encode(random_bytes(32));')"
 export APP_KEY
 case "${1:-}" in
     --full) exec "$php_bin" vendor/bin/phpunit --verbose ;;
-    '') exec "$php_bin" vendor/bin/phpunit --filter 'MobileAccessTest|SharedIdentityTest|MobileStagingTest|ShipmentDispatchTest|CustomerPortalApiTest|AdminGlobalSearchTest|ConsignmentCustomerMatcherTest|ImportStaffPhoneGuardTest' ;;
+    '') exec "$php_bin" vendor/bin/phpunit --filter 'MobileApplicationTest|MobileAccessTest|SharedIdentityTest|MobileStagingTest|ShipmentDispatchTest|CustomerPortalApiTest|AdminGlobalSearchTest|ConsignmentCustomerMatcherTest|ImportStaffPhoneGuardTest' ;;
     *) echo 'Usage: scripts/identity-regression.sh [--full]' >&2; exit 2 ;;
 esac

@@ -109,6 +109,7 @@ class AuthController extends Controller
             'remember_me' => 'boolean'
         ]);
         $credentials = request(['email', 'password']);
+        $credentials[] = static fn ($query) => $query->where('role', '<>', \App\Models\User::MOBILE_APPLICANT);
         if (!Auth::attempt($credentials))
             return response()->json(['message' => 'Unauthorized', 'user' => null], 401);
         $user = $request->user();

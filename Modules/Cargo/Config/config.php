@@ -20,6 +20,7 @@ return [
         '3' => 'Branch',
         '4' => 'Client',
         '5' => 'Driver',
+        '6' => 'Applicant',
     ],
     
     'permissions' => [
