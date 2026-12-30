@@ -1,0 +1,91 @@
+name: nwc-gateway
+x-base: &base
+  restart: unless-stopped
+  read_only: true
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  pids_limit: 96
+  tmpfs: ["/tmp:size=16m,mode=1777"]
+  logging:
+    driver: local
+    options: {max-size: 5m, max-file: "2"}
+x-node: &node
+  <<: *base
+  image: centrifugo/centrifugo:v6.11.0@sha256:84ba3aa47c81cfd34b09d7cd73b2b57d0ff4ae67af0ac02c929c9ec032af8ffc
+  user: "1000:1000"
+  command: ["centrifugo", "-c", "/run/secrets/gateway.json"]
+  secrets: [{source: gateway, target: gateway.json}]
+  mem_limit: 256m
+  cpus: 0.75
+  depends_on:
+    redis: {condition: service_healthy}
+  healthcheck:
+    test: ["CMD", "wget", "-qO-", "http://127.0.0.1:18901/health"]
+    interval: 10s
+    timeout: 3s
+    retries: 3
+  ulimits:
+    nofile: {soft: 16384, hard: 16384}
+services:
+  redis:
+    <<: *base
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    user: "999:1000"
+    command: ["redis-server", "/run/secrets/redis"]
+    secrets: [redis]
+    mem_limit: 128m
+    cpus: 0.5
+    tmpfs: ["/data:size=8m,mode=1777"]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(awk '/^requirepass/ {print $$2}' /run/secrets/redis) redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 4
+  gateway1: *node
+  gateway2: *node
+  proxy:
+    networks: [default, ingress]
+    <<: *base
+    image: nginx:1.28-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236
+    user: "101:101"
+    entrypoint: [nginx, -g, "daemon off;"]
+    volumes: ["./nginx.conf:/etc/nginx/nginx.conf:ro"]
+    ports: ["127.0.0.1:28900:8080", "127.0.0.1:28901:8081"]
+    mem_limit: 96m
+    cpus: 0.5
+    ulimits:
+      nofile: {soft: 32768, hard: 32768}
+    depends_on:
+      gateway1: {condition: service_healthy}
+      gateway2: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+  metrics:
+    <<: *base
+    profiles: [monitoring]
+    networks: [default, ingress]
+    image: prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=24h", "--storage.tsdb.retention.size=256MB"]
+    volumes: ["./prometheus.yml:/etc/prometheus/prometheus.yml:ro", "metrics:/prometheus"]
+    ports: ["127.0.0.1:29090:9090"]
+    mem_limit: 256m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+networks:
+  ingress: {}
+  default:
+    internal: true
+volumes:
+  metrics:
+secrets:
+  gateway:
+    file: ${NWC_GATEWAY_DIR:?Set the path to the generated gateway files}/gateway.json
+  redis:
+    file: ${NWC_GATEWAY_DIR:?Set the path to the generated gateway files}/redis.conf

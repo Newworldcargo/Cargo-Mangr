@@ -41,7 +41,21 @@ final class Realtime
             Operator::session($request, $role);
         }
         abort_unless($this->enabled(), 503, 'Use REST polling.');
-        $channel = $this->channel($device);
+        return $this->connection($this->channel($device));
+    }
+
+    public function viewer(Request $request, bool $dispatch): string
+    {
+        if ($dispatch) {
+            return 'nwc.'.hash_hmac('sha256', 'dispatch|'.$request->user()->id.'|'.$request->session()->getId(), config('mobile_realtime.secret'));
+        }
+        $device = StagingDeviceGrant::lookup('customer', (string) $request->bearerToken());
+        abort_unless($device, 401);
+        return $this->channel($device);
+    }
+
+    public function connection(string $channel): array
+    {
         $now = time();
         $token = JWT::encode([
             'iat' => $now, 'exp' => $now + self::TTL, 'iss' => 'nwc-staging',
@@ -96,19 +110,7 @@ final class Realtime
                 array_push($channels, ...$this->channels($role, $id, $client));
             }
         }
-        foreach (array_chunk(array_unique($channels), 100) as $batch) {
-            $response = Http::withHeaders(['X-API-Key' => config('mobile_realtime.key')])
-                ->withOptions(['allow_redirects' => false, 'proxy' => '', 'curl' => [
-                    CURLOPT_UNIX_SOCKET_PATH => '/run/nwc-staging-publish.sock',
-                ]])->timeout(3)->post('http://localhost/api/broadcast', [
-                    'channels' => $batch, 'data' => ['type' => 'refresh'],
-                ]);
-            $replies = $response->json('result.responses');
-            if (!$response->successful() || !is_array($replies) || count($replies) !== count($batch)
-                || collect($replies)->contains(fn ($item) => isset($item['error']))) {
-                throw new \RuntimeException('Gateway did not acknowledge publication');
-            }
-        }
+        $this->publish($channels, ['type' => 'refresh']);
         if ($events->isNotEmpty()) {
             DB::table('mobile_dispatch_events')->whereIn('id', $events->pluck('id'))->update(['relayed_at' => now()]);
         }
@@ -117,5 +119,27 @@ final class Realtime
                 ->update(['relayed_at' => now()]);
         }
         return $events->count() + $availability->count();
+    }
+
+    public function prompt(object $grant, array $data): void
+    {
+        $this->publish($this->channels($grant->app, $grant->id), $data);
+    }
+
+    public function publish(array $channels, array $data): void
+    {
+        foreach (array_chunk(array_unique($channels), 100) as $batch) {
+            $response = Http::withHeaders(['X-API-Key' => config('mobile_realtime.key')])
+                ->withOptions(['allow_redirects' => false, 'proxy' => '', 'curl' => [
+                    CURLOPT_UNIX_SOCKET_PATH => '/run/nwc-staging-publish.sock',
+                ]])->timeout(3)->post('http://localhost/api/broadcast', [
+                    'channels' => $batch, 'data' => $data,
+                ]);
+            $replies = $response->json('result.responses');
+            if (!$response->successful() || !is_array($replies) || count($replies) !== count($batch)
+                || collect($replies)->contains(fn ($item) => isset($item['error']))) {
+                throw new \RuntimeException('Gateway did not acknowledge publication');
+            }
+        }
     }
 }

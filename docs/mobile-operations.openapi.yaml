@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Newworld Cargo staging mobile operations
-  version: 1.1.0
+  version: 1.2.0
 servers:
 - url: https://staging.newworldcargo.com/api/v1/mobile
 security:
@@ -450,8 +450,314 @@ paths:
                   type: boolean
                   enum:
                   - true
+  /customer/assignments/{assignment}/location/request:
+    post:
+      operationId: customerLocationRequest
+      parameters:
+      - in: path
+        name: assignment
+        required: true
+        schema: {type: integer, minimum: 1}
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema:
+          type: string
+          enum: ['1']
+      - in: header
+        name: X-CSRF-Token
+        required: true
+        schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [requestId, assignmentId, requestedBy, expiresAt]
+                    properties:
+                      requestId: {type: string, format: uuid}
+                      assignmentId: {type: integer, minimum: 1}
+                      requestedBy:
+                        type: string
+                        enum: [customer, dispatch]
+                      expiresAt: {type: integer, minimum: 1}
+        default: {description: 'Access denied, inactive service, expired request, invalid input, cooldown or gateway
+            unavailable'}
+  /customer/assignments/{assignment}/location/read:
+    post:
+      operationId: customerLocationRead
+      parameters:
+      - in: path
+        name: assignment
+        required: true
+        schema: {type: integer, minimum: 1}
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema:
+          type: string
+          enum: ['1']
+      - in: header
+        name: X-CSRF-Token
+        required: true
+        schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [envelope]
+              properties:
+                envelope: {type: string, maxLength: 4096}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    oneOf:
+                    - type: object
+                      required: [status, expiresAt]
+                      properties:
+                        status:
+                          type: string
+                          enum: [unavailable]
+                        expiresAt: {type: integer, minimum: 1}
+                    - type: object
+                      required: [status, capturedAt, latitude, longitude, expiresAt]
+                      properties:
+                        status:
+                          type: string
+                          enum: [shared]
+                        capturedAt: {type: integer, minimum: 1}
+                        latitude: {type: number, minimum: -90, maximum: 90}
+                        longitude: {type: number, minimum: -180, maximum: 180}
+                        expiresAt: {type: integer, minimum: 1}
+        default: {description: 'Access denied, inactive service, expired request, invalid input, cooldown or gateway
+            unavailable'}
+  /dispatch/assignments/{assignment}/location/request:
+    post:
+      operationId: dispatchLocationRequest
+      parameters:
+      - in: path
+        name: assignment
+        required: true
+        schema: {type: integer, minimum: 1}
+      - in: header
+        name: X-CSRF-Token
+        required: true
+        schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [requestId, assignmentId, requestedBy, expiresAt]
+                    properties:
+                      requestId: {type: string, format: uuid}
+                      assignmentId: {type: integer, minimum: 1}
+                      requestedBy:
+                        type: string
+                        enum: [customer, dispatch]
+                      expiresAt: {type: integer, minimum: 1}
+        default: {description: 'Access denied, inactive service, expired request, invalid input, cooldown or gateway
+            unavailable'}
+      security:
+      - stagingBasic: []
+        webSession: []
+      description: Use the configured Laravel session cookie and web CSRF.
+  /dispatch/assignments/{assignment}/location/read:
+    post:
+      operationId: dispatchLocationRead
+      parameters:
+      - in: path
+        name: assignment
+        required: true
+        schema: {type: integer, minimum: 1}
+      - in: header
+        name: X-CSRF-Token
+        required: true
+        schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [envelope]
+              properties:
+                envelope: {type: string, maxLength: 4096}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    oneOf:
+                    - type: object
+                      required: [status, expiresAt]
+                      properties:
+                        status:
+                          type: string
+                          enum: [unavailable]
+                        expiresAt: {type: integer, minimum: 1}
+                    - type: object
+                      required: [status, capturedAt, latitude, longitude, expiresAt]
+                      properties:
+                        status:
+                          type: string
+                          enum: [shared]
+                        capturedAt: {type: integer, minimum: 1}
+                        latitude: {type: number, minimum: -90, maximum: 90}
+                        longitude: {type: number, minimum: -180, maximum: 180}
+                        expiresAt: {type: integer, minimum: 1}
+        default: {description: 'Access denied, inactive service, expired request, invalid input, cooldown or gateway
+            unavailable'}
+      security:
+      - stagingBasic: []
+        webSession: []
+      description: Use the configured Laravel session cookie and web CSRF.
+  /dispatch/assignments/{assignment}/location/ticket:
+    post:
+      operationId: dispatchLocationTicket
+      parameters:
+      - in: path
+        name: assignment
+        required: true
+        schema: {type: integer, minimum: 1}
+      - in: header
+        name: X-CSRF-Token
+        required: true
+        schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [url, token, expiresIn]
+                    properties:
+                      url: {type: string, format: uri}
+                      token: {type: string}
+                      expiresIn: {type: integer, minimum: 1}
+        default: {description: 'Access denied, inactive service, expired request, invalid input, cooldown or gateway
+            unavailable'}
+      security:
+      - stagingBasic: []
+        webSession: []
+      description: Use the configured Laravel session cookie and web CSRF.
+  /{role}/assignments/{assignment}/location/reply:
+    post:
+      operationId: roleLocationReply
+      parameters:
+      - in: path
+        name: assignment
+        required: true
+        schema: {type: integer, minimum: 1}
+      - in: path
+        name: role
+        required: true
+        schema:
+          type: string
+          enum: [agent, driver]
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema:
+          type: string
+          enum: ['1']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - type: object
+                required: [requestId, decision, capturedAt, latitude, longitude, foreground, consent]
+                properties:
+                  requestId: {type: string, format: uuid}
+                  decision:
+                    type: string
+                    enum: [share]
+                  capturedAt: {type: integer, minimum: 1}
+                  latitude: {type: number, minimum: -90, maximum: 90}
+                  longitude: {type: number, minimum: -180, maximum: 180}
+                  foreground:
+                    type: boolean
+                    enum: [true]
+                  consent:
+                    type: boolean
+                    enum: [true]
+              - type: object
+                required: [requestId, decision]
+                properties:
+                  requestId: {type: string, format: uuid}
+                  decision:
+                    type: string
+                    enum: [decline]
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [accepted]
+                    properties:
+                      accepted:
+                        type: boolean
+                        enum: [true]
+        default: {description: 'Access denied, inactive service, expired request, invalid input, cooldown or gateway
+            unavailable'}
 components:
   securitySchemes:
+    stagingBasic: {type: http, scheme: basic}
+    webSession: {type: apiKey, in: cookie, name: new_world_cargo_staging_session}
     device:
       type: http
       scheme: bearer
@@ -783,6 +1089,17 @@ components:
       - unpaidInvoices
       - awaitingConfirmation
       properties:
+        locationAssignments:
+          type: array
+          items:
+            type: object
+            required: [id, shipmentId, state]
+            properties:
+              id: {type: integer, minimum: 1}
+              shipmentId: {type: integer, minimum: 1}
+              state:
+                type: string
+                enum: [assigned, in_transit]
         pendingBookings:
           type: integer
         shipments:

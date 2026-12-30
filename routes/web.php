@@ -161,3 +161,10 @@ Route::middleware(['auth'])->group(function () {
 //     });
 //     Route::mediaLibrary();
 // }
+
+if (app()->environment('staging', 'testing')) {
+    Route::post('api/v1/mobile/dispatch/assignments/{assignment}/location/{operation}',
+        [\App\Http\Controllers\Api\MobileOperationsController::class, 'dispatchLocation'])
+        ->middleware(['auth', 'throttle:30,1,dispatch-location'])
+        ->where(['assignment' => '[1-9][0-9]{0,17}', 'operation' => 'ticket|request|read']);
+}

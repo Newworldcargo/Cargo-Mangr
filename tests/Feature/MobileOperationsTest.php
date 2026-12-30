@@ -307,4 +307,100 @@ class MobileOperationsTest extends TestCase
         $this->assertSame([$driver], $calls[4]['channels']);
         $this->assertDatabaseCount('shipment_log', 1);
     }
+
+    private array $published = [];
+
+    private function pickup(): string
+    {
+        $this->configureRealtime();
+        Http::fake(function ($request) {
+            $this->published[] = $request->data();
+            return Http::response(['result' => ['responses' => array_fill(0, count($request['channels']), ['result' => []])]]);
+        });
+        $this->withHeader('X-CSRF-Token', $this->csrf);
+        $path = "assignments/{$this->id}/location";
+        $this->send('customer', 'POST', "$path/request")->assertNotFound();
+        $this->ready('agent');
+        $this->ready('driver');
+        $this->action('agent', 'accept', 1)->assertOk();
+        $this->action('driver', 'accept', 2)->assertOk();
+        return $path;
+    }
+
+    public function test_location_is_one_fresh_consented_sample_for_the_requesting_device(): void
+    {
+        $path = $this->pickup();
+        $this->send('customer', 'GET', 'dashboard')->assertJsonPath('data.locationAssignments.0.id', $this->id);
+        $requestId = $this->send('customer', 'POST', "$path/request")->assertOk()->json('data.requestId');
+        $this->assertSame([$this->ticketChannel('agent')], $this->published[0]['channels']);
+        $this->send('customer', 'POST', "$path/request")->assertStatus(429);
+        $body = compact('requestId') + ['decision' => 'share', 'latitude' => -15.123456, 'longitude' => 28.456789,
+            'capturedAt' => now()->timestamp, 'foreground' => true];
+        $this->send('driver', 'POST', "$path/reply", $body)->assertForbidden();
+        $this->send('agent', 'POST', "$path/reply", $body)->assertStatus(422);
+        $body['consent'] = true;
+        foreach (['foreground' => false, 'capturedAt' => now()->timestamp - 24, 'longitude' => -181] as $key => $value) {
+            $this->send('agent', 'POST', "$path/reply", [$key => $value] + $body)->assertStatus(422);
+        }
+        $this->send('agent', 'POST', "$path/reply", $body)->assertOk();
+        $this->send('agent', 'POST', "$path/reply", $body)->assertStatus(410);
+        $this->assertSame([$this->ticketChannel('customer')], $this->published[1]['channels']);
+        $this->assertStringNotContainsString('latitude', json_encode($this->published));
+        $envelope = $this->published[1]['data']['envelope'];
+        $this->send('customer', 'POST', "$path/read", ['envelope' => 'invalid'])->assertNotFound();
+        $other = $this->postJson('/api/v1/auth/login', ['identifier' => $this->customer->email,
+            'password' => 'fixture'])->assertOk()->json('meta.mobileSession');
+        $this->withToken($other['token'])->withHeader('X-CSRF-Token', $other['csrfToken'])
+            ->postJson("/api/v1/mobile/customer/$path/read", compact('envelope'))->assertNotFound();
+        $this->withHeader('X-CSRF-Token', $this->csrf);
+        $this->send('customer', 'POST', "$path/read", compact('envelope'))->assertOk()
+            ->assertJsonPath('data.latitude', -15.123)->assertJsonPath('data.longitude', 28.457);
+        $this->send('customer', 'POST', "$path/read", compact('envelope'))->assertStatus(410);
+    }
+
+    public function test_location_expires_and_cannot_follow_a_shipment_past_service(): void
+    {
+        $path = $this->pickup();
+        $requestId = $this->send('customer', 'POST', "$path/request")->assertOk()->json('data.requestId');
+        $this->travel(61)->seconds();
+        $this->send('agent', 'POST', "$path/reply", compact('requestId') + ['decision' => 'decline'])->assertStatus(410);
+        $this->action('agent', 'collect', 3)->assertOk();
+        $this->send('customer', 'POST', "$path/request")->assertNotFound();
+        $this->action('agent', 'release', 4)->assertOk();
+        $this->action('driver', 'receive', 5)->assertOk();
+        $requestId = $this->send('customer', 'POST', "$path/request")->assertOk()->json('data.requestId');
+        $this->assertSame([$this->ticketChannel('driver')], $this->published[1]['channels']);
+        $this->send('driver', 'POST', "$path/reply", compact('requestId') + ['decision' => 'decline'])->assertOk();
+        $this->action('driver', 'present', 6)->assertOk();
+        $this->send('customer', 'POST', "$path/read", $this->published[2]['data'])->assertNotFound();
+    }
+
+    public function test_revocation_blocks_a_pending_location_and_production_does_not_enable_it(): void
+    {
+        $path = $this->pickup();
+        $requestId = $this->send('customer', 'POST', "$path/request")->assertOk()->json('data.requestId');
+        $access = app(MobileAccess::class);
+        $access->decide($this->admin, $this->agent->id, 'agent', ['action' => 'revoke',
+            'reason' => 'Removed', 'version' => $access->latest($this->agent->id, 'agent')->id]);
+        $this->send('agent', 'POST', "$path/reply", compact('requestId') + ['decision' => 'decline'])->assertForbidden();
+        $this->assertCount(1, $this->published);
+        $this->app->detectEnvironment(fn () => 'production');
+        $this->send('customer', 'POST', "$path/request")->assertNotFound();
+    }
+
+    public function test_dispatch_location_requires_dispatch_permission_and_is_separate_from_customer(): void
+    {
+        $path = $this->pickup();
+        $base = "/api/v1/mobile/dispatch/$path";
+        $this->withSession(["_token" => $this->csrf]);
+        session()->save();
+        $this->withCredentials()->withCookie(config("session.cookie"), session()->getId());
+        $this->actingAs($this->customer)->postJson("$base/request")->assertForbidden();
+        $this->actingAs($this->admin)->postJson("$base/ticket")->assertOk();
+        $requestId = $this->postJson("$base/request")->assertOk()->json('data.requestId');
+        $this->send('agent', 'POST', "$path/reply", compact('requestId') + ['decision' => 'decline'])->assertOk();
+        $message = $this->published[1]['data'];
+        $this->send('customer', 'POST', "$path/read", $message)->assertNotFound();
+        $this->postJson("$base/read", $message)->assertOk()->assertJsonPath('data.status', 'unavailable');
+    }
 }

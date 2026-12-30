@@ -7,7 +7,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Modules\Cargo\Entities\{OnlineBookingRequest, Shipment};
-use Modules\Cargo\Services\Mobile\{Dispatch, Operator, Realtime, Workboard};
+use Modules\Cargo\Services\Mobile\{Dispatch, LocationExchange, Operator, Realtime, Workboard};
 use Modules\CustomerPortalApi\Models\StagingCustomerCredential;
 use Modules\CustomerPortalApi\Services\Portal\{PortalBffService, PortalCustomerAccess, StagingDeviceGrant, StagingOtp};
 
@@ -92,6 +92,23 @@ final class MobileOperationsController
         return [$user, app(PortalCustomerAccess::class)->clientFor($user)];
     }
 
+    public function customerLocation(Request $request, int $assignment, string $operation, LocationExchange $exchange): JsonResponse
+    {
+        [$user, $client] = $this->customer($request);
+        abort_unless($client, 403);
+        return $this->response($exchange->view($request, $assignment, $operation, $client));
+    }
+
+    public function dispatchLocation(Request $request, int $assignment, string $operation, LocationExchange $exchange): JsonResponse
+    {
+        return $this->response($exchange->view($request, $assignment, $operation, null));
+    }
+
+    public function locationReply(Request $request, string $role, int $assignment, LocationExchange $exchange): JsonResponse
+    {
+        return $this->response($exchange->reply($request, $assignment, Operator::session($request, $role)));
+    }
+
     public function customerDashboard(Request $request): JsonResponse
     {
         [$user, $client] = $this->customer($request);
@@ -107,6 +124,11 @@ final class MobileOperationsController
             'delivered' => (clone $shipments)->where('status_id', Shipment::DELIVERED_STATUS)->count(),
             'unpaidInvoices' => Transxn::whereHas('shipment', fn ($q) => $q->where('client_id', $client->id))
                 ->whereNotIn('status', [...Transxn::settledStatuses(), Transxn::STATUS_VOIDED_DUPLICATE, Transxn::STATUS_REFUNDED])->count(),
+            'locationAssignments' => DB::table('mobile_assignments as a')
+                ->join('shipments as s', 's.id', '=', 'a.active_shipment')
+                ->where('a.customer_id', $user->id)->where('a.client_id', $client->id)->where('s.client_id', $client->id)
+                ->whereColumn('a.shipment_revision', 's.revision')->whereIn('a.state', ['assigned', 'in_transit'])
+                ->get(['a.id', 'a.state', 'a.shipment_id as shipmentId']),
             'awaitingConfirmation' => $pending,
         ]);
     }
