@@ -1,6 +1,8 @@
 # Mobile integration guide for pickup and delivery stops
 
-**Staging contract 1.3.0** · [OpenAPI](mobile-operations.openapi.yaml) · [Shipment lifecycle](mobile-operations.md) · [Socket and one-time location protocol](mobile-realtime.md#one-time-service-location)
+[Live location integration for mobile and dispatch](mobile-live-location.md) covers the optional foreground stream added in 1.4.0.
+
+**Current-stop contract introduced in 1.3.0** · [OpenAPI](mobile-operations.openapi.yaml) · [Shipment lifecycle](mobile-operations.md) · [Socket and one-time location protocol](mobile-realtime.md#one-time-service-location)
 
 This release lets a signed-in operator select which customer may request a single position during a pickup or delivery. It works alongside the existing screens. Selecting a stop does not upload coordinates, confirm arrival or transfer custody. This release adds no background or continuous location collection. Existing apps can continue scanning, handing over and confirming parcels without selecting a stop.
 

@@ -491,4 +491,118 @@ class MobileOperationsTest extends TestCase
         $this->send('customer', 'POST', "assignments/$next/location/request")->assertOk();
         $this->assertCount(2, $this->published);
     }
+
+    private function liveSetup(): array
+    {
+        $dir = getenv('NWC_LIVE_TEST_DIR');
+        if (!$dir) $this->markTestSkipped('Requires disposable Redis. See deploy/location/README.md.');
+        config(['mobile_live.prefix' => bin2hex(random_bytes(12)).':', 'mobile_live.socket' => $dir.'/check.sock', 'mobile_live.autoload' => $dir.'/usr/share/php/Predis/autoload.php']);
+        $path = $this->pickup().'/live';
+        $sessionId = $this->send('agent', 'GET', 'current-stop')->assertOk()->json('data.currentStop.sessionId');
+        $start = compact('sessionId') + ['audiences' => ['customer'], 'consent' => true, 'foreground' => true];
+        $this->send('agent', 'POST', "$path/start", ['consent' => false] + $start)->assertStatus(422);
+        $this->send('driver', 'POST', "$path/start", $start)->assertForbidden();
+        $liveId = $this->send('agent', 'POST', "$path/start", $start)->assertOk()
+            ->assertJsonPath('data.demandUntil', 0)->json('data.liveId');
+        $this->send('agent', 'POST', "$path/start", $start)->assertStatus(409);
+        $identity = compact('liveId', 'sessionId') + ['foreground' => true];
+        $fix = $identity + ['latitude' => -15.123456, 'longitude' => 28.456789, 'accuracyMeters' => 12.5,
+            'sequence' => 1, 'capturedAt' => now()->timestamp];
+        return [$path, $identity, $fix];
+    }
+
+    public function test_live_updates_require_demand_and_never_publish_coordinates_on_the_socket(): void
+    {
+        [$path, $identity, $fix] = $this->liveSetup();
+        $this->send('agent', 'POST', "$path/update", $fix)->assertStatus(409);
+        $this->send('customer', 'POST', "$path/snapshot")->assertStatus(410);
+        $this->send('customer', 'POST', "$path/watch")->assertOk()->assertJsonPath('data.position', null);
+        $this->assertSame(['channels' => [$this->ticketChannel('agent')], 'data' => ['type' => 'location.demand']], $this->published[1]);
+        $this->assertGreaterThan(now()->timestamp, $this->send('agent', 'POST', "$path/renew", $identity)->assertOk()->json('data.demandUntil'));
+        foreach (['latitude' => 91, 'accuracyMeters' => 0, 'capturedAt' => now()->timestamp - 25,
+            'capturedAtFuture' => now()->timestamp + 60, 'foreground' => false, 'sequence' => 0] as $key => $value) {
+            $this->send('agent', 'POST', "$path/update", [str_replace('Future', '', $key) => $value] + $fix)->assertStatus(422);
+        }
+        $this->send('agent', 'POST', "$path/update", $fix)->assertOk();
+        $this->assertSame(['channels' => [$this->ticketChannel('customer')], 'data' => ['type' => 'location.changed']], $this->published[2]);
+        $this->send('agent', 'POST', "$path/update", $fix)->assertStatus(409);
+        $this->send('customer', 'POST', "$path/snapshot")->assertOk()->assertJsonPath('data.position.latitude', -15.1235)
+            ->assertJsonPath('data.position.longitude', 28.4568)->assertJsonPath('data.position.sequence', 1);
+        $this->travel(2)->seconds();
+        $next = ['sequence' => 2, 'capturedAt' => now()->timestamp] + $fix;
+        $this->send('agent', 'POST', "$path/update", $next)->assertStatus(429);
+        $this->travel(5)->seconds();
+        $this->send('agent', 'POST', "$path/update", $next)->assertOk();
+        $this->send('customer', 'POST', "$path/watch")->assertOk()->assertJsonPath('data.position.sequence', 2);
+        $this->send('customer', 'POST', "$path/unwatch")->assertOk();
+        $this->send('agent', 'POST', "$path/renew", $identity)->assertOk()->assertJsonPath('data.demandUntil', 0);
+        $this->send('agent', 'POST', "$path/update", $fix)->assertStatus(409);
+        $this->send('customer', 'POST', "$path/watch")->assertOk()->assertJsonPath('data.position', null);
+        $this->send('agent', 'POST', "$path/end", $identity)->assertOk();
+        $this->send('customer', 'POST', "$path/watch")->assertStatus(410);
+        $this->send('agent', 'POST', "$path/renew", $identity)->assertStatus(410);
+    }
+
+    public function test_live_audience_expiry_and_stop_boundaries(): void
+    {
+        [$path, $identity, $fix] = $this->liveSetup();
+        $this->withSession(['_token' => $this->csrf]);
+        session()->save();
+        $this->withCredentials()->withCookie(config('session.cookie'), session()->getId())->actingAs($this->admin);
+        $this->postJson("/api/v1/mobile/dispatch/$path/watch")->assertNotFound();
+        $this->send('customer', 'POST', "$path/watch")->assertOk();
+        $this->send('agent', 'POST', "$path/update", $fix)->assertOk();
+        $this->travel(46)->seconds();
+        $this->send('customer', 'POST', "$path/snapshot")->assertStatus(410);
+        $this->send('agent', 'POST', "$path/renew", $identity)->assertJsonPath('data.demandUntil', 0);
+        $this->send('customer', 'POST', "$path/watch")->assertOk()->assertJsonPath('data.position', null);
+        $this->action('agent', 'collect', 3)->assertOk();
+        $this->send('customer', 'POST', "$path/snapshot")->assertNotFound();
+        $this->send('agent', 'POST', "$path/renew", $identity)->assertNotFound();
+    }
+
+    public function test_driver_can_share_with_dispatch_only_and_revoke_by_ending_the_stop(): void
+    {
+        [$path] = $this->liveSetup();
+        $this->action('agent', 'collect', 3)->assertOk();
+        $this->action('agent', 'release', 4)->assertOk();
+        $this->action('driver', 'receive', 5)->assertOk();
+        $sessionId = $this->send('driver', 'POST', 'current-stop/start', ['assignmentId' => $this->id, 'revision' => 6])
+            ->assertOk()->json('data.currentStop.sessionId');
+        $args = compact('sessionId') + ['foreground' => true, 'consent' => true, 'audiences' => ['dispatch']];
+        $liveId = $this->send('driver', 'POST', "$path/start", $args)->assertOk()->json('data.liveId');
+        $this->send('customer', 'POST', "$path/watch")->assertNotFound();
+        $this->withSession(['_token' => $this->csrf]);
+        session()->save();
+        $this->withCredentials()->withCookie(config('session.cookie'), session()->getId());
+        $base = "/api/v1/mobile/dispatch/$path";
+        $this->actingAs($this->customer)->postJson("$base/watch")->assertForbidden();
+        $this->actingAs($this->admin)->postJson("$base/watch")->assertOk();
+        $fix = compact('liveId','sessionId') + ['foreground' => true, 'sequence' => 1,
+            'latitude' => -15, 'longitude' => 28, 'accuracyMeters' => 20, 'capturedAt' => now()->timestamp];
+        $this->send('driver', 'POST', "$path/update", $fix)->assertOk();
+        $this->postJson("$base/snapshot")->assertJsonPath('data.position.sequence', 1);
+        $this->send('driver', 'POST', 'current-stop/end', compact('sessionId'))->assertOk();
+        $this->postJson("$base/snapshot")->assertNotFound();
+        $this->send('driver', 'POST', "$path/update", $fix)->assertNotFound();
+    }
+
+    public function test_live_rate_limit_does_not_consume_the_standard_mobile_budget(): void
+    {
+        [$path] = $this->liveSetup();
+        $this->send('customer', 'POST', "$path/watch")->assertOk();
+        for ($i = 1; $i < 36; $i++) $this->send('customer', 'POST', "$path/snapshot")->assertOk();
+        for ($i = 0; $i < 30; $i++) $this->send('customer', 'POST', "$path/snapshot")->assertStatus(429);
+        $this->send('customer', 'POST', "$path/unwatch")->assertOk();
+        $this->send('driver', 'GET', 'dashboard')->assertOk();
+        $this->send('agent', 'GET', 'assignments')->assertOk();
+    }
+
+    public function test_live_store_failure_does_not_break_custody(): void
+    {
+        $path = $this->pickup().'/live';
+        config(['mobile_live.socket' => null]);
+        $this->send('customer', 'POST', "$path/watch")->assertStatus(503);
+        $this->action('agent', 'collect', 3)->assertOk();
+    }
 }

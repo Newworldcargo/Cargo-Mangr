@@ -1,12 +1,14 @@
 # NWC live shipment location readiness review
 
+[Live location integration for mobile and dispatch](mobile-live-location.md) covers the optional foreground stream added in 1.4.0.
+
 Backend baseline [c0d11879](https://github.com/Newworldcargo/Cargo-Mangr/commit/c0d11879f9530ae19b2c94c93a554ec231187e62). This is a proposed design and test plan. The [existing one-time API](mobile-realtime.md#one-time-service-location) remains the staging contract.
 
 **Decision.** Keep Laravel, Centrifugo and the existing shipment event database. Add a dedicated expiring Redis store for live positions when piloting movement. Kafka would become relevant if several independent systems needed durable replay of high-volume samples. This pilot needs the latest eligible fix and durable custody records. Keep live sharing off until the following checks pass.
 
 ## Follow-up
 
-[Current stop selection](mobile-current-stop.md) addresses the service boundary and tightens one-time fix validation after this baseline. The continuous tracking design below remains a proposal. Shared-IP limits still apply.
+[Current stop selection](mobile-current-stop.md) addresses the service boundary and tightens one-time fix validation after this baseline. Foreground live location is now a staging pilot. The field and load targets below remain to be verified. Shared-IP limits still apply.
 
 ## Findings from the implementation
 

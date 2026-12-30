@@ -1,0 +1,28 @@
+[Unit]
+Description=NWC staging volatile location store
+
+[Service]
+DynamicUser=yes
+Group=nwc-staging
+RuntimeDirectory=nwc-staging-location
+RuntimeDirectoryMode=0750
+WorkingDirectory=/run/nwc-staging-location
+Environment=LD_LIBRARY_PATH=/usr/local/lib/nwc-staging/location
+ExecStart=/usr/local/lib/nwc-staging/location/redis-server /usr/local/lib/nwc-staging/location/redis.conf
+Restart=on-failure
+RestartSec=3
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+LimitCORE=0
+MemoryMax=96M
+MemorySwapMax=0
+CPUQuota=30%
+UMask=0007
+
+[Install]
+WantedBy=multi-user.target

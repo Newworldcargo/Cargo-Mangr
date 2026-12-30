@@ -61,6 +61,8 @@ def render(source, address):
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/auth/password/(forgot|reset)(?:\?.*)?$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/realtime/token$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/customer/realtime/token$ $nwc_staging_customer_gate;'+'\n'
+             r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/assignments/[1-9][0-9]*/location/live/(start|renew|update|end)$ off;'+'\n'
+             r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/customer/assignments/[1-9][0-9]*/location/live/(watch|snapshot|unwatch)$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/mobile/(agent|driver)/current-stop$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/current-stop/(start|end)$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/assignments/[1-9][0-9]*/location/reply$ off;'+'\n'
@@ -231,7 +233,12 @@ def probe():
     status,_,challenge=request(BASE+'mobile/dispatch/assignments/1/location/request',{})
     require(status==401 and 'NWC Staging' in challenge, 'Expected Basic protection on dispatch location')
     print('PASS Basic protection on dispatch location')
+    status,_,challenge=request(BASE+'mobile/dispatch/assignments/1/location/live/watch',{})
+    require(status==401 and 'NWC Staging' in challenge, 'Expected Basic protection on live dispatch')
     checks=[('session',None,401)]
+    checks += [('mobile/customer/assignments/1/location/live/'+op,{},401) for op in ('watch','snapshot','unwatch')]
+    checks += [('mobile/'+role+'/assignments/1/location/live/'+op,{},401)
+               for role in ROLES for op in ('start','renew','update','end')]
     checks += [('mobile/customer/assignments/1/location/'+op,{},401) for op in ('request','read')]
     checks += [('mobile/'+role+'/current-stop'+suffix,body,401) for role in ROLES
                for suffix,body in [('',None),('/start',{}),('/end',{})]]

@@ -1,5 +1,7 @@
 # Staging mobile real-time updates
 
+[Live location integration for mobile and dispatch](mobile-live-location.md) covers the optional foreground stream added in 1.4.0.
+
 Customer, Agent and Driver each use a private [Centrifugo](https://centrifugal.dev/docs/transports/client_api) connection. REST still owns all data, permissions, offers, availability and custody. Socket updates are optional. Older app versions can continue polling unchanged.
 
 ## App integration
@@ -33,7 +35,7 @@ client.connect();
 - Receiving, presenting and confirming delivery also signal the owning Customer. Existing Customer notifications and dashboard reads remain authoritative.
 - Availability changes signal that app's current devices. Operators changing grants or assignments in unrelated legacy screens may not generate events. Refresh at offer expiry, periodically and on resume.
 
-Signals are best effort and can be repeated or coalesced. Read /activity?after=... as documented in [mobile operations](mobile-operations.md). Keep a low-frequency reconciliation timer even when connected. On disconnect fall back to foreground REST polling at 30 seconds with jitter. Missing signals do not invalidate receipts. There is no background push or GPS streaming in this release.
+Signals are best effort and can be repeated or coalesced. Read /activity?after=... as documented in [mobile operations](mobile-operations.md). Keep a low-frequency reconciliation timer even when connected. On disconnect fall back to foreground REST polling at 30 seconds with jitter. Missing signals do not invalidate receipts. Background push is outside this contract. Foreground GPS sharing uses a separate opt-in flow.
 
 The relay checks current devices, password binding, explicit grant version or Customer ownership before publishing. Revocation prevents renewal and excludes the device from future recipient selection. An existing transport can stay connected until ticket expiry. REST checks authorization again for every read and write.
 

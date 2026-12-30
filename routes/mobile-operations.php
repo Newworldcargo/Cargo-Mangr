@@ -22,3 +22,12 @@ Route::prefix('v1/mobile')->middleware('throttle:90,1,mobile-operations')->group
         Route::post('assignments/{assignment}/actions', 'Api\MobileOperationsController@act');
     });
 });
+
+// Location traffic has its own coarse IP limit and authenticated budgets in Redis.
+Route::prefix('v1/mobile')->withoutMiddleware('throttle:api')->middleware('throttle:240,1,mobile-live')
+    ->where(['assignment' => '[1-9][0-9]{0,17}'])->group(function () {
+        Route::post('customer/assignments/{assignment}/location/live/{operation}', 'Api\MobileOperationsController@customerLocation')
+            ->where('operation', 'watch|snapshot|unwatch');
+        Route::post('{role}/assignments/{assignment}/location/live/{operation}', 'Api\MobileOperationsController@liveLocation')
+            ->where(['role' => 'agent|driver', 'operation' => 'start|renew|update|end']);
+    });

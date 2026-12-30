@@ -121,6 +121,14 @@ final class Realtime
         return $events->count() + $availability->count();
     }
 
+    public function refreshOwner(int $assignment): void
+    {
+        $job = DB::table('mobile_assignments')->whereNotNull('active_shipment')->find($assignment);
+        if ($job) {
+            $this->publish($this->channels('customer', $job->customer_id, $job->client_id), ['type' => 'refresh']);
+        }
+    }
+
     public function prompt(object $stop, array $data): void
     {
         $this->publish([$this->channel($stop)], $data);

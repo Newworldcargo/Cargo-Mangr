@@ -123,6 +123,11 @@ final class MobileOperationsController
         return $this->response($exchange->view($request, $assignment, $operation, null));
     }
 
+    public function liveLocation(Request $request, string $role, int $assignment, string $operation, LocationExchange $exchange): JsonResponse
+    {
+        return $this->response($exchange->live($request, $assignment, $operation, Operator::session($request, $role)));
+    }
+
     public function locationReply(Request $request, string $role, int $assignment, LocationExchange $exchange): JsonResponse
     {
         return $this->response($exchange->reply($request, $assignment, Operator::session($request, $role)));

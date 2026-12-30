@@ -57,6 +57,11 @@ final class LocationExchange
         $channel = $this->gateway->viewer($request, !$client);
         if ($operation === 'ticket') return $this->gateway->connection($channel);
 
+        if (in_array($operation, ['watch', 'snapshot', 'unwatch'], true)) {
+            return app(LiveLocation::class)->viewer($stop, $operation, $channel,
+                $client ? 'customer' : 'dispatch', $client ? $client->user_id : $request->user()->id);
+        }
+
         $binding = ['channel' => $channel, 'assignmentId' => $id, 'revision' => (int) $job->revision,
             'session' => $stop->session_id];
         if ($operation === 'read') {
@@ -87,11 +92,22 @@ final class LocationExchange
         return $prompt;
     }
 
-    public function reply(Request $request, int $id, Operator $operator): array
+    private function publisher(Request $request, int $id, Operator $operator): object
     {
         $job = $this->job($request, $id);
         $stop = $this->active($job, $operator);
         abort_unless($stop->device_hash === $operator->deviceHash, 403);
+        return $stop;
+    }
+
+    public function live(Request $request, int $id, string $operation, Operator $operator): array
+    {
+        return app(LiveLocation::class)->operator($request, $this->publisher($request, $id, $operator), $operation);
+    }
+
+    public function reply(Request $request, int $id, Operator $operator): array
+    {
+        $stop = $this->publisher($request, $id, $operator);
         $input = Validator::make($request->json()->all(), [
             'accuracyMeters' => 'required_if:decision,share|prohibited_if:decision,decline|numeric|gt:0|max:100',
             'requestId' => 'required|uuid', 'decision' => 'required|in:share,decline',
@@ -102,7 +118,7 @@ final class LocationExchange
         ])->validate();
         $requestId = $input['requestId'];
         $binding = Cache::get('location:pending:'.$requestId);
-        abort_unless($binding && $binding['assignmentId'] === $id && $binding['revision'] == $job->revision
+        abort_unless($binding && $binding['assignmentId'] === $id && $binding['revision'] == $stop->revision
             && $binding['session'] === $stop->session_id && $binding['expiresAt'] > now()->timestamp, 410);
         $expiresAt = min($binding['expiresAt'], now()->timestamp + self::FRESH);
         if ($input['decision'] === 'share') {

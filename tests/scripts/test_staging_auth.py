@@ -74,6 +74,17 @@ class StagingRunnerTest(unittest.TestCase):
         self.assertEqual('$nwc_staging_customer_gate', gate('POST', 'mobile/customer/assignments/4/confirm'))
         self.assertIsNone(gate('GET', 'mobile/driver/dashboard', 'newworldcargo.com'))
         self.assertIsNone(gate('GET', 'mobile/driver/assignments/17/actions'))
+        for op in ('watch','snapshot','unwatch','start','renew','update','end'):
+            for role in ('customer','agent','driver','dispatch'):
+                path = f'mobile/{role}/assignments/2/location/live/{op}'
+                expected = None
+                if op in ('watch','snapshot','unwatch'):
+                    if role == 'customer': expected = '$nwc_staging_customer_gate'
+                elif role in ('agent','driver'):
+                    expected = 'off'
+                self.assertEqual(expected, gate('POST', path))
+                self.assertIsNone(gate('GET', path))
+                self.assertIsNone(gate('POST', path+'?test=1'))
         self.assertIsNone(gate('GET', 'mobile/customer/current-stop'))
         for role in ['driver', 'agent']:
             self.assertEqual('off', gate('GET', f'mobile/{role}/current-stop'))

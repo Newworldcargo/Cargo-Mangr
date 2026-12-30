@@ -1,5 +1,7 @@
 # Mobile operations on staging
 
+[Live location integration for mobile and dispatch](mobile-live-location.md) covers the optional foreground stream added in 1.4.0.
+
 [OpenAPI contract](mobile-operations.openapi.yaml) · [Current-stop integration for mobile developers](mobile-current-stop.md)
 
 The backend contracts below follow the dashboard notes in [Agent](https://github.com/Greenwebb/ncw-agents/blob/7f3ae65fac78adc58b29f1a04353860e1ca61c50/docs/dashboard-integration.md), [Driver](https://github.com/Greenwebb/nwc-driver/blob/3255d265439a1eb7ee243505599863d6c0d907bb/docs/dashboard-integration.md) and [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/blob/2630c583b5e6a7aa63f234e1f90d796d25aafa2e/docs/dashboard-integration.md). The published Agent and Driver builds still need adapters for the new endpoints. No changes to their existing login or session schemas are required.
