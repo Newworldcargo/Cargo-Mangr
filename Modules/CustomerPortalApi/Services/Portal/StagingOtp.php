@@ -3,22 +3,31 @@
 namespace Modules\CustomerPortalApi\Services\Portal;
 
 use App\Models\User;
+use Modules\CustomerPortalApi\Models\StagingCustomerCredential;
 use RuntimeException;
 
 /** Staging-only mail transport. No global mail overrides, outbox or SMS. */
 final class StagingOtp
 {
-    public static function customer(User $user): bool
+    public static function customer(User|StagingCustomerCredential $user): bool
     {
-        return (int) $user->role === 4 && self::approved($user);
+        return self::approved($user) && ($user instanceof StagingCustomerCredential
+            || (int) $user->role === 4
+            || (in_array((int) $user->role, [2, 5], true) && app(PortalCustomerAccess::class)->canAccess($user)));
     }
 
-    public static function approved(User $user): bool
+    public static function approved(User|StagingCustomerCredential $user): bool
     {
         if (!app()->environment('staging') || config('app.debug') ||
             rtrim((string) config('app.url'), '/') !== 'https://staging.newworldcargo.com' ||
             !in_array(config('mail.driver') ?? config('mail.default'), ['log', 'array'], true) ||
-            !in_array((int) $user->role, [2, 4, 5, User::MOBILE_APPLICANT], true) || (int) $user->id <= 0) {
+            (int) $user->id <= 0) {
+            return false;
+        }
+        if ($user instanceof StagingCustomerCredential) {
+            return $user->current() && filter_var($user->email, FILTER_VALIDATE_EMAIL);
+        }
+        if (!in_array((int) $user->role, [2, 4, 5, User::MOBILE_APPLICANT], true)) {
             return false;
         }
         $accounts = config('mobile_staging.otp_users', []);
@@ -40,9 +49,10 @@ final class StagingOtp
         return $s;
     }
 
-    public static function message(User $user, string $code, string $purpose): \Swift_Message
+    public static function message(User|StagingCustomerCredential $user, string $code, string $purpose): \Swift_Message
     {
-        if (!self::approved($user) || !preg_match('/^[0-9]{6}$/D', $code) ||
+        if (($user instanceof StagingCustomerCredential && $purpose !== 'password reset')
+            || !self::approved($user) || !preg_match('/^[0-9]{6}$/D', $code) ||
             !in_array($purpose, ['password reset', 'account verification', 'application verification'], true)) {
             throw new RuntimeException('Staging OTP recipient denied.');
         }
@@ -54,7 +64,7 @@ final class StagingOtp
             ->setBody("Your New World Cargo {$purpose} code is {$code}.\n\nIt expires in 10 minutes. Do not share it with anyone.\n\nIf you didn't request this code, you can ignore this email.");
     }
 
-    public static function deliver(User $user, string $code, string $purpose): void
+    public static function deliver(User|StagingCustomerCredential $user, string $code, string $purpose): void
     {
         $message = self::message($user, $code, $purpose);
         $s = self::settings();

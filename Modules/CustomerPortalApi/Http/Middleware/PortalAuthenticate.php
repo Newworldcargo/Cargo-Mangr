@@ -5,6 +5,7 @@ namespace Modules\CustomerPortalApi\Http\Middleware;
 use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Modules\CustomerPortalApi\Models\StagingCustomerCredential;
 use Illuminate\Support\Facades\Auth;
 use Modules\CustomerPortalApi\Services\Portal\CustomerContext;
 use Modules\CustomerPortalApi\Services\Portal\PortalBffService;
@@ -13,6 +14,10 @@ class PortalAuthenticate
 {
     public function handle(Request $request, Closure $next)
     {
+        // A Customer-only token never authenticates the privileged owner in the web guard.
+        if ($request->attributes->get(StagingCustomerCredential::class) instanceof StagingCustomerCredential) {
+            return $next($request);
+        }
         $bff = app(PortalBffService::class);
         $mobileUser = $bff->authenticateMobileToken($request);
         if ($bff->isMobileRequest($request) && $request->bearerToken() !== null && !$mobileUser) {

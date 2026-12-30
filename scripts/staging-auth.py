@@ -133,14 +133,18 @@ $ids=array_keys(config('mobile_staging.otp_users', []));
 $input=trim(stream_get_contents(STDIN));
 if ($input==='' && count($ids)!==1) exit(2);
 $id=$input==='' ? $ids[0] : $input;
-$u=App\Models\User::find($id);
-if (!$u || !$u->verified || !StagingOtp::approved($u)
-    || app(PortalAccountIdentifier::class)->find($u->email)?->id !== $u->id) exit(3);
+$owner=App\Models\User::find($id);
+if (!$owner || !$owner->verified ||
+    app(PortalAccountIdentifier::class)->find($owner->email)?->id !== $owner->id) exit(3);
+$profile=Modules\CustomerPortalApi\Models\StagingCustomerCredential::resolve($owner);
+$u=$profile ?? $owner;
+if (!StagingOtp::approved($u)) exit(3);
 $access=app(MobileAccess::class);
-$result=['uid'=>(string)$u->id,'email'=>$u->email,
-    'customer'=>StagingOtp::customer($u) && app(PortalCustomerAccess::class)->canAccess($u)];
+$result=['uid'=>(string)$u->id,'email'=>$u->email,'profile'=>(bool)$profile,
+    'initialized'=>(bool)$u->password,
+    'customer'=>StagingOtp::customer($u) && app(PortalCustomerAccess::class)->canAccess($owner)];
 foreach (['agent','driver'] as $role) {
-    $result[$role]=($access->version($u,$role) ?? 0)>0;
+    $result[$role]=!$profile && ($access->version($owner,$role) ?? 0)>0;
 }
 try {
     StagingOtp::settings();
@@ -151,12 +155,13 @@ config(['cache.default'=>'array']);
 $challenge = new class extends Modules\CustomerPortalApi\Services\Portal\PortalPasswordChallenge {
     public $sent = [];
     protected function sendStaging(App\Models\User $user, string $code): void { $this->sent[] = $code; }
+    protected function sendProfile(Modules\CustomerPortalApi\Models\StagingCustomerCredential $user, string $code): void { $this->sent[] = $code; }
 };
 $challenge->send($u);
 $challenge->send($u);
 if (count($challenge->sent)!==1) exit(4);
 $code=$challenge->sent[0];
-$admin=clone $u;
+$admin=clone $owner;
 $admin->role=1;
 $changed=clone $u;
 $changed->email='changed@example.invalid';
@@ -275,7 +280,7 @@ $n=Illuminate\Support\Facades\DB::table('customer_portal_bff_sessions')
 exit($n===1?0:4);
 """
         for attempt in range(2):
-            if attempt:
+            if attempt and not account.get('profile'):
                 require(run('php','-r',force_expiry,body=token,must=False).returncode==0,
                         'Customer test grant missing or unable to age this test session.')
             status,info,_=request(BASE+'session',token=token)
@@ -285,7 +290,10 @@ exit($n===1?0:4);
         require(request(BASE+'auth/logout',{},token,csrf)[0]==204,'Customer logout failed.')
         status,info,_=request(BASE+'session',token=token)
         require(status==401 and isinstance(info,dict),'Customer token remained active.')
-    print('PASS customer login, renewal after forced expiry, logout and revocation')
+    if account.get('profile'):
+        print('PASS Customer-only login, persistence, logout and revocation')
+    else:
+        print('PASS customer login, renewal after forced expiry, logout and revocation')
 
 def secret(prompt):
     import getpass, warnings
@@ -325,7 +333,8 @@ def otp_reset(role, account):
         require(request(auth+'logout',{},token,csrf)[0]==204,'Logout failed.')
         status,body,_=request(me,token=token)
         require(status==401 and isinstance(body,dict),'Token remained usable after logout.')
-    print('This sends a code to the account email and changes the shared staging password for every app.')
+    scope='Customer-only' if account.get('profile') else 'shared staging'
+    print('This sends a code to the account email and changes the '+scope+' password.')
     require(input('Type RESET '+role+' to proceed: ')=='RESET '+role,'Cancelled.')
     old=account['password']
     new=secret('New unique staging test password (12-64 ASCII characters): ')
@@ -344,7 +353,7 @@ def otp_reset(role, account):
         body=dict(identifier,code=otp,password=new,password_confirmation=new)
         status,response,_=request(auth+'password/reset',body)
         require(status==200 and isinstance(response,dict),'Reset HTTP '+str(status))
-        print('PASS '+role+' OTP accepted and shared staging password changed')
+        print('PASS '+role+' OTP accepted and '+scope+' password changed')
         status,info,_=request(me,token=token)
         require(status==401 and isinstance(info,dict),'Pre-reset token remained usable.')
         token=None
@@ -381,7 +390,9 @@ def main():
     roles=[selected] if selected else ['customer',*ROLES]
     account=enrolled_user(args.user_id,roles)
     if args.otp_reset or args.sessions:
-        account['password']=secret('Current staging password (hidden): ')
+        require(account.get('initialized',True), 'First set a Customer password through Forgot password in the app.')
+        prompt='Current Customer app password (hidden): ' if account.get('profile') else 'Current staging password (hidden): '
+        account['password']=secret(prompt)
         require(account['password'],'A password is required.')
     if args.otp_reset:
         otp_reset(args.otp_reset,account)

@@ -3,6 +3,7 @@
 namespace Modules\CustomerPortalApi\Http\Controllers\Api\V1;
 
 use App\Models\User;
+use Modules\CustomerPortalApi\Models\StagingCustomerCredential;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -16,6 +17,7 @@ use Modules\CustomerPortalApi\Http\Resources\AuthUserResource;
 use Modules\CustomerPortalApi\Services\Portal\GoogleIdentity;
 use Modules\CustomerPortalApi\Services\Portal\PortalBffService;
 use Modules\CustomerPortalApi\Services\Portal\PortalCustomerAccess;
+use Modules\CustomerPortalApi\Services\Portal\PortalAccountIdentifier;
 use Modules\CustomerPortalApi\Services\Portal\PortalOtpNotifier;
 
 class AuthController extends PortalController
@@ -105,6 +107,19 @@ class AuthController extends PortalController
         return \Modules\CustomerPortalApi\Services\Portal\StagingOtp::customer($user);
     }
 
+    private function customerLogin(Request $request, string $identifier): User|StagingCustomerCredential|null
+    {
+        $user = app(PortalAccountIdentifier::class)->find($identifier);
+        if (!app()->environment('staging') || !$user) {
+            return $user;
+        }
+        if ((int) $user->role === User::ADMIN && app(PortalBffService::class)->isMobileRequest($request)) {
+            $credential = StagingCustomerCredential::resolve($user);
+            return $credential && $this->stagingCustomer($credential) ? $credential : null;
+        }
+        return $this->stagingCustomer($user) ? $user : null;
+    }
+
     public function login(Request $request)
     {
         $validator = Validator::make($request->all(), [
@@ -117,13 +132,15 @@ class AuthController extends PortalController
         }
 
         $identifier = trim($request->input('identifier'));
-        $user = app(\Modules\CustomerPortalApi\Services\Portal\PortalAccountIdentifier::class)->find($identifier);
-        if (app()->environment('staging') && $user && !$this->stagingCustomer($user)) {
-            $user = null;
+        $user = $this->customerLogin($request, $identifier);
+
+        if (!$user || !$user->password || !Hash::check($request->input('password'), $user->password)) {
+            return $this->problem($request, 'UNAUTHENTICATED', 'The supplied credentials are invalid.', 401);
         }
 
-        if (!$user || !Hash::check($request->input('password'), $user->password)) {
-            return $this->problem($request, 'UNAUTHENTICATED', 'The supplied credentials are invalid.', 401);
+        if ($user instanceof StagingCustomerCredential) {
+            return $this->success($request, $user->profile(), 200, ['mobileSession' => $user->issue()])
+                ->header('Cache-Control', 'no-store');
         }
 
         // Only disclose email completion after the caller proves their credentials.
@@ -289,11 +306,9 @@ class AuthController extends PortalController
         if ($validator->fails()) return $this->problem($request, 'VALIDATION_FAILED', 'Enter your email address or phone number.', 422, $validator->errors()->toArray());
 
         $identifier = strtolower(trim((string) $request->input('identifier')));
-        $user = app(\Modules\CustomerPortalApi\Services\Portal\PortalAccountIdentifier::class)->find($identifier);
-        if (app()->environment('staging') && $user && !$this->stagingCustomer($user)) {
-            $user = null;
-        }
-        $client = $user ? app(\Modules\CustomerPortalApi\Services\Portal\PortalCustomerAccess::class)->clientFor($user) : null;
+        $user = $this->customerLogin($request, $identifier);
+        $client = $user instanceof StagingCustomerCredential
+            ? $user->client : app(PortalCustomerAccess::class)->clientFor($user);
         if ($user && $client) {
             try {
                 app(\Modules\CustomerPortalApi\Services\Portal\PortalPasswordChallenge::class)->send($user);
@@ -316,12 +331,10 @@ class AuthController extends PortalController
         if ($validator->fails()) return $this->problem($request, 'VALIDATION_FAILED', 'Please correct the password fields.', 422, $validator->errors()->toArray());
 
         $identifier = strtolower(trim((string) $request->input('identifier')));
-        $user = app(\Modules\CustomerPortalApi\Services\Portal\PortalAccountIdentifier::class)->find($identifier);
-        if (app()->environment('staging') && $user && !$this->stagingCustomer($user)) {
-            $user = null;
-        }
-        $client = $user ? app(\Modules\CustomerPortalApi\Services\Portal\PortalCustomerAccess::class)->clientFor($user) : null;
-        if (!$user || !$client || !$user->verified) {
+        $user = $this->customerLogin($request, $identifier);
+        $client = $user instanceof StagingCustomerCredential
+            ? $user->client : app(PortalCustomerAccess::class)->clientFor($user);
+        if (!$user || !$client || ($user instanceof User && !$user->verified)) {
             return $this->problem($request, 'OTP_INVALID', 'The verification code is invalid.', 422);
         }
         $lock = \Illuminate\Support\Facades\Cache::lock('portal-password-reset:'.$user->id, 15);
@@ -329,6 +342,10 @@ class AuthController extends PortalController
         try {
         if (!app(\Modules\CustomerPortalApi\Services\Portal\PortalPasswordChallenge::class)->consume($user, $request->input('code'))) {
             return $this->problem($request, 'OTP_INVALID', 'The code is incorrect or expired. Request a new code if needed.', 422);
+        }
+        if ($user instanceof StagingCustomerCredential) {
+            $user->setCustomerPassword($request->input('password'));
+            return $this->success($request, null);
         }
         DB::transaction(function () use ($user, $request) {
         $user->forceFill([
@@ -348,14 +365,16 @@ class AuthController extends PortalController
     {
         $validator = Validator::make($request->all(), ['password' => ['required', 'string']]);
         if ($validator->fails()) return $this->problem($request, 'VALIDATION_FAILED', 'A password is required.', 422, $validator->errors()->toArray());
-        $user = Auth::guard('web')->user();
+        $user = $request->attributes->get(StagingCustomerCredential::class) ?? Auth::guard('web')->user();
         if (app()->environment('staging') && $user && !$this->stagingCustomer($user)) {
             return $this->problem($request, 'UNAUTHENTICATED', 'A staging customer session is required.', 401);
         }
         if (!$user || !Hash::check($request->input('password'), $user->password)) {
             return $this->problem($request, 'CURRENT_PASSWORD_INVALID', 'The current password is invalid.', 422);
         }
-        $request->session()->put('portal_recent_auth_at', now()->timestamp);
+        if ($user instanceof User) {
+            $request->session()->put('portal_recent_auth_at', now()->timestamp);
+        }
         return $this->success($request, null);
     }
 
@@ -366,12 +385,16 @@ class AuthController extends PortalController
             'nextPassword' => ['required', 'string', 'min:8'],
         ]);
         if ($validator->fails()) return $this->problem($request, 'VALIDATION_FAILED', 'Please correct the password fields.', 422, $validator->errors()->toArray());
-        $user = Auth::guard('web')->user();
+        $user = $request->attributes->get(StagingCustomerCredential::class) ?? Auth::guard('web')->user();
         if (app()->environment('staging') && $user && !$this->stagingCustomer($user)) {
             return $this->problem($request, 'UNAUTHENTICATED', 'A staging customer session is required.', 401);
         }
         if (!$user || !Hash::check($request->input('currentPassword'), $user->password)) {
             return $this->problem($request, 'CURRENT_PASSWORD_INVALID', 'The current password is invalid.', 422);
+        }
+        if ($user instanceof StagingCustomerCredential) {
+            $user->setCustomerPassword($request->input('nextPassword'));
+            return $this->success($request, null);
         }
         $user->password = Hash::make($request->input('nextPassword'));
         $user->save();
@@ -409,6 +432,10 @@ class AuthController extends PortalController
 
     public function logout(Request $request)
     {
+        if ($request->attributes->has(StagingCustomerCredential::class)) {
+            StagingCustomerCredential::logout($request);
+            return response()->noContent();
+        }
         $bff = app(PortalBffService::class);
         if ($bff->isMobileRequest($request)) {
             $bff->revokeMobileToken($request);

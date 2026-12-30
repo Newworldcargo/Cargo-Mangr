@@ -1,0 +1,180 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Modules\Cargo\Entities\Client;
+use Modules\CustomerPortalApi\Models\StagingCustomerCredential;
+use Modules\CustomerPortalApi\Services\Portal\PortalPasswordChallenge;
+use Modules\CustomerPortalApi\Services\Portal\StagingOtp;
+use Tests\TestCase;
+
+class CustomerProfileLoginTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private User $owner;
+    private Client $client;
+    private PortalPasswordChallenge $challenge;
+    private const AUTH = '/api/v1/auth/';
+    private const LOGIN = ['identifier' => 'OWNER@example.test'];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->app->detectEnvironment(fn () => 'staging');
+        config(['app.debug' => false, 'app.url' => 'https://staging.newworldcargo.com',
+            'mail.driver' => 'log', 'cache.default' => 'array', 'mobile_staging.otp_users' => [],
+            'mobile_staging.smtp' => ['from' => 'sender@example.test','host' => 'smtp.example.test',
+                'port' => 587, 'username' => 'test', 'password' => 'test']]);
+        $this->owner = User::create(['name' => 'Admin', 'role' => 1, 'verified' => true,
+            'email' => 'owner@example.test', 'password' => Hash::make('admin-secret')]);
+        $this->owner->forceFill(['email_verified_at' => now(), 'remember_token' => 'unchanged'])->save();
+        $this->client = Client::create(['name' => 'Customer Profile', 'email' => $this->owner->email,
+            'user_id' => $this->owner->id, 'is_archived' => 0, 'code' => 987,
+            'responsible_mobile' => '+260970000000']);
+        $this->challenge = new class extends PortalPasswordChallenge {
+            public array $messages = [];
+            protected function sendProfile(StagingCustomerCredential $user, string $code): void
+            {
+                $message = StagingOtp::message($user, $code, 'password reset');
+                $this->messages[] = [array_keys($message->getTo()), $code];
+            }
+            protected function sendStaging(User $user, string $code): void
+            {
+                $this->messages[] = [[$user->email], $code];
+            }
+        };
+        app()->instance(PortalPasswordChallenge::class, $this->challenge);
+        $this->withHeader('X-NWC-Mobile-Client', '1');
+    }
+
+    private function enroll(): void
+    {
+        DB::table('staging_customer_credentials')->insert(['id' => $this->owner->id,
+            'client_id' => $this->client->id, 'email' => $this->owner->email]);
+    }
+
+    private function reset(string $new): void
+    {
+        $this->postJson(self::AUTH.'password/forgot', self::LOGIN)->assertOk();
+        [$to, $code] = $this->challenge->messages[count($this->challenge->messages)-1];
+        $this->assertSame([$this->owner->email], $to);
+        $data = self::LOGIN + ['code' => $code, 'password' => $new, 'password_confirmation' => $new];
+        $this->postJson(self::AUTH.'password/reset', $data)->assertOk();
+        $this->postJson(self::AUTH.'password/reset', $data)->assertStatus(422);
+    }
+
+    private function login(string $password): array
+    {
+        return $this->postJson(self::AUTH.'login', self::LOGIN + compact('password'))->assertOk()
+            ->assertJsonPath('data.firstName', 'Customer')->json('meta.mobileSession');
+    }
+
+    public function test_reset_and_login_never_use_admin_password_or_web_guard(): void
+    {
+        $this->enroll();
+        $before = $this->owner->refresh()->getRawOriginal();
+        $this->postJson(self::AUTH.'login', self::LOGIN + ['password'=>'admin-secret'])->assertUnauthorized();
+        $this->reset('customer-secret');
+        $this->assertFalse(StagingOtp::approved($this->owner));
+        $session = $this->login('customer-secret');
+        $this->assertGuest('web');
+        $this->withToken($session['token'])->getJson('/api/v1/session')->assertOk()
+            ->assertJsonPath('data.id', (string) $this->owner->id);
+        $this->assertGuest('web');
+        $this->getJson('/api/v1/shipments')->assertForbidden();
+        $this->postJson(self::AUTH.'logout')->assertStatus(419);
+        $this->withHeader('X-CSRF-Token', $session['csrfToken'])->postJson(self::AUTH.'logout')->assertNoContent();
+        $this->getJson('/api/v1/session')->assertUnauthorized();
+        $this->assertSame($before, $this->owner->refresh()->getRawOriginal());
+        $this->assertDatabaseCount('customer_portal_bff_sessions', 0);
+    }
+
+    public function test_change_and_reset_revoke_only_customer_tokens(): void
+    {
+        $this->enroll();
+        $this->reset('first-password');
+        $one = $this->login('first-password');
+        $two = $this->login('first-password');
+        $this->withToken($one['token'])->withHeader('X-CSRF-Token',$one['csrfToken'])
+            ->postJson(self::AUTH.'password/change',['currentPassword'=>'first-password','nextPassword'=>'second-password'])->assertOk();
+        foreach ([$one,$two] as $session) {
+            $this->withToken($session['token'])->getJson('/api/v1/session')->assertUnauthorized();
+        }
+        $third = $this->login('second-password');
+        $this->travel(65)->seconds();
+        $this->reset('third-password');
+        $this->withToken($third['token'])->getJson('/api/v1/session')->assertUnauthorized();
+        $this->assertTrue(Hash::check('admin-secret',$this->owner->refresh()->password));
+    }
+
+    public function test_unenrolled_wrong_email_archived_or_ambiguous_profiles_do_not_send(): void
+    {
+        $this->postJson(self::AUTH.'password/forgot', self::LOGIN)->assertOk();
+        $this->enroll();
+        $this->client->update(['email'=>'changed@example.test']);
+        $this->postJson(self::AUTH.'password/forgot', self::LOGIN)->assertOk();
+        $this->client->update(['email'=>$this->owner->email,'is_archived'=>1]);
+        $this->postJson(self::AUTH.'password/forgot', self::LOGIN)->assertOk();
+        $this->client->update(['is_archived'=>0]);
+        $this->client->replicate()->save();
+        $this->postJson(self::AUTH.'password/forgot', self::LOGIN)->assertOk();
+        $this->assertSame([], $this->challenge->messages);
+    }
+
+    public function test_shared_phone_is_rejected_and_web_cannot_use_customer_password(): void
+    {
+        $this->enroll();
+        User::create(['email'=>'other@example.test','password'=>bcrypt('other-password'),
+            'role'=>4,'name'=>'Other','responsible_mobile'=>'0970000000']);
+        $this->postJson(self::AUTH.'password/forgot', ['identifier'=>'0970000000'])->assertOk();
+        $this->assertSame([], $this->challenge->messages);
+        $this->reset('customer-secret');
+        $this->withHeader('X-NWC-Mobile-Client','0')->postJson(self::AUTH.'login',
+            self::LOGIN + ['password'=>'customer-secret'])->assertUnauthorized();
+        $this->withSession(['_token'=>'web-csrf'])->withHeader('X-CSRF-Token','web-csrf')->postJson(route('login.request'), ['email'=>$this->owner->email,'password'=>'customer-secret'])->assertStatus(422);
+        $this->assertGuest();
+    }
+
+    public function test_profile_code_expires_and_cannot_reset_another_identity(): void
+    {
+        $this->enroll();
+        $other = User::create(['name'=>'Customer Profile', 'email'=>'other@example.test',
+            'password'=>bcrypt('other-password'), 'role'=>4, 'verified'=>true]);
+        Client::create(['code'=>988, 'user_id'=>$other->id, 'name'=>$other->name,
+            'email'=>$other->email, 'is_archived'=>0, 'responsible_mobile'=>'0971111111']);
+        config(['mobile_staging.otp_users'=>[$other->id=>$other->email]]);
+        $this->postJson(self::AUTH.'password/forgot', self::LOGIN)->assertOk();
+        $data = ['code'=>$this->challenge->messages[0][1], 'password'=>'new-password', 'password_confirmation'=>'new-password'];
+        $this->postJson(self::AUTH.'password/reset', ['identifier'=>$other->email] + $data)->assertStatus(422);
+        $this->travel(11)->minutes();
+        $this->postJson(self::AUTH.'password/reset', self::LOGIN + $data)->assertStatus(422);
+        $this->assertNull(StagingCustomerCredential::findOrFail($this->owner->id)->password);
+        $this->assertTrue(Hash::check('other-password', $other->refresh()->password));
+    }
+
+    public function test_session_stops_when_profile_is_archived(): void
+    {
+        $this->enroll();
+        $this->reset('customer-secret');
+        $session = $this->login('customer-secret');
+        $this->client->update(['is_archived'=>1]);
+        $this->withToken($session['token'])->getJson('/api/v1/session')->assertUnauthorized();
+    }
+
+    public function test_enrolled_staff_and_drivers_require_active_customer_profile(): void
+    {
+        foreach ([2,5] as $role) {
+            $this->owner->update(['role'=>$role]);
+            config(['mobile_staging.otp_users'=>[$this->owner->id=>$this->owner->email]]);
+            $this->assertTrue(StagingOtp::customer($this->owner));
+            $this->client->update(['is_archived'=>1]);
+            $this->assertFalse(StagingOtp::customer($this->owner));
+            $this->client->update(['is_archived'=>0]);
+        }
+    }
+}

@@ -29,3 +29,11 @@ Only run `--otp-reset` with an explicit request to change the selected login's p
 Use `--apply` separately for reviewed Nginx changes. A new or IP-restricted installation requires `--tester-ip`. An existing managed configuration without an IP restriction can retain that configuration. Only the staging host should serve these routes. The admin dashboard and unrelated endpoints must remain protected.
 
 Run database-refreshing tests only in an isolated checkout. Never put passwords, codes, tokens or private account details in tickets or Git.
+
+## Customer mobile access for a privileged owner
+
+An existing administrator with a verified email and one active Customer profile can be enrolled separately on staging. Apply the staging_customer_credentials migration and provision the exact users.id in id, the linked clients.id in client_id and the shared verified email. Leave password null. Do not copy the administrator password hash. Enrollment requires an explicit database record. No role grants or user records change.
+
+The first Forgot password flow in the native Customer app sends a code to that address. It sets a Customer-only password. Web Admin authentication remains independent. The login never creates an authenticated web session. Customer-only tokens support session checks, password checks and changes, and logout. Operational endpoints remain outside this credential's scope. Use the regular enrolled Customer identity for operational workflows.
+
+For the private staging check, use --role customer with --user-id set to the enrolled owner's users.id. The standard three-app check continues to use the ordinary enrolled identity. A shared phone number cannot select an account. Use the unique email. Missing, mismatched, archived or ambiguous customer links fail closed.

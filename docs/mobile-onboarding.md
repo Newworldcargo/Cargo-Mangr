@@ -91,7 +91,7 @@ Top administrators use **Users → App access → Review mobile applications**. 
 
 ## Staging deployment
 
-1. Back up staging and inspect migration status. Confirm that the staging device grants migration and the five 2026_12_30 migrations ran in order. Refresh configuration and route caches. Use a persistent shared cache.
+1. Back up staging and inspect migration status. Confirm that the staging device grants migration and the six 2026_12_30 migrations ran in order. Refresh configuration and route caches. Use a persistent shared cache.
 2. Enroll the intended staging logins and configure the dedicated NWC_STAGING_OTP_* settings. Each enrolled account receives codes at its registered email. Use separate database grants for each operational app. Leave NWC_STAGING_AGENT_USER_IDS and NWC_STAGING_DRIVER_USER_IDS empty for database-only access.
 3. SMS is optional. To enable it use a dedicated [Twilio Verify service](https://www.twilio.com/docs/verify/api/verification-check) and set NWC_STAGING_VERIFY_ACCOUNT, NWC_STAGING_VERIFY_TOKEN and NWC_STAGING_VERIFY_SERVICE in staging only. Set NWC_STAGING_VERIFY_RECIPIENTS to a JSON object mapping user IDs to their approved international test phone numbers. Keep debug disabled.
 4. Exempt only the listed methods and paths on the staging hostname. Keep unknown routes, registration, and the admin dashboard protected. Never embed staging Basic Auth credentials in apps.

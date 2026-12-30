@@ -4,6 +4,7 @@ namespace Modules\CustomerPortalApi\Http\Middleware;
 
 use Closure;
 use Illuminate\Http\Request;
+use Modules\CustomerPortalApi\Models\StagingCustomerCredential;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Cookie;
 use Modules\CustomerPortalApi\Services\Portal\PortalBffService;
@@ -20,6 +21,18 @@ class PortalCsrfMiddleware
                 || $request->is('api/v1/auth/password/forgot')
                 || $request->is('api/v1/auth/password/reset')
                 || $request->is('api/v1/telemetry/events');
+
+            if (!$exempt && ($credential = StagingCustomerCredential::fromToken($request))) {
+                if (!$request->is('api/v1/session', 'api/v1/auth/logout', 'api/v1/auth/password/change', 'api/v1/auth/password/verify')) {
+                    return $this->problem($request, 'FORBIDDEN', 'Customer authentication only.', 403);
+                }
+                $provided = (string) $request->header(config('customerportalapi.csrf_header', 'X-CSRF-Token'));
+                if ($unsafe && !hash_equals(StagingCustomerCredential::csrf($request->bearerToken()), $provided)) {
+                    return $this->problem($request, 'CSRF_TOKEN_MISMATCH', 'A valid CSRF token is required.', 419);
+                }
+                $request->attributes->set(StagingCustomerCredential::class, $credential);
+                return $next($request);
+            }
 
             if ($unsafe && !$exempt) {
                 $user = $bff->authenticateMobileToken($request);

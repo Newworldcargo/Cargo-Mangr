@@ -23,7 +23,7 @@ Customer login, OTP recipient policy, administrative sign-in and existing manual
 ## Deployment and rollback
 
 1. Use a disposable checkout for scripts/identity-regression.sh and the full suite. Check both historical staff codes and existing preview logins. Review existing grants and duplicate profiles before rollout.
-2. Before deploying to staging, snapshot the staging database, confirm the staging environment and review pending migrations. Ensure the staging device grant table exists, then apply all five 2026_12_30 migrations in order before enabling this branch. See [the onboarding deployment notes](mobile-onboarding.md). Refresh the route and configuration caches. The migration has no backfill.
+2. Before deploying to staging, snapshot the staging database, confirm the staging environment and review pending migrations. Ensure the staging device grant table exists, then apply all six 2026_12_30 migrations in order before enabling this branch. See [the onboarding deployment notes](mobile-onboarding.md). Refresh the route and configuration caches. The migration has no backfill.
 3. Exercise lookup, grant, denial, revocation and regrant using staging test identities. Confirm that historical roles and client links did not change. Check that staff outside the chosen branch and archived drivers cannot use the app. Check Admin and Customer login separately.
 4. For rollback, disable preview access and invalidate outstanding preview sessions before restoring the previous release. Preserve the decisions table and its audit history. Reconcile revocations with the old fixture configuration before reopening access. Reverting code alone can restore old allowlisted access.
 
