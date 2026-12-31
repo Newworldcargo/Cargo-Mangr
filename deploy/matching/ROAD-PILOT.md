@@ -1,12 +1,23 @@
 # Central Lusaka road routing pilot
 
-The [v0.17 routing API](https://github.com/Greenwebb/matching-engine/blob/104d8e6ba3d4926b43f4643e659d37a225a9251a/docs/ROUTING.md) runs inside the existing private Go process. Laravel verifies grants, availability, float, payment, custody, branch scope and current shipment state. Go computes paths, ranks drivers and plans fleets. GPS stays subject to the existing consent and service windows. This integration does not start a location poller.
+The [v0.17 routing API](https://github.com/Greenwebb/matching-engine/blob/295932420f45c2a042d196d269b5c77456082628/docs/ROUTING.md) runs inside the existing private Go process. Laravel verifies grants, availability, float, payment, custody, branch scope and current shipment state. Go computes paths, ranks drivers and plans fleets. GPS stays subject to the existing consent and service windows. This integration does not start a location poller.
 
 ## Staging findings · 31 December 2026
 
-The staged engine is pinned at 104d8e6b. Laravel defaults remain unchanged. Road flags were enabled within the rehearsal process only. The map contains 26,086 nodes and 5,300 highway ways. The service reported about 16 MiB after the coverage checks. This is a sample, not a capacity limit.
+Staging uses [29593242](https://github.com/Greenwebb/matching-engine/tree/295932420f45c2a042d196d269b5c77456082628) on fix/bounded-road-pairs. Its code matches 227f15b9, followed by a documentation change. The graph contains 26,086 nodes and 5,300 highway ways. The staging process reported about 16 MiB after the checks. This is a sample, not a capacity limit.
 
-Run `php scripts/road-rehearsal.php --coverage` after installing the script. It checks all 30 directed pairs without Google or assignments. It exits unsuccessfully if any search is incomplete. The current snapshot reproduced 26 successful routes, four incomplete searches and correct OFF_MAP rejection. The isolated sequential sample took 9.4 ms median and 18.4 ms p95 on loopback. No throughput was measured.
+Run `php scripts/road-rehearsal.php --coverage` after installing the script. It tests 30 directed pairs without Google or assignments. It exits unsuccessfully if any search is incomplete. All 30 pairs passed on staging and the off-map point was rejected. All 26 previously successful routes retained their exact returned metres and whole seconds. A separate local comparison against a full reverse search on this graph confirmed the same distances and times for all 30 pairs.
+
+| Previously incomplete pair | Road metres | Driving seconds |
+| --- | ---: | ---: |
+| Thabo Mbeki → Church | 5411 | 650 |
+| Thabo Mbeki → Los Angeles | 7201 | 865 |
+| Los Angeles → Kasiba | 5090 | 611 |
+| Los Angeles → Thabo Mbeki | 7048 | 846 |
+
+### Pricing and dispatch
+
+NWC_ROAD_ROUTING=google on staging selects Google for eligible local advance quotes. Existing accepted amounts stay fixed. Local advance pricing is still off. This setting does not bill customers or change manual or international pricing. The Go distance is available to dispatch independently. The following comparison used public points.
 
 | Public road points | Go metres / seconds | Google metres / seconds |
 | --- | ---: | ---: |
@@ -14,13 +25,13 @@ Run `php scripts/road-rehearsal.php --coverage` after installing the script. It 
 | Benakale → Church | 2630 / 316 | 3805 / 473 |
 | Benakale → Kasiba | 2463 / 296 | 2770 / 367 |
 
-Go used 30 km/h before historical calibration. Google used DRIVE with TRAFFIC_UNAWARE. These are predictions. Review the return trip on the ground before using it for pricing. The distance differs by 1,175 metres, about 31% of the Google route. Check access, permitted turns and each snapped side of the road.
+Go used an initial speed of 30 km/h. Google's default Benakale → Church path uses a U-turn on Great East Road. A second Google path measures 2,925 m via Paseli Road. Go uses Chozi Road and Mwambeshi Road. These are distinct itineraries. The shortest route still needs local checks for permitted turns and vehicle access. Do not mix provider distances or silently recalculate a signed quote.
 
-### Reproduction for the engine developer
+### Search limits and verification
 
-Use the numbered points in [road-rehearsal.php](road-rehearsal.php). The failures are Thabo Mbeki → Church (4→0), Thabo Mbeki → Los Angeles (4→5), Los Angeles → Kasiba (5→2) and Los Angeles → Thabo Mbeki (5→4). In an isolated Go test loading the same graph with no weights, call graph.To(destination,30,nil,&budget) with budget 64000 followed by search.From(origin,true). All four failures reached 16,000 labels in internal/osm/route.go before the edge budget. They inspected 35,236, 35,310, 35,358 and 35,203 incident edges respectively. Keep the guard. Evaluate a bounded point-to-point search for individual routes separately from reverse many-candidate pickup ranking. Check memory and correctness on these same pairs before release.
+On 104d8e6b the four searches reached 16,000 labels. The updated pair search runs from both ends, preserving the original 16,000 combined label limit, 64,000 edge checks and 2,048 output segments. It walks intermediate segments without allocating a search label where there is no turn choice. This also applies to fleet legs and shipment reachability. Candidate ranking still uses a shared reverse search. Incomplete searches continue to fail closed. The 30-pair result covers point-to-point routing only.
 
-The Laravel probe rejected 4→0 with fallback off. With fallback explicitly enabled for that process Google returned 5,675 m and 730 s. No customer prices were changed. Agent and Driver road ranking and the road fleet preview passed. The existing truck rehearsal also passed rerouting, replacement, six-agent collection and twelve-stop custody checks. These used rehearsal records. Physical devices and real journey timing remain open.
+Agent and Driver ranking, fleet preview, replacement, rerouting and custody rehearsals passed. No operational assignment was published. Review permit restrictions and real timings before expanding coverage or switching pricing providers.
 
 ## Reproduce the staging build
 
