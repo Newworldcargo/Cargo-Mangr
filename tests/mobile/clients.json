@@ -2,37 +2,43 @@
   "agent": {
     "repo": "Greenwebb/ncw-agents",
     "branch": "feature/mobile-staging-api",
-    "sha": "d7ff2f65bb36ad02576cd64bb79b6a92f5766f43",
+    "sha": "2b26cf686670831087814a4f64a95b4d3472fe7a",
     "files": {
       "src/infrastructure/auth/dispatch.js": "ba65b8a36bd62a9d3e39ca2e426c9b9d6e6de461f0d4cc1c848b6969b536029f",
       "src/infrastructure/auth/work-dashboard.js": "8a0faa39b8575dd0483191455678945ce17a26aecd2550576dc2410e191a08c1",
       "src/infrastructure/auth/operator-wallet.js": "0503b689de74b74ad4ad9a56900faccc5b624257a942410d7028fd62e28c5dfb",
-      "src/infrastructure/auth/delivery-exceptions.js": "1ddac2136b9efdffe6bd844681ead8732e0f3f843a6b4a349d9b1b6e8fa83f08"
+      "src/infrastructure/auth/delivery-exceptions.js": "1ddac2136b9efdffe6bd844681ead8732e0f3f843a6b4a349d9b1b6e8fa83f08",
+      "src/infrastructure/auth/delivery-journal.js": "74f33f702c068f8fa42a9a4c21c6d83e8a46c5bbfeb52ab22670b233fdd082e9",
+      "src/infrastructure/auth/delivery-recovery.js": "6c679adadc5d1d36b6c921190948dde988a5b362ebbdcb4d17e0e1c5b85ecd16"
     }
   },
   "driver": {
     "repo": "Greenwebb/nwc-driver",
     "branch": "feature/mobile-staging-api",
-    "sha": "834664c423abb15fedf82207041c57a5925819c2",
+    "sha": "2a0ef05cfea506f89f142d37d951ac6d94beda2f",
     "files": {
       "src/infrastructure/auth/dispatch.js": "ba65b8a36bd62a9d3e39ca2e426c9b9d6e6de461f0d4cc1c848b6969b536029f",
       "src/infrastructure/auth/work-dashboard.js": "8a0faa39b8575dd0483191455678945ce17a26aecd2550576dc2410e191a08c1",
       "src/infrastructure/auth/operator-wallet.js": "0503b689de74b74ad4ad9a56900faccc5b624257a942410d7028fd62e28c5dfb",
-      "src/infrastructure/auth/delivery-exceptions.js": "1ddac2136b9efdffe6bd844681ead8732e0f3f843a6b4a349d9b1b6e8fa83f08"
+      "src/infrastructure/auth/delivery-exceptions.js": "1ddac2136b9efdffe6bd844681ead8732e0f3f843a6b4a349d9b1b6e8fa83f08",
+      "src/infrastructure/auth/delivery-journal.js": "74f33f702c068f8fa42a9a4c21c6d83e8a46c5bbfeb52ab22670b233fdd082e9",
+      "src/infrastructure/auth/delivery-recovery.js": "6c679adadc5d1d36b6c921190948dde988a5b362ebbdcb4d17e0e1c5b85ecd16"
     }
   },
   "customer": {
     "repo": "georgemunganga/new-world-cargo-mobile",
     "branch": "feature/mobile-staging-api",
-    "sha": "7d414d4ef6b8b6e2570d8ec51a416d47fe6187af",
+    "sha": "04adebcb28a897ee3bde7495cb9ffe95559db7e6",
     "files": {
       "src/domain/auth/auth-flow.ts": "aab5ecdccb9367ded9cc70c982d84ff61ee0866a9d756e565a0914d779d7bc2c",
       "src/infrastructure/laravel/laravel-billing-actions-adapter.ts": "33479f8e92e25ac555f68d3314d97b6af4dbd406eebc12161cc0142b1ae2a266",
-      "src/infrastructure/laravel/customer-dashboard.ts": "ea3e49ecef56757a7f3f1dd0cf2ebb241d713cbf293fb742c8b49418ead15d79",
+      "src/infrastructure/laravel/customer-dashboard.ts": "37f042efd598ce6ad1584923b47a8abdf0594b56c3bd7899180b24badecc2a1e",
       "src/domain/saved-payer.ts": "a7ffef82c8bd336b0d5d1603a78235f898bec3c6dcb16fa8c8ad0c1758c69860",
       "src/infrastructure/laravel/laravel-notifications-adapter.ts": "b92ee04f8bd31bc6ab7566854b2af14ede2132a52b07996c891e83f5945c0127",
       "src/infrastructure/device/customer-document-export.ts": "cd163a7fd9a1e564283ca072807253d68b37f140745132dee1884e439a66f27e",
-      "src/infrastructure/laravel/delivery-evidence.ts": "64763a14014c16d595bc006a5519f9e14a51fb124e7eb2b8f78cb34714475789"
+      "src/infrastructure/laravel/delivery-evidence.ts": "86d281e257e5b25b76fce00981c34a2a2031ed1b4f700fced3c7cfba81cc636d",
+      "src/infrastructure/laravel/customer-delivery-recovery.ts": "a0ccc13b0c9f2e3c18b94b940df0f64ef9c0a0ed50f3152f3a93d913e017f567",
+      "src/infrastructure/laravel/delivery-journal.ts": "051c776688925590d535b76caceb3955fe7817aed2735e6635f9d2b9b0e41701"
     }
   }
 }

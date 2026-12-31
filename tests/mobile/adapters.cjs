@@ -157,6 +157,103 @@ async function testRecovery(role, clock, item, body, result, activity) {
   await assert.rejects(recover(change({ receipt: '' })), /Invalid receipt/);
 }
 
+// Only device storage persists across service instances. Losing a response
+// after commit must leave a reminder, never a command to send again.
+function deviceStore() {
+  const values = new Map();
+  return {
+    async getItemAsync(key) { return values.get(key) ?? null; },
+    async setItemAsync(key, value) { values.set(key, value); },
+    async deleteItemAsync(key) { values.delete(key); },
+  };
+}
+
+async function verifyRestart(open, id, receipt, status) {
+  const other = await open('99999999');
+  assert.equal((await other.pending()).length, 0);
+  const resumed = await open();
+  const pending = await resumed.pending();
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].id, id);
+  await assert.rejects(resumed.finish(pending[0], true));
+  const review = await resumed.check(id);
+  assert.equal(review.result.status, status);
+  const evidence = status === 'shipment_evidence' ? review.result.evidence : review.result;
+  assert.equal(evidence.receipt, receipt);
+  await assert.rejects(resumed.finish(review.record, false));
+  assert.equal((await resumed.pending()).length, 1);
+  await resumed.finish(review.record, true);
+  assert.equal((await resumed.pending()).length, 0);
+}
+
+async function operatorRestart(role, clock, item, trace, step) {
+  const store = deviceStore();
+  let writes = 0;
+  function open(account = String(data[role].id)) {
+    let closed = false;
+    const dispatch = operatorDispatch(role, clock, async (url, body, token, verb) => {
+      const prefix = '/mobile/' + role;
+      if (verb === 'GET') {
+        assert.equal(url, prefix + (writes ? '/activity?after=0' : '/assignments?page=1'));
+        return { status: 200, json: { data: writes ? step.activity : step.manifest } };
+      }
+      assert.equal(verb, 'POST');
+      assert.equal(url, prefix + '/assignments/' + item.id + '/actions');
+      assert.deepEqual(JSON.parse(JSON.stringify(body)), step.body);
+      writes++;
+      closed = true;
+      throw Error('App closed');
+    });
+    const { deliveryRecovery } = load(role, 'delivery-recovery.js', {
+      require(name) {
+        if (name === './dispatch') return load(role, 'dispatch.js', { Date: clock });
+        assert.equal(name, './delivery-journal');
+        return load(role, 'delivery-journal.js');
+      },
+    });
+    return deliveryRecovery({ store, role, account, dispatch, token: 'fixture',
+      scope: 'staging.example.test', cancelled: () => closed });
+  }
+  await assert.rejects(open().submit({
+    item, action: step.body.action, reference: trace.label, confirmed: true,
+  }), /App closed/);
+  await verifyRestart(open, item.id, step.result.receipt, 'confirmed');
+  assert.equal(writes, 1);
+}
+
+async function customerRestart(trace, proof, deliveryEvidence) {
+  const SecureStore = deviceStore();
+  let writes = 0;
+  function open(id = trace.profileId) {
+    const client = {
+      async get(url) {
+        if (url === '/api/v1/profile') return { data: { id } };
+        if (url === '/api/v1/mobile/customer/dashboard')
+          return { data: writes ? trace.completedDashboard : trace.dashboard };
+        assert.equal(url, '/api/v1/shipments/' + proof.shipmentId + '/proof-of-delivery');
+        return { data: trace.evidence };
+      },
+      async post(url, body) {
+        assert.equal(url, '/api/v1/mobile/customer/assignments/' + proof.id + '/confirm');
+        assert.deepEqual(JSON.parse(JSON.stringify(body)), trace.confirm);
+        writes++;
+        throw Error('App closed');
+      },
+    };
+    const service = load('customer', 'customer-delivery-recovery.ts', {
+      URL, SecureStore, deliveryEvidence, mobileEnv: { apiBaseUrl: 'https://staging.example.test' },
+      getSessionToken: async () => 'fixture', createApiClient: () => client,
+      deliveryJournal: load('customer', 'delivery-journal.ts', {}, 'deliveryJournal'),
+      ...load('customer', 'customer-dashboard.ts', {}, '({ pendingReceipts, confirmReceipt })'),
+    }, 'customerDeliveryRecovery');
+    return service(() => false);
+  }
+  await assert.rejects((await open()).submit(proof, true), /App closed/);
+  await verifyRestart(open, proof.id, trace.receipts[0].receipt, 'shipment_evidence');
+  assert.equal(writes, 1);
+  console.log('PASS six operator restarts and customer shipment evidence without repeated writes');
+}
+
 async function testDelivery(pricing) {
   const trace = JSON.parse(fs.readFileSync(process.argv[3] + '.' + pricing, 'utf8'));
   const base = '/api/v1/payments/invoices/' + trace.id;
@@ -194,7 +291,8 @@ async function testDelivery(pricing) {
   const clock = class extends Date { static now() { return trace.clock; } };
   assert.equal(trace.steps.length, 6);
   await testFunding(trace);
-  for (const { role, manifest, body, result, activity, ack } of trace.steps) {
+  for (const step of trace.steps) {
+    const { role, manifest, body, result, activity, ack } = step;
     const createDispatch = transport => operatorDispatch(role, clock, transport);
     const dispatch = createDispatch(async (url, payload, token, verb) => {
       const prefix = '/mobile/' + role + '/assignments';
@@ -209,6 +307,7 @@ async function testDelivery(pricing) {
     });
     const list = await dispatch('fixture', { kind: 'list', cancelled: () => false });
     const item = list.find(entry => entry.id === trace.assignment);
+    await operatorRestart(role, clock, item, trace, step);
     const action = { kind: 'action', action: body.action, reference: trace.label, item };
     await dispatch('fixture', action);
     const requests = [];
@@ -278,6 +377,7 @@ async function testDelivery(pricing) {
   const proofUrl = '/api/v1/shipments/' + proof.shipmentId + '/proof-of-delivery';
   calls.push(['get', proofUrl, trace.evidence], ['get', documentUrl, trace.proofDocument], ['get', proofUrl, null]);
   const deliveryEvidence = load('customer', 'delivery-evidence.ts', { apiClient }, 'deliveryEvidence');
+  await customerRestart(trace, proof, deliveryEvidence);
   const files = [];
   const download = load('customer', 'customer-document-export.ts', {
     apiClient, deliveryEvidence, featureFlags: { useLaravelShipments: true },

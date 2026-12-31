@@ -472,6 +472,9 @@ class MobileOperationsTest extends TestCase
         $this->assertSame($trace['receipts'][0]['receipt'], $trace['receipts'][1]['receipt']);
         $this->assertSame(1, DB::table('mobile_dispatch_events')->where('assignment_id',$this->id)
             ->where('action','confirm')->count());
+        $trace['profileId'] = $this->getJson('/api/v1/profile')->assertOk()->json('data.id');
+        $trace['completedDashboard'] = $this->send('customer', 'GET', 'dashboard')
+            ->assertOk()->assertJsonCount(0, 'data.awaitingConfirmation')->json('data');
         $trace['evidence'] = $this->getJson('/api/v1/shipments/'.$this->shipment->id.'/proof-of-delivery')
             ->assertOk()->json('data');
         $trace['proofDocument'] = $this->getJson('/api/v1/shipments/'.$this->shipment->id.'/proof-of-delivery-document')

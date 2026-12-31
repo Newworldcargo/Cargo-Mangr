@@ -6,9 +6,15 @@ All three use `feature/mobile-staging-api`. These revisions describe GitHub sour
 
 | App | Source reviewed | Tested with Laravel fixtures |
 | --- | --- | --- |
-| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/7d414d4ef6b8b6e2570d8ec51a416d47fe6187af/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form, checkout, notifications and proof export | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove, inbox and read actions |
-| [Agent](https://github.com/Greenwebb/ncw-agents/tree/d7ff2f65bb36ad02576cd64bb79b6a92f5766f43/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
-| [Driver](https://github.com/Greenwebb/nwc-driver/tree/834664c423abb15fedf82207041c57a5925819c2/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/04adebcb28a897ee3bde7495cb9ffe95559db7e6/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form, checkout, notifications and proof export | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove, inbox and read actions |
+| [Agent](https://github.com/Greenwebb/ncw-agents/tree/2b26cf686670831087814a4f64a95b4d3472fe7a/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+| [Driver](https://github.com/Greenwebb/nwc-driver/tree/2a0ef05cfea506f89f142d37d951ac6d94beda2f/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+
+### Phase 11 interrupted delivery recovery
+
+The replay harness runs each app's recovery service with in-memory device storage and Laravel fixtures for signed and manual pricing. It simulates a lost response after each acceptance, collection, release, receipt, presentation and customer confirmation. The next service instance can inspect the reminder without another POST. Switching accounts hides it. Clearing it requires a checked record and explicit acknowledgement.
+
+Current Customer builds recognize shipment evidence only. Keep the distinction between shipment proof and confirmation of a specific assignment. Operator recovery matches the committed activity receipt. On devices also interrupt before submission, revoke access, switch accounts and check that actual secure storage survives a restart. Screen wiring and device acceptance remain open.
 
 ### Delivery conversations
 
