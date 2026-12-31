@@ -351,6 +351,11 @@ class ShipmentTeamTest extends TestCase
         $this->assertSame(0, $report['rows']['commission_reversal']['mismatched']);
         $this->assertSame('commission_pending:fixture', $report['examples'][0]->reference);
         $this->assertDatabaseCount('operator_entries', 2);
+        DB::table('operator_settlement_cases')->where('entry_id',$entry)->update(['reviewer'=>$this->admin->id]);
+        $invalid = $this->get($url)->assertOk()->viewData('reconciliation');
+        $this->assertSame(1,$invalid['settlementIssues']);
+        $this->assertSame(0,$invalid['rows']['commission_reversal']['expected']);
+        $this->assertDatabaseCount('operator_entries', 2);
     }
 
     public function test_roster_search_filters_and_member_details_are_scoped(): void

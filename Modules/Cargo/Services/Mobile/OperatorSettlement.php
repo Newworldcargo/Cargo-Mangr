@@ -16,6 +16,19 @@ final class OperatorSettlement
         'daily'=>['reversal'],
     ];
 
+    public static function validSource(object $entry, string $kind): bool
+    {
+        return in_array($kind,self::OPTIONS[$entry->kind] ?? [],true)
+            && (in_array($entry->kind,['purchase','commission_pending'],true)
+                ? $entry->amount_minor > 0 : $entry->amount_minor < 0);
+    }
+
+    private static function validTerms(OperatorWallet $wallet, object $entry): bool
+    {
+        return DB::table('operator_terms')->where('id',$entry->terms_id)->where('user_id',$wallet->user)
+            ->where('role',$wallet->role)->where('status','approved')->exists();
+    }
+
     public static function decide(Request $request, OperatorWallet $wallet, int $grant, int $actor, string $action): void
     {
         $input = $request->validate(['entry'=>'required|integer|min:1']);
@@ -24,7 +37,8 @@ final class OperatorSettlement
         if ($action === 'submit_case') {
             $data = $request->validate(['grant'=>'required|integer','kind'=>'required|string','reason'=>'required|string|max:255']);
             abort_unless($data['grant'] == $grant,409);
-            abort_unless(in_array($data['kind'],self::OPTIONS[$entry->kind] ?? [],true),422);
+            abort_unless(self::validSource($entry,$data['kind']) && self::validTerms($wallet,$entry),422);
+            abort_unless(trim($data['reason']) !== '',422);
             abort_if((clone $cases)->where('open_entry',$entry->id)->exists(),409);
             $cases->insert(['id'=>(string) Str::uuid(),'grant_id'=>$grant,'entry_id'=>$entry->id,
                 'open_entry'=>$entry->id,'status'=>'pending','kind'=>$data['kind'],'reason'=>$data['reason'],
@@ -33,12 +47,12 @@ final class OperatorSettlement
         }
 
         $id = $request->validate(['case'=>'required|uuid'])['case'];
-        $case = $cases->where('id',$id)->where('open_entry',$entry->id)->lockForUpdate()->first() ?? abort(404);
+        $case = $cases->where('id',$id)->where('entry_id',$entry->id)->where('open_entry',$entry->id)->lockForUpdate()->first() ?? abort(404);
         abort_unless($case->status === 'pending',409);
         abort_if($actor == $case->author,403);
         $status = 'rejected';
         if ($action === 'approve_case') {
-            abort_unless($case->grant_id == $grant,409);
+            abort_unless($case->grant_id == $grant && self::validSource($entry,$case->kind) && self::validTerms($wallet,$entry),409);
             // Cash settlements stop at review. Never send provider instructions.
             $status = 'approved';
             if ($case->kind === 'reversal') {

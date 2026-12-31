@@ -136,21 +136,48 @@ trait HandlesDeliveryIncidents
         return DB::transaction(function () use ($actor, $shipment, $input) {
             [$job, $s] = $this->incidentReviewContext($actor, $shipment, $input['assignment']);
             $decision = $input['decision'];
-            if ($decision === 'receive_return') self::scan($s, $input['reference']);
+            if (in_array($decision, ['receive_return','witness_tender'], true)) self::scan($s, $input['reference']);
+            $actions = match ($decision) {
+                'staff_report' => ['report_staff_review'],
+                'receive_return' => ['receive_return','return_count_mismatch'],
+                default => [$decision],
+            };
             $prior = DB::table('mobile_dispatch_events')->where('assignment_id', $job->id)
                 ->where('revision', $input['revision'] + 1)->where('actor', 'dispatch')->where('user_id', $actor->id)
-                ->where('action', $decision)->first();
-            if ($prior) return $prior;
+                ->whereIn('action', $actions)->first();
+            if ($prior) {
+                self::checkEvidenceReplay($prior, $input);
+                return $prior;
+            }
             abort_unless($job->active_shipment && $job->revision == $input['revision'], 409);
             $s = $this->lockShipment($job, $decision === 'resume');
             $case = DB::table('mobile_delivery_incidents')->where('open_assignment', $job->id)->lockForUpdate()->first();
-            abort_unless($case && $case->status === ($decision === 'receive_return' ? 'tendered' : 'review'), 409);
+            $note = trim($input['note'] ?? '');
+            if ($decision === 'staff_report') {
+                abort_unless(!$case && in_array($job->state, ['assigned','collected','handover','in_transit','awaiting_customer'], true),409);
+                abort_unless(mb_strlen($note) >= 5,422);
+                $event = $this->record($job, 'dispatch', $actor->id, 'report_staff_review', $job->state, null, ['evidence_note'=>$note]);
+                DB::table('mobile_delivery_incidents')->insert([
+                    'assignment_id'=>$job->id,'open_assignment'=>$job->id,'issue'=>'custody_unverified',
+                    'custodian'=>self::custodian($job->state),'report_event'=>$event->id,'status'=>'review',
+                    'decision_note'=>$note,'review_by'=>now()->addMinutes(config('mobile_operations.incident_minutes',30)),
+                    'created_at'=>now(),'updated_at'=>now(),
+                ]);
+                DB::table('mobile_service_stops')->where('assignment_id',$job->id)->delete();
+                return $event;
+            }
+            $expectedStatus = match ($decision) {
+                'receive_return'=>'tendered', 'witness_tender'=>'return_authorized', default=>'review',
+            };
+            abort_unless($case && $case->status === $expectedStatus, 409);
             $last = $this->incidentOwner($case->id);
             abort_if($last?->owner_id && $last->owner_id != $actor->id, 409, 'Take over this review before deciding.');
             if (isset($input['version'])) {
                 abort_unless(($last->id ?? 0) == $input['version'], 409, 'Refresh the incident before deciding.');
             }
             $next = $job->state;
+            $eventAction = $decision;
+            $evidence = [];
             $changes = ['updated_at' => now(), 'status' => $decision, 'open_assignment' => null];
             if ($decision !== 'receive_return') $changes['decision_note'] = $input['note'];
             switch ($decision) {
@@ -169,7 +196,35 @@ trait HandlesDeliveryIncidents
                     $changes['open_assignment'] = $job->id;
                     $changes['status'] = 'return_authorized';
                     break;
+                case 'witness_tender':
+                    abort_unless($case->custodian && mb_strlen($note) >= 5,422);
+                    $evidence = self::physicalCount($s,$job,$input,false) + ['evidence_note'=>$note];
+                    $changes['open_assignment'] = $job->id;
+                    $changes['status'] = 'tendered';
+                    $changes['decision_note'] = $note;
+                    break;
                 case 'receive_return':
+                    $tender = DB::table('mobile_dispatch_events')->where('assignment_id',$job->id)
+                        ->where('revision','<=',$job->revision)->whereIn('action',['tender','witness_tender'])
+                        ->latest('revision')->first();
+                    abort_unless($tender,409);
+                    $witness = $tender->action === 'witness_tender';
+                    abort_if($witness && $tender->user_id == $actor->id,403,'Independent branch receiver required.');
+                    $expected = BranchCount::expected($s->id,true);
+                    if ($witness || config('mobile_operations.piece_checks') || $expected > 1
+                        || BranchCount::requiresOpening($s,(object)['state'=>'returned'],true) || array_key_exists('counted',$input)) {
+                        $evidence = self::physicalCount($s,$job,$input,true);
+                        if ($evidence['counted_pieces'] !== $evidence['expected_pieces']) {
+                            abort_unless(mb_strlen($note) >= 5,422,'Explain the count discrepancy.');
+                            $eventAction = 'return_count_mismatch';
+                            $changes['open_assignment'] = $job->id;
+                            $changes['status'] = 'tendered';
+                            $changes['decision_note'] = $note;
+                            $evidence['evidence_note'] = $note;
+                            break;
+                        }
+                    }
+                    if ($note !== '') $evidence['evidence_note'] = $note;
                     $next = 'returned';
                     $log = ['shipment_id' => $shipment, 'created_by' => $actor->id];
                     ShipmentLog::create($log + ['from' => $s->status_id, 'to' => Shipment::IN_STOCK_STATUS]);
@@ -183,7 +238,7 @@ trait HandlesDeliveryIncidents
                     abort(422);
             }
             DB::table('mobile_delivery_incidents')->where('id', $case->id)->update($changes);
-            return $this->record($job, 'dispatch', $actor->id, $decision, $next);
+            return $this->record($job, 'dispatch', $actor->id, $eventAction, $next, null, $evidence);
         }, 3);
     }
 }

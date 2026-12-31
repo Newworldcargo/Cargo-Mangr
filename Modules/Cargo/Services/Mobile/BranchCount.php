@@ -11,10 +11,15 @@ use Modules\Users\Services\ImpersonationService;
 
 final class BranchCount
 {
-    private static function expected(int $shipment, bool $lock): ?int
+    public static function expected(int $shipment, bool $lock = false): ?int
     {
         $rows = DB::table('package_shipment')->where('shipment_id', $shipment)
             ->when($lock, fn ($q) => $q->lockForUpdate())->pluck('qty');
+        return self::sumPieces($rows);
+    }
+
+    public static function sumPieces(iterable $rows): ?int
+    {
         $total = 0;
         foreach ($rows as $qty) {
             if (!is_numeric($qty) || $qty < 1 || floor($qty) != $qty || $qty + $total > 2147483647) {
@@ -30,14 +35,27 @@ final class BranchCount
         if (!$assignment) return;
         $last = DB::table('mobile_branch_counts')->where('assignment_id', $assignment)
             ->latest('id')->lockForUpdate()->first();
-        if (!$last) return;
+        if (!$last) {
+            $job = DB::table('mobile_assignments')->find($assignment);
+            abort_if(self::requiresOpening($shipment, $job, true), 409, 'BRANCH_COUNT_PENDING');
+            return;
+        }
         abort_unless($last->state === 'signed' && $last->branch_id == $shipment->branch_id
             && $last->expected == self::expected($shipment->id, true), 409, 'BRANCH_COUNT_PENDING');
     }
 
+    public static function requiresOpening(Shipment $shipment, ?object $job, bool $lock = false): bool
+    {
+        if (!$job || $job->state !== 'returned') return false;
+        $rows = DB::table('package_shipment')->where('shipment_id', $shipment->id)
+            ->when($lock, fn ($q) => $q->lockForUpdate())->pluck('qty');
+        $expected = self::sumPieces($rows);
+        return $rows->isNotEmpty() && ($expected === null || $expected > 1);
+    }
+
     public static function queue()
     {
-        return DB::table('mobile_branch_counts as h')
+        $recorded = DB::table('mobile_branch_counts as h')
             ->join('mobile_assignments as a', 'a.id', '=', 'h.assignment_id')
             ->join('shipments as s', 's.id', '=', 'a.shipment_id')
             ->whereColumn('h.branch_id', 's.branch_id')->whereColumn('a.client_id', 's.client_id')
@@ -46,7 +64,18 @@ final class BranchCount
                 ->whereColumn('later.assignment_id', 'h.assignment_id')->whereColumn('later.id', '>', 'h.id'))
             ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mobile_assignments as newer')
                 ->whereColumn('newer.shipment_id', 's.id')->whereColumn('newer.id', '>', 'a.id'))
-            ->select(['s.id as shipment_id', 'h.state', 'h.created_at as started']);
+            ->select(['s.id as shipment_id', 's.branch_id', 'h.state', 'h.created_at as started']);
+        $missing = DB::table('mobile_assignments as a')->join('shipments as s','s.id','=','a.shipment_id')
+            ->where('a.state','returned')->whereNull('a.active_shipment')
+            ->whereColumn('a.branch_id','s.branch_id')->whereColumn('a.client_id','s.client_id')
+            ->whereColumn('a.shipment_revision','s.revision')->where('s.status_id',Shipment::IN_STOCK_STATUS)
+            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mobile_branch_counts as h')->whereColumn('h.assignment_id','a.id'))
+            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mobile_assignments as newer')
+                ->whereColumn('newer.shipment_id','a.shipment_id')->whereColumn('newer.id','>','a.id'))
+            ->whereExists(fn ($q) => $q->selectRaw('1')->from('package_shipment as p')->whereColumn('p.shipment_id','s.id')
+                ->groupBy('p.shipment_id')->havingRaw('SUM(p.qty) > 1 OR SUM(CASE WHEN p.qty IS NULL OR p.qty < 1 OR p.qty <> FLOOR(p.qty) THEN 1 ELSE 0 END) > 0'))
+            ->selectRaw("s.id as shipment_id, s.branch_id, 'open_required' as state, a.updated_at as started");
+        return DB::query()->fromSub($recorded->unionAll($missing), 'pending_counts');
     }
 
     private static function next(?object $last): string

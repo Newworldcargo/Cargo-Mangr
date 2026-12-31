@@ -1384,6 +1384,42 @@ class MobileOperationsTest extends TestCase
                 'rack'=>'A-01', 'counted'=>3, 'reference'=>'BOX-1']);
     }
 
+    public function test_counted_custody_recovery_after_revocation_requires_independent_receipt(): void
+    {
+        $this->acceptedJob();
+        DB::table('package_shipment')->insert(['shipment_id'=>$this->shipment->id,'package_id'=>1,'qty'=>3]);
+        config(['mobile_operations.piece_checks'=>true]);
+        $this->send('agent','GET','assignments')->assertJsonPath('data.items.0.pieceCountRequired',true);
+        $this->action('agent','collect',3)->assertUnprocessable();
+        $collect = fn ($count) => $this->send('agent','POST',"assignments/{$this->id}/actions",
+            ['revision'=>3,'action'=>'collect','reference'=>'BOX-1','counted'=>$count]);
+        $collect(2)->assertUnprocessable();
+        $receipt = $collect(3)->assertOk()->json('data.receipt');
+        $collect(3)->assertJsonPath('data.receipt',$receipt);
+        $collect(2)->assertStatus(409);
+        $access = app(MobileAccess::class);
+        $access->decide($this->admin,$this->agent->id,'agent',['action'=>'revoke','reason'=>'Removed',
+            'version'=>$access->latest($this->agent->id,'agent')->id]);
+        $this->reportIssue('agent','missing',4)->assertForbidden();
+        $staff = User::create(['role'=>1,'verified'=>true,'name'=>'Receiver','email'=>'receiver@example.test','password'=>bcrypt('fixture')]);
+        $review = fn ($actor,$decision,$revision,$extra=[]) => $this->actingAs($actor)->postJson(
+            route('shipments.dispatch.store',$this->shipment->id),
+            $extra + ['mobile_action'=>'incident','assignment'=>$this->id,'decision'=>$decision,'revision'=>$revision,'note'=>'Physically verified at branch']);
+        $review($this->admin,'staff_report',4)->assertRedirect();
+        $review($this->admin,'authorize_return',5)->assertRedirect();
+        $review($this->admin,'witness_tender',6,['reference'=>'BOX-1','counted'=>2])->assertUnprocessable();
+        $review($this->admin,'witness_tender',6,['reference'=>'BOX-1','counted'=>3])->assertRedirect();
+        $review($this->admin,'receive_return',7,['reference'=>'BOX-1','counted'=>3])->assertForbidden();
+        $review($staff,'receive_return',7,['reference'=>'WRONG','counted'=>3])->assertUnprocessable();
+        $review($staff,'receive_return',7,['reference'=>'BOX-1','counted'=>2])->assertRedirect();
+        $this->assertDatabaseHas('mobile_dispatch_events',['assignment_id'=>$this->id,'action'=>'return_count_mismatch','expected_pieces'=>3,'counted_pieces'=>2]);
+        $this->assertDatabaseHas('mobile_assignments',['id'=>$this->id,'state'=>'collected','revision'=>8,'active_shipment'=>$this->shipment->id]);
+        $review($staff,'receive_return',7,['reference'=>'BOX-1','counted'=>3])->assertStatus(409);
+        $review($staff,'receive_return',8,['reference'=>'BOX-1','counted'=>3])->assertRedirect();
+        $this->assertDatabaseHas('mobile_assignments',['id'=>$this->id,'state'=>'returned','active_shipment'=>null]);
+        $this->assertTrue(\Modules\Cargo\Services\Mobile\BranchCount::queue()->where('shipment_id',$this->shipment->id)->exists());
+    }
+
     public function test_branch_count_handover_preserves_holder_and_requires_independent_signoff(): void
     {
         $this->returnForCount();
@@ -1391,7 +1427,8 @@ class MobileOperationsTest extends TestCase
         $supervisor = User::create(['role'=>1,'verified'=>true,'name'=>'Supervisor','email'=>'sign@example.test','password'=>bcrypt('fixture')]);
         foreach ([1, 2] as $qty) DB::table('package_shipment')->insert(['shipment_id'=>$this->shipment->id,'package_id'=>1,'qty'=>$qty]);
         $screen = route('shipments.dispatch.index', ['mobile'=>$this->shipment->id]);
-        $this->get($screen)->assertOk()->assertSee('Record opening count');
+        $this->get($screen)->assertOk()->assertSee('Record opening count')->assertDontSee('Send mobile offer');
+        $this->get(route('shipments.dispatch.index', ['assignment'=>'handovers']))->assertOk()->assertSee('BOX-1');
         $this->countParcel($incoming, 'open')->assertForbidden();
         $this->countParcel($this->driver, 'open')->assertForbidden();
         $this->countParcel($this->admin, 'open', ['reference'=>'OTHER'])->assertUnprocessable();

@@ -1746,6 +1746,9 @@ components:
           items: {type: string}
         canTenderReturn:
           type: boolean
+        pieceCountRequired:
+          type: boolean
+          description: Accepted-work physical count enforcement; absent or false retains the legacy contract.
         actions:
           type: array
           items:
@@ -1802,6 +1805,9 @@ components:
             properties:
               quantity:
                 type: integer
+                minimum: 1
+                nullable: true
+                description: Null indicates invalid package data; never infer a count.
               weight:
                 nullable: true
                 oneOf:
@@ -1999,5 +2005,10 @@ components:
         reference:
           type: string
           pattern: ^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,79}$
+        counted:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: Independently observed physical count. Required for physical actions when pieceCountRequired is true; must equal the verified manifest total.
       description: Reference required for collect, release, receive and present. Use
-        the current assignment revision.
+        the current assignment revision. Mismatched counts cannot advance custody.

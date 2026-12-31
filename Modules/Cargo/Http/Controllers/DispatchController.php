@@ -49,8 +49,14 @@ class DispatchController extends Controller
             $events = $job ? DB::table('mobile_dispatch_events')->where('assignment_id',$job->id)->orderBy('revision')->get() : [];
             $active = $job && $job->active_shipment && !Dispatch::expired($job);
             $count = BranchCount::context($request->user(), $item, $job);
-            $countCleared = !$count || !$count['last'] || ($count['last']->state === 'signed'
-                && $count['last']->expected == $count['expected']);
+            $countCleared = !((!$count || !$count['last']) && BranchCount::requiresOpening($item,$job)) && (!$count || !$count['last'] || ($count['last']->state === 'signed'
+                && $count['last']->expected == $count['expected']));
+            $canOpenStaffReview = $active && !$incident && in_array($job->state,['assigned','collected','handover','in_transit','awaiting_customer'],true)
+                && Dispatch::independentReviewer($request->user(),$job);
+            $countExpected = $incident ? BranchCount::expected($item->id) : null;
+            $lastTender = $incident && $incident->status === 'tendered' ? DB::table('mobile_dispatch_events')
+                ->where('assignment_id',$job->id)->whereIn('action',['tender','witness_tender'])->latest('revision')->first() : null;
+            $witnessActor = $lastTender?->action === 'witness_tender' ? $lastTender->user_id : null;
             $canOffer = $countCleared && !$active && $cleared && $item->captain && $service->eligible($item)
                 && $item->status_id != Shipment::RECIVED_STATUS && Dispatch::eligible()->whereKey($id)->exists();
             $agents = $canOffer ? DB::table('mobile_access_events as g')->join('users as u','u.id','=','g.user_id')
@@ -60,7 +66,7 @@ class DispatchController extends Controller
             $search = DeliveryMatching::enabled($item->branch_id)
                 ? DB::table('mobile_match_requests')->where('active_shipment',$id)->where('expires_at','>',now())->first() : null;
             return response()->view('cargo::adminLte.pages.dispatch.mobile',compact('search','item','booking','bill','canIssue',
-                'chat','threads','incident','ownership','canReviewIncident','cleared','job','count','events','earnings','active','canOffer','agents'))->header('Cache-Control','private, no-store');
+                'chat','threads','incident','ownership','canReviewIncident','canOpenStaffReview','countExpected','witnessActor','cleared','job','count','events','earnings','active','canOffer','agents'))->header('Cache-Control','private, no-store');
         }
         $data = $request->validate(['search' => ['nullable', 'string', 'max:100'], 'assignment' => ['nullable', $mobileEnabled ? 'in:all,assigned,unassigned,incidents,late_incidents,support,overdue,handovers' : 'in:all,assigned,unassigned']]);
         $staff = $request->user();
@@ -116,7 +122,7 @@ class DispatchController extends Controller
         if ($filter === 'handovers') {
             abort_unless($canReviewSupport, 403);
             $queue = BranchCount::queue();
-            if (!$top) $queue->whereIn('s.branch_id', $allowed);
+            if (!$top) $queue->whereIn('pending_counts.branch_id', $allowed);
             $entries->joinSub($queue, 'counts', 'counts.shipment_id', '=', 'shipment_dispatch_entries.shipment_id')
                 ->select('shipment_dispatch_entries.*', 'counts.state as count_state')
                 ->orderByRaw("CASE WHEN counts.state = 'discrepancy' THEN 0 ELSE 1 END")->orderBy('counts.started');
@@ -244,12 +250,13 @@ class DispatchController extends Controller
                 $data = $request->validate([
                     'assignment' => 'required|integer|min:1', 'revision' => 'required|integer|min:1|max:2147483647',
                     'version' => 'sometimes|integer|min:0',
-                    'decision' => 'required|in:resume,reassign,authorize_return,receive_return',
-                    'note' => 'required_unless:decision,receive_return|string|min:5|max:300',
-                    'reference' => 'required_if:decision,receive_return|string|max:80',
+                    'decision' => 'required|in:resume,reassign,authorize_return,receive_return,staff_report,witness_tender',
+                    'note' => 'required_unless:decision,receive_return|nullable|string|min:5|max:300',
+                    'reference' => 'required_if:decision,receive_return,witness_tender|string|max:80',
+                    'counted' => 'sometimes|integer|min:0|max:2147483647',
                 ]);
                 $event = app(Dispatch::class)->reviewIncident($request->user(), $shipment->id, $data);
-                $message = 'Dispatch decision recorded. Receipt '.$event->receipt;
+                $message = ($event->action === 'return_count_mismatch' ? 'Discrepancy recorded. Custody remains on hold. Receipt ' : 'Dispatch decision recorded. Receipt ').$event->receipt;
             } elseif ($action === 'bill') {
                 $price = $request->validate(['price'=>['required','regex:/^[0-9]{1,7}(?:\.[0-9]{1,2})?$/D'],'confirm'=>'accepted'])['price'];
                 LocalDeliveryBill::issue($request->user(),$shipment->id,

@@ -193,7 +193,7 @@ final class MobileOperationsController
             $input = $request->validate(['revision' => 'required|integer|min:1|max:2147483647',
                 'action' => 'required|in:accept,decline,collect,release,receive,present',
                 'float'=>'sometimes|array','float.termsId'=>'sometimes|integer|min:1','float.feeMinor'=>'sometimes|integer|min:0',
-                'reference' => 'sometimes|string|max:80']);
+                'reference' => 'sometimes|string|max:80', 'counted'=>'sometimes|prohibited_if:action,accept,decline|integer|min:0|max:2147483647']);
             $event = $this->dispatch->act($assignment, $role, $operator->user->id, $operator, $input);
             return $this->response(Workboard::receipt($event));
         }, 3);
