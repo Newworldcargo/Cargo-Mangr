@@ -129,3 +129,23 @@ Only nwc_rehearsal can run the following execution commands with `php artisan nw
 * A reroute takes the current position and updated travel_s. Keep the current sequence until the driver acknowledges the pending version. After breakdown, transfer requires fresh positions for both trucks, a qualified replacement, all loaded references and separate release and acceptance proofs. Failed transfers leave the original route frozen. Transfer applies to loaded routes, not standalone demands.
 
 The current Agent and Driver clients still use the existing two-operator mobile assignment contract. Never manufacture an Agent for a truck-only job. Before exposing engine-owned work to live devices, bind the job and route IDs to a single shipment writer, persist command receipts, authenticate the driver and receiving parties, verify scans and consent, reconcile events and replay failures, then verify physical devices. Do not copy rehearsal execution scopes to the staging tenant.
+
+## Candidate fleet preview and continuous optimisation
+
+The fleet adapter targets [59ff9182](https://github.com/Greenwebb/matching-engine/tree/59ff9182a55c2eea49b8411868dd42e94e0c77d8). The earlier staging pin above lacks these endpoints. Keep the existing deployment and permissions until a separate rehearsal has validated the newer engine. Upgrade against an isolated database and grant only fleet.plan to the rehearsal application planner in addition to its existing permissions. The tenant also needs an active shifts.write principal. Do not mix the new permission into an older engine's boot configuration.
+
+Use the [upstream fleet batch](https://github.com/Greenwebb/matching-engine/blob/59ff9182a55c2eea49b8411868dd42e94e0c77d8/docs/FLEET.md) with approved opaque identifiers, current times, consented equipment positions, assigned shifts and verified cargo measurements. Omit allow_partial and use_idle. Submit one verified branch at a time using truck_ followed by its numeric ID. Use nwc_truck for isolated scenarios. Supply calibrated speed_kph and optional directed legs. The engine estimates missing legs. These estimates do not change signed customer prices.
+
+~~~sh
+php8.3 artisan nwc:matching fleet-plan --rehearsal --key=preview_001 < approved-fleet.json
+~~~
+
+This private command calls POST /v1/routes/fleet/plan only. It accepts up to 512 KiB, 512 orders and 128 trucks. The existing commands keep their 16 KiB limit. Exit 0 means every input order is in a proposed route. Exit 2 reports explicit unassigned orders. Exit 1 indicates an input, transport or response failure. Never treat a preview as a reservation, assignment or proof of custody. Before upgrading staging, verify a shared destination with two trucks, insufficient capacity, duplicate references and unchanged inventory after repeated previews. The Laravel tests simulate the API.
+
+### Active routes
+
+[Continuous optimisation](https://github.com/Greenwebb/matching-engine/blob/59ff9182a55c2eea49b8411868dd42e94e0c77d8/docs/CONTINUOUS.md) is a separate write operation. The candidate does not grant fleet.publish or fleet.optimise. GPS fixes update availability only. The next integration needs these controls before writing to the engine.
+
+1. Choose one writer for each shipment. Exclude active Laravel offers. Persist the exact request, branch, route versions, order references and idempotency key before sending a batch or delay. Limit route_ids to the verified operating scope.
+2. On eligible order arrivals or delays, request optimisation with use_idle disabled initially. A 202 proposal temporarily reserves references. Keep executing the existing itinerary and notify the assigned driver. Re-read the current route and require driver approval within 60 seconds. Acknowledge the correct version with evidence. Read back before switching stops.
+3. Reconcile superseding receipts, expiry, cancellation, discard and breakdown against current state before retrying released orders. A route change cannot replace a physical handover or alter payment. Escalate impossible windows to dispatch.
