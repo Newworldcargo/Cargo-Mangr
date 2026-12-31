@@ -8,9 +8,15 @@ All three use `feature/mobile-staging-api`. These revisions describe GitHub sour
 
 | App | Source reviewed | Tested with Laravel fixtures |
 | --- | --- | --- |
-| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/601c137eeba8f65360d4ea5e75aae799df70868c/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form, checkout, notifications and proof export | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove, inbox and read actions |
+| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/402474b1fe60b91a3499b961e1ed3c843688c95b/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form, checkout, notifications and proof export | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove, inbox and read actions |
 | [Agent](https://github.com/Greenwebb/ncw-agents/tree/f53670b53042e68d4010c54b74233e116f86373d/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
 | [Driver](https://github.com/Greenwebb/nwc-driver/tree/2d98d1562eec6129bf86bf5f8584fcf4d87d01cf/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+
+### Customer transport review · 402474b1
+
+The [upload change](https://github.com/georgemunganga/new-world-cargo-mobile/blob/402474b1fe60b91a3499b961e1ed3c843688c95b/docs/nwc/upload-security.md) restricts portal credentials to the configured HTTPS origin. It changes transport, upload policy and QA configuration. The pinned replay files and operator apps are unchanged. The earlier fixture replay does not validate this transport.
+
+Staging uses the local portal disk and FileController returns requiresPortalAuth=true with a same-origin content URL. Empty unauthenticated POST files/upload-intents, PUT files/{uuid}/content and POST files/{uuid}/complete returned HTML 401 from the staging gateway. This blocks native uploads. Before enabling uploads, review the exact method and UUID paths, portal authentication, ownership, CSRF, size and MIME controls. Verify JSON rejection, signed-in upload and cross-account denial. Keep credentials off object storage and never forward them across redirects. No bucket origin is needed for the current staging local disk.
 
 ### Phase 12 interrupted delivery recovery
 

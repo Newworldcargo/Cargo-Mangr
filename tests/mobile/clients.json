@@ -30,7 +30,7 @@
   "customer": {
     "repo": "georgemunganga/new-world-cargo-mobile",
     "branch": "feature/mobile-staging-api",
-    "sha": "601c137eeba8f65360d4ea5e75aae799df70868c",
+    "sha": "402474b1fe60b91a3499b961e1ed3c843688c95b",
     "files": {
       "src/domain/auth/auth-flow.ts": "aab5ecdccb9367ded9cc70c982d84ff61ee0866a9d756e565a0914d779d7bc2c",
       "src/infrastructure/laravel/laravel-billing-actions-adapter.ts": "33479f8e92e25ac555f68d3314d97b6af4dbd406eebc12161cc0142b1ae2a266",
