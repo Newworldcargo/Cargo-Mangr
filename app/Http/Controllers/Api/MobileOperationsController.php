@@ -63,7 +63,7 @@ final class MobileOperationsController
                     'lat'=>$input['latitude'],'lon'=>$input['longitude']],
                 'observed_at'=>$input['capturedAt'],'vehicle'=>$equipment['vehicle'],
                 'capacity_g'=>$equipment['capacity_g'],'availability_revision'=>$input['revision'],
-            ]);
+            ],$op->deviceHash);
         } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $error) {
             throw $error;
         } catch (\RuntimeException $error) {

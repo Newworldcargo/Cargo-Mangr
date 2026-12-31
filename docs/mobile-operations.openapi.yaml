@@ -85,6 +85,68 @@ paths:
         default:
           description: 401/403 clear app data, 404/409 refresh, 419 refresh CSRF,
             422 invalid input, 429 back off
+  /{role}/matching/check-in:
+    post:
+      operationId: matchingCheckIn
+      description: Staging only. Approved configured equipment, current available grant and explicit foreground consent. Matching eligibility expires 60 seconds after actual capture. Not customer location sharing. Automatic allocation remains disabled until approved.
+      parameters:
+      - in: path
+        name: role
+        required: true
+        schema:
+          type: string
+          enum: [agent, driver]
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema:
+          type: string
+          enum: ['1']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [latitude, longitude, accuracyMeters, capturedAt, consent, foreground, revision]
+              properties:
+                latitude: {type: number, minimum: -90, maximum: 90}
+                longitude: {type: number, minimum: -180, maximum: 180}
+                accuracyMeters: {type: number, minimum: 0.1, maximum: 100}
+                capturedAt: {type: integer, description: Actual Unix seconds at capture; cannot be in future or 60 seconds old.}
+                consent: {type: boolean, enum: [true]}
+                foreground: {type: boolean, enum: [true]}
+                revision: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: Eligible check-in receipt, not an assignment.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [accepted, expiresAt]
+                    properties:
+                      accepted: {type: boolean, enum: [true]}
+                      expiresAt: {type: integer, description: Unix seconds at capture plus 60.}
+        '401':
+          description: Invalid device session.
+        '403':
+          description: Role, fleet mapping, or automatic matching unavailable.
+        '409':
+          description: Availability, observation, service zone or device changed; refresh before retry.
+        '415':
+          description: JSON body required without query parameters.
+        '422':
+          description: Invalid, stale, future or imprecise observation.
+        '429':
+          description: Check-in rate exceeded.
+        '503':
+          description: Matching service unavailable; manual dispatch remains available.
   /{role}/availability:
     put:
       operationId: updateAvailability

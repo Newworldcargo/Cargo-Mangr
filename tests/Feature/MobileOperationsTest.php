@@ -283,9 +283,9 @@ class MobileOperationsTest extends TestCase
         }
         $class = \Modules\Cargo\Services\Mobile\CollectionPlanner::class;
         $this->app->instance($class, new $class(true));
-        $rows = [];
+        $rows = $ranked = $keys = [];
         Http::swap(new \Illuminate\Http\Client\Factory);
-        Http::fake(function ($request) use (&$rows,$real) {
+        Http::fake(function ($request) use (&$rows,&$ranked,&$keys,$real) {
             if (isset($request['channels'])) return Http::response(['result'=>['responses'=>array_fill(0,count($request['channels']),['result'=>[]])]]);
             $this->assertTrue($request->hasHeader('X-Tenant','nwc_rehearsal'));
             $this->assertContains($request->url(),['http://127.0.0.1:9087/v1/plans','http://127.0.0.1:9087/v1/resources/bulk']);
@@ -303,7 +303,10 @@ class MobileOperationsTest extends TestCase
                     $this->assertContains($data['mass_g'], [4000,6000]);
                     $this->assertSame(str_starts_with($data['capability'],'agent_') ? -15.387 : -15.4162,$data['destination']['lat']);
                     $this->assertSame(str_starts_with($data['capability'],'agent_') ? -15.3665 : -15.387,$data['pickup']['lat']);
-                    $reply = ['search_complete'=>true,'state'=>'ranked','candidates'=>[['id'=>$rows[$data['capability']]]]];
+                    $keys[] = $request->header('Idempotency-Key')[0];
+                    $candidates = $ranked[$data['capability']] ?? [$rows[$data['capability']]];
+                    $reply = ['search_complete'=>true,'state'=>$candidates ? 'ranked' : 'NO_FEASIBLE_MATCH',
+                        'candidates'=>array_map(fn ($id) => ['id'=>$id],$candidates)];
                 }
             }
             if (!$real) return Http::response($reply);
@@ -329,6 +332,68 @@ class MobileOperationsTest extends TestCase
 
             }
             $this->actingAs($this->admin);
+            if (!$real) {
+                $cache = \Illuminate\Support\Facades\Cache::getFacadeRoot();
+                $agentScope = 'agent_'.$s->branch_id;
+                $driverScope = 'driver_'.$s->branch_id;
+                $agentId = $rows[$agentScope];
+                $driverId = $rows[$driverScope];
+                $agentRow = $cache->get('courier:'.$agentId);
+                $driverRow = $cache->get('courier:'.$driverId);
+                // The Driver also qualifies as an Agent. The best-ranked Agent
+                // cannot be paired with this only Driver. An alternate can.
+                $access = app(MobileAccess::class);
+                $input = ['branch_id'=>$s->branch_id,'action'=>'grant','version'=>0,
+                    'reason'=>'Matching regression fixture','confirm_link'=>1,'partner_organization'=>'Fixture'];
+                $access->decide($this->admin,$this->driver->id,'agent',$input);
+                $dual = $access->version($this->driver,'agent');
+                DB::table('mobile_access_events')->where('id',$dual)->update(['engagement'=>null]);
+                $dualId = hash_hmac('sha256','grant:'.$dual,config('app.key'));
+                config(['nwc_matching.fleet.'.$dual=>['capacity_g'=>5000,'vehicle'=>'dual']]);
+                DB::table('mobile_availability')->insert(['grant_id'=>$dual,'available'=>true,'revision'=>1,'updated_at'=>now()]);
+                $cache->put('courier:'.$dualId,['grant'=>$dual,'scope'=>$agentScope,'device'=>null,
+                    'vehicle'=>hash_hmac('sha256','vehicle:dual',config('app.key'))]+$driverRow,60);
+                $ranked[$agentScope] = [$dualId];
+                $this->postJson($store,$body)->assertStatus(409);
+                $this->assertNull($s->refresh()->captain_id);
+                // Invalid device, expired row and stale availability revision cannot win.
+                $ranked[$agentScope] = [$agentId];
+                foreach ([['device'=>str_repeat('0',64)],['until'=>time()-1],['revision'=>999]] as $patch) {
+                    $cache->put('courier:'.$agentId,$patch+$agentRow,60);
+                    $this->postJson($store,$body)->assertStatus(409);
+                    $this->assertNull($s->refresh()->captain_id);
+                }
+                $cache->put('courier:'.$agentId,$agentRow,60);
+                // Distinct users sharing the same mapped vehicle are incompatible.
+                config(['nwc_matching.fleet.'.$agentRow['grant']=>['capacity_g'=>5000,'vehicle'=>'driver']]);
+                $cache->put('courier:'.$agentId,['vehicle'=>$driverRow['vehicle']]+$agentRow,60);
+                $this->postJson($store,$body)->assertStatus(409);
+                $this->assertNull($s->refresh()->captain_id);
+                config(['nwc_matching.fleet.'.$agentRow['grant']=>['capacity_g'=>5000,'vehicle'=>'agent']]);
+                $cache->put('courier:'.$agentId,$agentRow,60);
+                // An existing assignment on a different shipment prevents an auto-offer.
+                // The previous fixture offer was declined before this booking was created.
+                $prior = DB::table('mobile_assignments')->find($this->id);
+                DB::table('mobile_assignments')->where('id',$prior->id)
+                    ->update(['active_shipment'=>$prior->shipment_id,'state'=>'assigned','expires_at'=>null]);
+                $this->postJson($store,$body)->assertStatus(409);
+                $this->assertNull($s->refresh()->captain_id);
+                DB::table('mobile_assignments')->where('id',$prior->id)
+                    ->update(['active_shipment'=>$prior->active_shipment,'state'=>$prior->state,'expires_at'=>$prior->expires_at]);
+                // A revoked ranked grant is skipped, not a fatal 403 for all candidates.
+                $revoked = User::create(['role'=>4,'verified'=>true,'name'=>'Revoked fixture',
+                    'email'=>'revoked-match@example.test','password'=>bcrypt('fixture')]);
+                $access->decide($this->admin,$revoked->id,'agent',$input);
+                $revokedGrant = $access->version($revoked,'agent');
+                $revokedId = hash_hmac('sha256','grant:'.$revokedGrant,config('app.key'));
+                config(['nwc_matching.fleet.'.$revokedGrant=>['capacity_g'=>5000,'vehicle'=>'revoked']]);
+                $cache->put('courier:'.$revokedId,['grant'=>$revokedGrant,'user'=>$revoked->id,'device'=>null,
+                    'vehicle'=>hash_hmac('sha256','vehicle:revoked',config('app.key'))]+$agentRow,60);
+                $access->decide($this->admin,$revoked->id,'agent',['action'=>'revoke','version'=>$revokedGrant]+$input);
+                $ranked[$agentScope] = [$revokedId,$dualId,$agentId];
+                // Queue and direct attempts must make new engine rounds.
+                $this->assertSame(count($keys),count(array_unique($keys)));
+            }
             $snapshot = $this->postJson($store,['pickup'=>['lat'=>1,'lon'=>1]]+$preview)->assertOk()->json();
             $this->assertSame(['resource','available'],array_keys($snapshot['legs'][0]));
             $this->assertSame('truck',$snapshot['legs'][0]['resource']);
@@ -354,6 +419,10 @@ class MobileOperationsTest extends TestCase
             $this->assertDatabaseHas('mobile_match_requests',['id'=>$waiting->id,'state'=>'offered']);
             $this->postJson($store,$body)->assertStatus(409);
             $this->assertEquals(Driver::sole()->id,$s->refresh()->captain_id);
+            $this->assertDatabaseHas('mobile_assignments',['shipment_id'=>$s->id,'active_shipment'=>$s->id,
+                'agent_grant'=>app(MobileAccess::class)->version($this->agent,'agent'),
+                'driver_grant'=>app(MobileAccess::class)->version($this->driver,'driver')]);
+            if (!$real) $this->assertSame(count($keys),count(array_unique($keys)));
         } finally {
             Http::swap($factory);
             if (!$real) {
