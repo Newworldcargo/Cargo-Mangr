@@ -67,10 +67,10 @@ trait FleetPreview
         }
         if (config('nwc_matching.road_fleet') === true) $batch['road_routing'] = true;
         $reply = $this->request('planner', self::FLEET_PLAN, $batch, $key);
-        return self::checkedFleet($reply, $orders, $max);
+        return self::checkedFleet($reply, $orders, $max, $batch['road_routing'] ?? false);
     }
 
-    private static function checkedFleet(array $reply, array $orders, int $max): array
+    private static function checkedFleet(array $reply, array $orders, int $max, bool $road): array
     {
         $invalid = new RuntimeException('INVALID_FLEET_PREVIEW');
         if (($reply['state'] ?? '') !== 'preview' || ($reply['assigned'] ?? null) !== 0
@@ -106,9 +106,10 @@ trait FleetPreview
         }
         $planned = $count - count($orders);
         if (($reply['planned'] ?? null) !== $planned) throw $invalid;
+        $reasons = ['NO_FEASIBLE_TRUCK','WINDOW_MISSED','TRUCK_LIMIT'];
+        if ($road) $reasons = array_merge($reasons, ['OFF_MAP','AMBIGUOUS_ROAD','NO_ROAD_PATH']);
         foreach ($reply['unassigned'] as $row) {
-            if (!isset($orders[$row['ref'] ?? '']) || !in_array($row['reason'] ?? '',
-                ['NO_FEASIBLE_TRUCK','WINDOW_MISSED','TRUCK_LIMIT'], true)) throw $invalid;
+            if (!isset($orders[$row['ref'] ?? '']) || !in_array($row['reason'] ?? '', $reasons, true)) throw $invalid;
             unset($orders[$row['ref']]);
             $left[] = ['ref'=>$row['ref'], 'reason'=>$row['reason']];
         }

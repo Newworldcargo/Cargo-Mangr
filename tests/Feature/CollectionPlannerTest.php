@@ -287,6 +287,10 @@ class CollectionPlannerTest extends TestCase
         $ok = ['state'=>'preview','planned'=>2,'assigned'=>0,'routes'=>$routes,'unassigned'=>[]];
         $partial = ['planned'=>1,'routes'=>[$routes[0]],'unassigned'=>[['ref'=>'parcelB','reason'=>'TRUCK_LIMIT']]] + $ok;
         $sequence = Http::fakeSequence()->push($ok)->push($partial);
+        $roadReasons = ['OFF_MAP','AMBIGUOUS_ROAD','NO_ROAD_PATH'];
+        foreach ([...$roadReasons,'SEARCH_LIMIT_REACHED'] as $reason) {
+            $sequence->push(['unassigned'=>[['ref'=>'parcelB','reason'=>$reason]]] + $partial);
+        }
         foreach ([
             ['state'=>'published'], ['assigned'=>2], ['planned'=>1], ['routes'=>[$routes[0]]],
             ['routes'=>[$routes[0],['vehicle'=>'truckA']+$routes[1]]],
@@ -302,7 +306,10 @@ class CollectionPlannerTest extends TestCase
         config(['nwc_matching.road_fleet'=>true]);
         $this->assertSame($partial['unassigned'],$planner->fleetPreview($batch,'test2')['unassigned']);
         Http::assertSent(fn ($r) => (json_decode($r->body(),true)['road_routing'] ?? null) === true);
-        foreach (range(3,9) as $i) {
+        foreach ($roadReasons as $reason) {
+            $this->assertSame($reason,$planner->fleetPreview($batch,'test_'.$reason)['unassigned'][0]['reason']);
+        }
+        foreach (range(3,10) as $i) {
             try { $planner->fleetPreview($batch,'test'.$i); $this->fail('Invalid fleet result'); }
             catch (\RuntimeException $error) { $this->assertSame('INVALID_FLEET_PREVIEW',$error->getMessage()); }
         }
@@ -312,7 +319,7 @@ class CollectionPlannerTest extends TestCase
             try { $planner->fleetPreview($invalid + $batch,'bad'); $this->fail('Invalid fleet input'); }
             catch (\InvalidArgumentException $error) { $this->assertNotEmpty($error->getMessage()); }
         }
-        Http::assertSentCount(9);
+        Http::assertSentCount(13);
         Http::assertNotSent(fn ($r) => $r->url() !== 'http://127.0.0.1:9087/v1/routes/fleet/plan'
             || !$r->hasHeader('X-Tenant','nwc_stage') || !$r->hasHeader('Authorization','Bearer '.str_repeat('a',64)));
     }
