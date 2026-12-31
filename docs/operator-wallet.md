@@ -18,6 +18,24 @@ Each user has a separate ZMW ledger for each app. Existing memberships remain un
 
 All amounts are integer ngwee. K10 is 1000. A rate of 250 basis points is 2.5%. Percentage calculations round half up. The minimum is retained after fees. With a K20 operation fee and K5 retained minimum, K25 allows one acceptance. K20 is then reserved, leaving K5 available until completion. A decline or expired downstream offer frees the reservation. Existing custody actions remain accessible even when new work is blocked. App sessions and offer expiry keep their existing security and dispatch timeouts. Purchased float does not expire.
 
+## Reconciling an operator wallet
+
+In **Float & earnings**, expand **Compare all postings in ZMW**. This read-only check covers all statement pages for the selected user and role across approved plan changes. The existing top-administrator and impersonation restrictions apply. Staging and testing are the enabled environments.
+
+| Activity | Expected source |
+| --- | --- |
+| Float purchased | One positive entry per credited purchase. Pending and disputed purchases are shown separately. |
+| Daily fees | Each recorded daily debit must match the approved fee and the reference for its UTC coverage end. Offline days have no expected charge. |
+| Delivery fees | One debit for each nonzero fee captured at acceptance on a delivered assignment. Active holds remain reserved. |
+| Commission earned | One pending credit for each nonzero commission captured on a delivered assignment. |
+| Fees restored and commission reversed | An opposite entry for the original amount after independent reversal approval. |
+
+Available float equals purchases plus fee restorations less daily fees, delivery fees and active reservations. Net commission equals pending commission credits less commission reversals. These two balances stay separate. Approved payouts and refunds are shown separately and do not move funds.
+
+A **missing** entry has a source without a corresponding posting. A **mismatch** indicates a difference in amount, terms or daily reference. An **unlinked** entry has no matching source in that wallet. Review the first 20 flagged references against the full statement and original records. Matching totals alone can hide offsetting errors. Opening this view never calls Lipila or writes to the ledger.
+
+The check uses stored purchase outcomes and accepted work terms. It cannot independently verify an external transfer or reconstruct a missing daily consent record. The existing mobile payloads and settlement permissions are unchanged. Run the wallet, delivery and approval tests on a disposable database with `vendor/bin/phpunit --filter 'test_wallet_reconciliation|test_float_|test_finance_cases_are_scoped|test_commission_reversal|test_native_booking_enters_staff_review'`.
+
 ## Mobile contract
 
 Use the existing operational bearer token and /api/v1/mobile/{role} where role is agent or driver. Responses use the data envelope.

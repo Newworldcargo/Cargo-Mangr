@@ -312,7 +312,45 @@ class ShipmentTeamTest extends TestCase
         $this->assertSame(900,$wallet->summary()['availableMinor']);
         $this->assertSame(250,$wallet->summary()['pendingCommissionMinor']);
         $this->assertSame('approved',$wallet->statement(null,50)->firstWhere('kind','purchase')->settlement->status);
+        $report = $this->get($url)->assertOk()->assertSee('Wallet reconciliation')
+            ->assertSee('Approved payouts awaiting transfer')->assertSee('Approved refunds awaiting transfer')
+            ->viewData('reconciliation');
+        $this->assertSame(900, $report['float']);
+        $this->assertSame(250, $report['commission']);
+        $this->assertSame(200, $report['rows']['fee_reversal']['expected']);
+        $this->assertSame(0, $report['rows']['fee_reversal']['mismatched']);
+        $this->assertSame(3, $report['issues']); // The original fixture entries have no sources.
         $this->assertDatabaseCount('operator_entries',4);
+    }
+
+    public function test_commission_reversal_does_not_credit_float_or_expose_the_statement_to_operators(): void
+    {
+        $agent = $this->loginUser(4);
+        $access = app(MobileAccess::class);
+        $access->decide($this->admin, $agent->id, 'agent', ['action'=>'grant','version'=>0] + $this->input($agent));
+        $grant = $access->version($agent, 'agent');
+        $url = route('shipment.float', ['user'=>$agent->id,'app'=>'agent']);
+        $this->actingAs($agent)->get($url)->assertForbidden();
+        $this->actingAs($this->admin);
+        $rules = ['mode'=>'balance','engagement'=>'external','minimum'=>1,'fee'=>0,'fee_bps'=>0,
+            'commission'=>300,'commission_bps'=>0,'alert'=>100,'topup_min'=>100,'topup_max'=>100000];
+        $terms = DB::table('operator_terms')->insertGetId(['user_id'=>$agent->id,'role'=>'agent','grant_id'=>$grant,
+            'previous'=>0,'rules'=>json_encode($rules),'author'=>$this->admin->id,'reason'=>'Test','status'=>'approved']);
+        $entry = DB::table('operator_entries')->insertGetId(['user_id'=>$agent->id,'role'=>'agent','terms_id'=>$terms,
+            'kind'=>'commission_pending','amount_minor'=>300,'reference'=>'commission_pending:fixture','created_at'=>now()]);
+        $this->post($url, ['action'=>'submit_case','kind'=>'reversal','entry'=>$entry,'grant'=>$grant,
+            'reason'=>'Duplicate commission'])->assertRedirect();
+        $approval = ['action'=>'approve_case','entry'=>$entry,'case'=>DB::table('operator_settlement_cases')->value('id')];
+        $this->postJson($url, $approval)->assertForbidden();
+        $this->actingAs($this->reviewer)->post($url, $approval)->assertRedirect();
+        $report = $this->get($url)->assertOk()->assertSee('References for review')->viewData('reconciliation');
+        $this->assertSame(0, $report['commission']);
+        $this->assertSame(0, $report['float']);
+        $this->assertFalse($report['balanceWarning']);
+        $this->assertSame(-300, $report['rows']['commission_reversal']['expected']);
+        $this->assertSame(0, $report['rows']['commission_reversal']['mismatched']);
+        $this->assertSame('commission_pending:fixture', $report['examples'][0]->reference);
+        $this->assertDatabaseCount('operator_entries', 2);
     }
 
     public function test_roster_search_filters_and_member_details_are_scoped(): void

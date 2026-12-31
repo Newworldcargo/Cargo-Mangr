@@ -441,6 +441,13 @@ class MobileOperationsTest extends TestCase
         $this->assertSame($this->shipment->id, $receipt->shipment_id);
         $this->assertSame('ZMW', $receipt->currency);
         $this->assertSame((int) round($price * 100), (int) round($receipt->amount * 100));
+        $agentLedger = $this->reconciliation();
+        $driverLedger = $this->reconciliation('driver');
+        $this->assertSame(-500, $agentLedger['rows']['delivery']['expected']);
+        $this->assertSame(0, $agentLedger['rows']['delivery']['mismatched']);
+        $this->assertSame($estimate['commissionMinor'], $agentLedger['rows']['commission_pending']['expected']);
+        $this->assertSame(250, $driverLedger['commission']);
+        $this->assertSame(0, $driverLedger['issues']);
         $this->assertDatabaseCount('operator_work_terms', 2);
         $this->assertDatabaseCount('operator_entries', 4); // One funding, one fee, two pending commissions.
         $this->assertSame(2, DB::table('operator_entries')->where('kind', 'commission_pending')->count());
@@ -1001,6 +1008,40 @@ class MobileOperationsTest extends TestCase
         $this->send('agent', 'POST', "$path/end", $identity)->assertOk();
     }
 
+    private function reconciliation(string $role = 'agent', ?int $user = null): array
+    {
+        $operator = \Modules\Cargo\Services\Mobile\Operator::current($user ?? $this->$role->id, $role);
+        $wallet = new \Modules\Cargo\Services\Mobile\OperatorWallet($operator);
+        return (new \Modules\Users\Services\OperatorReconciliation($wallet))->report($wallet->summary());
+    }
+
+    public function test_wallet_reconciliation_catches_offsetting_errors_and_missing_credits_without_writes(): void
+    {
+        $terms = $this->terms('agent', []);
+        $scope = ['terms_id' => $terms, 'user_id' => $this->agent->id, 'role' => 'agent', 'created_at' => now()];
+        foreach ([900, 1100, null] as $amount) {
+            $id = (string) \Illuminate\Support\Str::uuid();
+            DB::table('operator_purchases')->insert($scope + [
+                'id' => $id, 'request_id' => $id, 'fingerprint' => 'fixture', 'status' => 'credited', 'amount_minor' => 1000,
+            ]);
+            if ($amount) DB::table('operator_entries')->insert($scope + [
+                'reference' => 'purchase:'.$id, 'amount_minor' => $amount, 'kind' => 'purchase',
+            ]);
+        }
+        $this->fund($terms, 1000);
+        $report = $this->reconciliation();
+        $row = $report['rows']['purchase'];
+        $this->assertSame(3000, $row['posted']);
+        $this->assertSame(3000, $row['expected']);
+        $this->assertSame(1, $row['missing']);
+        $this->assertSame(1, $row['unlinked']);
+        $this->assertSame(2, $row['mismatched']);
+        $this->assertSame(4, $report['issues']);
+        $this->assertCount(4, $report['examples']);
+        $this->assertSame('purchase:'.$id, collect($report['examples'])->firstWhere('issue', 'Missing')->reference);
+        $this->assertDatabaseCount('operator_entries', 3);
+    }
+
     private function terms(string $role, array $settings): int
     {
         $grant = app(MobileAccess::class)->latest($this->$role->id,$role);
@@ -1047,6 +1088,11 @@ class MobileOperationsTest extends TestCase
         $this->send('agent','PUT','availability',['available'=>false,'revision'=>1])->assertOk();
         $this->send('agent','PUT','availability',['available'=>true,'revision'=>2])->assertOk();
         $this->send('agent','GET','wallet')->assertJsonPath('data.availableMinor',0)->assertJsonPath('data.eligible',true);
+        $this->assertSame(-500, $this->reconciliation()['rows']['daily']['expected']);
+        $this->assertSame(0, $this->reconciliation()['rows']['daily']['mismatched']);
+        DB::table('operator_entries')->where('kind','daily')->update(['amount_minor'=>-400]);
+        $this->assertSame(1, $this->reconciliation()['rows']['daily']['mismatched']);
+        DB::table('operator_entries')->where('kind','daily')->update(['amount_minor'=>-500]);
         $this->travel(1)->days();
         $this->send('agent','GET','dashboard')->assertJsonPath('data.availability.available',false);
         $this->assertDatabaseCount('operator_entries',2);
@@ -1245,6 +1291,9 @@ class MobileOperationsTest extends TestCase
         for ($i=0;$i<2;$i++) $this->send('agent','POST',"wallet/purchases/$id/verify")->assertOk()->assertJsonPath('data.status','credited');
         Http::assertSentCount(2);
         $this->send('driver','GET','wallet')->assertOk()->assertJsonCount(0,'data.entries');
+        $this->assertSame(2000, $this->reconciliation()['float']);
+        $this->assertSame(0, $this->reconciliation()['issues']);
+        $this->assertSame(0, $this->reconciliation('driver', $this->agent->id)['float']);
         $this->send('agent','GET','wallet')->assertOk()->assertJsonPath('data.availableMinor',2000);
         $this->assertDatabaseCount('operator_entries',1);
     }
@@ -1261,6 +1310,8 @@ class MobileOperationsTest extends TestCase
         $quote = $this->send('agent','GET','assignments')->assertOk()->json('data.items.0.floatQuote');
         $this->assertSame(1251,$quote['feeMinor']);
         $this->send('agent','POST',"assignments/$this->id/actions",['action'=>'accept','revision'=>1,'float'=>$quote])->assertOk();
+        $this->assertSame(0, $this->reconciliation()['rows']['delivery']['expected']);
+        $this->assertFalse($this->reconciliation()['balanceWarning']);
         $this->send('agent','GET','wallet')->assertJsonPath('data.availableMinor',1749);
         $this->action('driver','decline',2)->assertOk();
         $this->send('agent','GET','wallet')->assertJsonPath('data.availableMinor',3000);
@@ -1279,6 +1330,8 @@ class MobileOperationsTest extends TestCase
             'currency'=>'ZMW','type'=>'Collection']));
         $id = $this->send('agent','POST','wallet/purchases',$input)->assertOk()->json('data.id');
         $this->send('agent','POST',"wallet/purchases/$id/verify")->assertJsonPath('data.status','review');
+        $this->assertSame(2000, (int) $this->reconciliation()['purchases']['review']->amount);
+        $this->assertSame(0, $this->reconciliation()['float']);
         $this->send('agent','GET','wallet')->assertJsonPath('data.reviewPurchases.0.id',$id)
             ->assertJsonPath('data.purchasesEnabled',false)->assertJsonPath('data.pendingPurchase',null);
         if ($path = getenv('NWC_MOBILE_FIXTURES')) {

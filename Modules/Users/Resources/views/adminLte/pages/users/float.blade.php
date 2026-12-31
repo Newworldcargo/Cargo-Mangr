@@ -92,6 +92,59 @@
             Another administrator must manage your terms.
         @endif
     </div></div>
+    @if($wallet->terms || $statement->total() || $reconciliation['issues'] || $reconciliation['purchases']->isNotEmpty())
+        <div class="card mb-3"><div class="card-body p-4">
+            <h4>Wallet reconciliation</h4>
+            <div class="d-flex flex-wrap gap-4 my-3">
+                <span>Float before reservations <strong>ZMW {{ number_format($reconciliation['float']/100, 2) }}</strong></span>
+                <span>Net commission <strong>ZMW {{ number_format($reconciliation['commission']/100, 2) }}</strong></span>
+            </div>
+            @if($reconciliation['balanceWarning'])
+                <div class="alert alert-warning">Check the available balance, reservations and pending commission before settlement.</div>
+            @endif
+            @if($reconciliation['issues'])
+                <div class="alert alert-warning">Entries requiring review · {{ $reconciliation['issues'] }}</div>
+            @endif
+            @foreach($reconciliation['purchases'] as $purchase)
+                <p>Float purchases {{ $purchase->status === 'pending' ? 'awaiting confirmation' : 'under review' }}
+                    · {{ $purchase->entries }} · ZMW {{ number_format($purchase->amount/100, 2) }}</p>
+            @endforeach
+            @foreach($reconciliation['approved'] as $kind => $amount)
+                <p>Approved {{ $kind === 'payout' ? 'payouts' : 'refunds' }} awaiting transfer · ZMW {{ number_format($amount/100, 2) }}</p>
+            @endforeach
+            <details @if($reconciliation['issues']) open @endif>
+                <summary class="cursor-pointer">Compare all postings in ZMW</summary>
+                <div class="table-responsive">
+                    <table class="table align-middle table-row-dashed">
+                        <thead><tr><th>Activity</th><th>Entries</th><th>Expected</th><th>Posted</th><th>Checks</th></tr></thead>
+                        <tbody>
+                        @foreach($reconciliation['rows'] as $row)
+                            <tr>
+                                <td>{{ $row['label'] }}</td><td>{{ $row['entries'] }}</td>
+                                <td>{{ number_format($row['expected']/100, 2) }}</td>
+                                <td>{{ number_format($row['posted']/100, 2) }}</td>
+                                <td>
+                                    @if($row['missing'])<div>Missing · {{ $row['missing'] }}</div>@endif
+                                    @if($row['mismatched'])<div>Mismatch · {{ $row['mismatched'] }}</div>@endif
+                                    @if($row['unlinked'])<div>Unlinked · {{ $row['unlinked'] }}</div>@endif
+                                    @if(!$row['missing'] && !$row['mismatched'] && !$row['unlinked'])
+                                        {{ $row['entries'] ? 'Matched' : '—' }}
+                                    @endif
+                                </td>
+                            </tr>
+                        @endforeach
+                        </tbody>
+                    </table>
+                </div>
+                @if($reconciliation['examples'])
+                    <strong>References for review · {{ count($reconciliation['examples']) }} of {{ $reconciliation['issues'] }}</strong>
+                    @foreach($reconciliation['examples'] as $problem)
+                        <div class="small text-break">{{ $reconciliation['rows'][$problem->kind]['label'] }} · {{ $problem->issue }} · {{ $problem->reference }}</div>
+                    @endforeach
+                @endif
+            </details>
+        </div></div>
+    @endif
     @foreach($reviews as $review)
         <div class="alert alert-warning text-break">
             Purchase {{ $review->id }} · ZMW {{ number_format($review->amount_minor/100,2) }} needs provider reconciliation.

@@ -6,6 +6,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Modules\Cargo\Services\Mobile\{Operator, OperatorWallet, OperatorSettlement};
 use Modules\Users\Services\MobileAccess;
+use Modules\Users\Services\OperatorReconciliation;
 use Illuminate\Validation\ValidationException;
 
 final class FloatSettingsController
@@ -53,15 +54,20 @@ final class FloatSettingsController
             return redirect()->route('shipment.float',$input)->with('saved', true);
         }
         $operator = Operator::current($id,$role);
-        $wallet = new OperatorWallet($operator);
-        $summary = $wallet->summary();
-        $pending = $query()->where('status','pending')->first();
-        $statement = $wallet->entries()->latest('id')->paginate(20,['*'],'ledger')->withQueryString();
-        $cases = DB::table('operator_settlement_cases')->whereIn('entry_id',$statement->pluck('id'))
-            ->latest('created_at')->get()->groupBy('entry_id');
-        $reviews = DB::table('operator_purchases')->where(['user_id'=>$id,'role'=>$role,'status'=>'review'])->get();
-        $history = $query()->latest('id')->limit(20)->get();
-        return response()->view('users::adminLte.pages.users.float', compact('operator','wallet','summary','pending','history','actor','statement','cases','reviews'))
+        // A single snapshot keeps a concurrent credit or delivery from appearing half posted.
+        $data = DB::transaction(function () use ($operator, $query, $role, $id) {
+            $wallet = new OperatorWallet($operator);
+            $summary = $wallet->summary();
+            $reconciliation = (new OperatorReconciliation($wallet))->report($summary);
+            $pending = $query()->where('status','pending')->first();
+            $statement = $wallet->entries()->latest('id')->paginate(20,['*'],'ledger')->withQueryString();
+            $cases = DB::table('operator_settlement_cases')->whereIn('entry_id',$statement->pluck('id'))
+                ->latest('created_at')->get()->groupBy('entry_id');
+            $reviews = DB::table('operator_purchases')->where(['user_id'=>$id,'role'=>$role,'status'=>'review'])->get();
+            $history = $query()->latest('id')->limit(20)->get();
+            return compact('wallet','summary','reconciliation','pending','statement','cases','reviews','history');
+        });
+        return response()->view('users::adminLte.pages.users.float', $data + compact('operator','actor'))
             ->header('Cache-Control','private, no-store');
     }
 
