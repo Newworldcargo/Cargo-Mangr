@@ -158,6 +158,12 @@ class StagingRunnerTest(unittest.TestCase):
         self.assertIsNone(gate('POST', 'wallet/top-ups'))
         self.assertIsNone(gate('GET', 'payments/intents/ab12/refund'))
         self.assertIsNone(gate('POST', 'mobile/customer/assignments/1/actions'))
+        receipt = 'mobile/customer/assignments/1/confirmation?revision=7'
+        self.assertEqual('$nwc_staging_customer_gate', gate('GET', receipt))
+        self.assertIsNone(gate('POST', receipt))
+        self.assertIsNone(gate('GET', receipt, 'admin.newworldcargo.com'))
+        self.assertIsNone(gate('GET', receipt + '&revision=8'))
+        self.assertIsNone(gate('GET', receipt.replace('customer', 'driver')))
 
     def test_browser_probe_requires_laravel_login_and_rejects_open_dashboard(self):
         def browser(path, browser):

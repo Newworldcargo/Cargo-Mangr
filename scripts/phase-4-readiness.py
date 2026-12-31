@@ -53,6 +53,7 @@ foreach ([
     ['POST', 'mobile/customer/conversations/1/read', 'conversations'],
     ['GET', 'mobile/agent/conversations/1', 'conversations'],
     ['POST', 'mobile/driver/conversations/1', 'conversations'],
+    ['GET', 'mobile/customer/assignments/1/confirmation', 'confirmation'],
     ['POST', 'mobile/customer/assignments/1/confirm', 'confirm'],
     ['GET', 'mobile/agent/wallet', 'show'],
     ['POST', 'mobile/agent/activity/read', 'acknowledge'],

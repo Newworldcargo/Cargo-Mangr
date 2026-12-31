@@ -14,7 +14,7 @@ All three use `feature/mobile-staging-api`. These revisions describe GitHub sour
 
 The replay harness runs each app's recovery service with in-memory device storage and Laravel fixtures for signed and manual pricing. It simulates a lost response after each acceptance, collection, release, receipt, presentation and customer confirmation. The next service instance can inspect the reminder without another POST. Switching accounts hides it. Clearing it requires a checked record and explicit acknowledgement.
 
-Current Customer builds recognize shipment evidence only. Keep the distinction between shipment proof and confirmation of a specific assignment. Operator recovery matches the committed activity receipt. On devices also interrupt before submission, revoke access, switch accounts and check that actual secure storage survives a restart. Screen wiring and device acceptance remain open.
+The reviewed Customer service recognizes shipment evidence only. The [exact confirmation lookup](mobile-operations.md#recover-an-interrupted-customer-confirmation) is ready for app integration. Keep the distinction between shipment proof and confirmation of a specific assignment. Operator recovery matches the committed activity receipt. On devices also interrupt before submission, revoke access, switch accounts and check that actual secure storage survives a restart. Screen wiring and device acceptance remain open.
 
 ### Delivery conversations
 

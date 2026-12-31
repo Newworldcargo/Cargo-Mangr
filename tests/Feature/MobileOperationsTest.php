@@ -472,6 +472,8 @@ class MobileOperationsTest extends TestCase
         $this->assertSame($trace['receipts'][0]['receipt'], $trace['receipts'][1]['receipt']);
         $this->assertSame(1, DB::table('mobile_dispatch_events')->where('assignment_id',$this->id)
             ->where('action','confirm')->count());
+        $trace['confirmation'] = $this->send('customer', 'GET', "assignments/$this->id/confirmation?revision=7")
+            ->assertOk()->assertExactJson(['data'=>$trace['receipts'][0] + ['shipmentId'=>$this->shipment->id]])->json('data');
         $trace['profileId'] = $this->getJson('/api/v1/profile')->assertOk()->json('data.id');
         $trace['completedDashboard'] = $this->send('customer', 'GET', 'dashboard')
             ->assertOk()->assertJsonCount(0, 'data.awaitingConfirmation')->json('data');
@@ -943,6 +945,56 @@ class MobileOperationsTest extends TestCase
         $this->postJson("$base/read-all")->assertNoContent();
         $this->postJson("$base/read-all")->assertNoContent();
         $this->assertEqualsCanonicalizing($blocked, DB::table('notifications')->whereNull('read_at')->pluck('id')->all());
+    }
+
+    public function test_customer_confirmation_lookup_requires_exact_owned_transition_without_replaying_it(): void
+    {
+        $this->acceptedJob();
+        $this->action('agent', 'collect', 3)->assertOk();
+        $this->action('agent', 'release', 4)->assertOk();
+        $this->action('driver', 'receive', 5)->assertOk();
+        $this->action('driver', 'present', 6)->assertOk();
+        $base = "/api/v1/mobile/customer/assignments/{$this->id}/confirmation";
+        $url = $base.'?revision=7';
+        $this->withToken($this->tokens['customer'])->getJson($base)->assertUnprocessable();
+        $this->getJson($base.'?revision=0')->assertUnprocessable();
+        $this->getJson($url)->assertNotFound();
+        $this->assertDatabaseHas('mobile_assignments', ['id'=>$this->id, 'state'=>'awaiting_customer']);
+        $receipt = $this->send('customer', 'POST', "assignments/{$this->id}/confirm",
+            ['received'=>true, 'revision'=>7])->assertOk()->json('data');
+        $entries = DB::table('operator_entries')->count();
+        foreach ([1, 2] as $attempt) {
+            $response = $this->getJson($url)->assertOk()
+                ->assertExactJson(['data'=>$receipt + ['shipmentId'=>$this->shipment->id]]);
+            $this->assertTrue($response->headers->hasCacheControlDirective('no-store'));
+        }
+        $this->assertDatabaseCount('operator_entries', $entries);
+        $this->assertSame(1, DB::table('mobile_dispatch_events')->where('assignment_id', $this->id)
+            ->where('action', 'confirm')->count());
+        $this->getJson($base.'?revision=6')->assertNotFound();
+        $this->getJson($base.'?revision=8')->assertNotFound();
+        $this->withToken($this->tokens['driver'])->getJson($url)->assertUnauthorized();
+        $this->withToken($this->tokens['customer']);
+        $job = DB::table('mobile_assignments')->where('id', $this->id);
+        $replacement = (array) (clone $job)->first();
+        $owner = $replacement['customer_id'];
+        $job->update(['customer_id'=>$this->driver->id]);
+        $this->getJson($url)->assertNotFound();
+        $job->update(['customer_id'=>$owner]);
+        $shipment = DB::table('shipments')->where('id', $this->shipment->id);
+        $shipment->update(['client_id'=>$replacement['client_id'] + 100]);
+        $this->getJson($url)->assertNotFound();
+        $shipment->update(['client_id'=>$replacement['client_id']]);
+        $this->getJson($url)->assertOk();
+        unset($replacement['id']);
+        $replacement['state'] = 'agent_offer';
+        $replacement['active_shipment'] = $this->shipment->id;
+        $newId = DB::table('mobile_assignments')->insertGetId($replacement);
+        $this->getJson($url)->assertNotFound();
+        DB::table('mobile_assignments')->where('id', $newId)->delete();
+        $this->getJson($url)->assertOk();
+        DB::table('mobile_dispatch_events')->where('receipt', $receipt['receipt'])->update(['user_id'=>$this->driver->id]);
+        $this->getJson($url)->assertNotFound();
     }
 
     public function test_customer_inbox_receipt_requires_the_owners_committed_event(): void

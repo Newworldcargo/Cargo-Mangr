@@ -235,6 +235,33 @@ final class MobileOperationsController
         ]);
     }
 
+    public function confirmation(Request $request, int $assignment): JsonResponse
+    {
+        [$user, $client] = $this->customer($request);
+        $input = validator($request->query(), [
+            'revision' => 'required|integer|min:1|max:2147483647',
+        ])->validate();
+
+        // The journal holds the revision before confirmation. Only the next
+        // event on the latest assignment can prove this particular transition.
+        $event = DB::table('mobile_assignments as a')
+            ->join('shipments as s', 's.id', '=', 'a.shipment_id')
+            ->join('mobile_dispatch_events as e', 'e.assignment_id', '=', 'a.id')
+            ->where('a.id', $assignment)->where('a.customer_id', $user->id)
+            ->where('a.client_id', $client->id)->where('s.client_id', $client->id)
+            ->where('s.status_id', Shipment::DELIVERED_STATUS)
+            ->where('a.state', 'delivered')->whereNull('a.active_shipment')
+            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mobile_assignments as newer')
+                ->whereColumn('newer.shipment_id', 'a.shipment_id')->whereColumn('newer.id', '>', 'a.id'))
+            ->whereColumn('e.revision', 'a.revision')->where('e.revision', (int) $input['revision'] + 1)
+            ->where('e.user_id', $user->id)->where('e.actor', 'customer')
+            ->where('e.action', 'confirm')->where('e.state', 'delivered')
+            ->first(['e.*', 'a.shipment_id as shipmentId']);
+        abort_unless($event && $event->receipt && $event->created_at, 404);
+
+        return $this->response(Workboard::receipt($event) + ['shipmentId' => (int) $event->shipmentId]);
+    }
+
     public function confirm(Request $request, int $assignment): JsonResponse
     {
         return DB::transaction(function () use ($request, $assignment) {

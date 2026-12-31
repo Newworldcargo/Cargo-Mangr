@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Newworld Cargo staging mobile operations
-  version: 1.4.0
+  version: 1.5.0
 servers:
 - url: https://staging.newworldcargo.com/api/v1/mobile
 security:
@@ -397,6 +397,47 @@ paths:
         default:
           description: 401/403 clear app data, 404/409 refresh, 419 refresh CSRF,
             422 invalid input, 429 back off
+  /customer/assignments/{assignment}/confirmation:
+    get:
+      operationId: getCustomerConfirmation
+      description: Check a saved pre-confirmation revision without repeating the action.
+      parameters:
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema: {type: string, enum: ['1']}
+      - in: path
+        name: assignment
+        required: true
+        schema: {type: integer, minimum: 1}
+      - in: query
+        name: revision
+        required: true
+        description: Assignment revision submitted to confirm, before the event.
+        schema: {type: integer, minimum: 1, maximum: 2147483647}
+      responses:
+        '200':
+          description: Owner confirmation at the requested revision plus one.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    allOf:
+                    - $ref: '#/components/schemas/Receipt'
+                    - type: object
+                      required: [shipmentId]
+                      properties:
+                        shipmentId: {type: integer}
+                        actor: {type: string, enum: [customer]}
+                        action: {type: string, enum: [confirm]}
+                        state: {type: string, enum: [delivered]}
+        '404':
+          description: No accessible exact confirmation. Never automatically resubmit.
+        default:
+          description: 401/403 end session, 422 invalid revision, 429 back off
   /customer/assignments/{assignment}/confirm:
     post:
       operationId: confirmDelivery

@@ -42,6 +42,15 @@ The existing POST /bookings/quote, POST /shipment-drafts and POST /shipment-draf
 
 POST /mobile/customer/assignments/{id}/confirm with {"received":true,"revision":7} only after the owner has received the shipment. Use the returned assignment revision. The Customer must have the owning profile and a valid native session and CSRF token. The result is a receipt. A presentation and a confirmation each create a Customer database notification. No outbound messaging is sent.
 
+### Recover an interrupted Customer confirmation
+
+Use the Customer bearer session and `X-NWC-Mobile-Client: 1`. Call `GET /api/v1/mobile/customer/assignments/{id}/confirmation?revision=7` with the assignment ID and **pre-confirmation** revision saved on the device. This read has no CSRF requirement and never changes custody, payments or notifications.
+
+On 200, compare `data.assignmentId` and numeric `data.shipmentId` with the saved pair. Require revision 8 for input 7, actor `customer`, action `confirm`, state `delivered` and a valid receipt UUID. The other fields match the existing confirmation response. Only the current owner can retrieve the latest assignment's matching committed event.
+
+A 404 leaves the result unresolved. This includes missing evidence, replacement assignments, wrong revisions and inaccessible shipments. Refresh the authorized dashboard and show the result for review. Never resend confirmation automatically or infer failure from a missing result. On 401/403 stop and clear the session view. Correct invalid input on 422 and back off on 429. Keep the existing shipment proof flow available to older apps.
+
+
 ## State transitions
 
 | Current state | Actor | Action | Next state |
