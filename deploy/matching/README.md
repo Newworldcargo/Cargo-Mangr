@@ -1,9 +1,9 @@
 # Staging collection planner
 
-The service uses [Greenwebb matching-engine v0.9](https://github.com/Greenwebb/matching-engine/tree/b58702c4de47ed92b6208838d5493f7c4f42c68c) with the upstream go.mod and go.sum. Build outside the Laravel tree. On this host the tested toolchain is Go 1.25.14 linux/amd64.
+The service uses [Greenwebb matching-engine v0.10](https://github.com/Greenwebb/matching-engine/tree/b7b1d52b1fb1cebbf6bbbd7870fe89d717c7eed4) with the upstream go.mod and go.sum. Build outside the Laravel tree. On this host the tested toolchain is Go 1.25.14 linux/amd64.
 
 ```sh
-git checkout --detach b58702c4de47ed92b6208838d5493f7c4f42c68c
+git checkout --detach b7b1d52b1fb1cebbf6bbbd7870fe89d717c7eed4
 go mod download && go mod verify
 CGO_ENABLED=0 go test -mod=readonly -p 1 ./...
 CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o matching-engine .
@@ -20,7 +20,7 @@ systemctl enable --now nwc-staging-matching
 curl --fail http://127.0.0.1:9087/readyz
 ```
 
-Only loopback is bound. Never add a public reverse proxy. The service runs under a separate dynamic user and holds a single local bbolt writer. Private state and three daily backup slots live under /var/lib/nwc-staging-matching. Local copies do not cover host loss. Follow the [upstream maintenance runbook](https://github.com/Greenwebb/matching-engine/blob/b58702c4de47ed92b6208838d5493f7c4f42c68c/docs/RESILIENCE.md) before restoration or retention changes. Monitor disk usage, service restarts and memory. Admission settings are limits, not measured capacity.
+Only loopback is bound. Never add a public reverse proxy. The service runs under a separate dynamic user and holds a single local bbolt writer. Private state and three daily backup slots live under /var/lib/nwc-staging-matching. Local copies do not cover host loss. Follow the [upstream maintenance runbook](https://github.com/Greenwebb/matching-engine/blob/b7b1d52b1fb1cebbf6bbbd7870fe89d717c7eed4/docs/RESILIENCE.md) before restoration or retention changes. Monitor disk usage, service restarts and memory. Admission settings are limits, not measured capacity.
 
 The systemd manager loads a private credential copy at startup. Rotate the matching client and principal files together and restart the service. Separate rehearsal and staging tenants use different keys. Neither can publish dispatches or change custody. To stop the pilot disable the Laravel integration first, then stop the unit. Preserve the state directory and credentials. Do not start a second writer.
 
@@ -37,7 +37,7 @@ php artisan nwc:matching plan --key="$round_id" < approved-round.json
 php artisan nwc:matching route --id="$route_id"
 ```
 
-Use the [NWC request format](https://github.com/Greenwebb/matching-engine/blob/b58702c4de47ed92b6208838d5493f7c4f42c68c/NWC.md) and [shift schema](https://github.com/Greenwebb/matching-engine/blob/b58702c4de47ed92b6208838d5493f7c4f42c68c/DISPATCH.md). The operator supplies verified inputs. Never pipe a raw mobile request into a command.
+Use the [NWC request format](https://github.com/Greenwebb/matching-engine/blob/b7b1d52b1fb1cebbf6bbbd7870fe89d717c7eed4/NWC.md) and [shift schema](https://github.com/Greenwebb/matching-engine/blob/b7b1d52b1fb1cebbf6bbbd7870fe89d717c7eed4/DISPATCH.md). The operator supplies verified inputs. Never pipe a raw mobile request into a command.
 
 - Observe accepts a JSON array of 1–32 approved resources, 16 KiB maximum. Use opaque id and vehicle values, capability nwc_truck, verified and online booleans, capacity_g, consented position with lat and lon and observed_at in UTC. Send on authorized updates only. Stale observations cannot win. Stop sending when consent ends. Do not copy continuous customer or operator location history.
 - Shift requires rider, vehicle, version (zero initially), until, evidence_ref and approved equipment (volume_l, aperture_mm, helpers). Read the current roster version before updating. Set until to null to end a shift. Only use approved employees and equipment at the pilot facility.
@@ -62,4 +62,8 @@ runuser -u nwc-staging -- php8.3 artisan nwc:matching ready
 runuser -u nwc-staging -- python3 scripts/rehearse-matching.py
 ```
 
-Install deploy/matching/rehearse.py as scripts/rehearse-matching.py in the staging release. Readiness checks Go health and authenticated staging route lookup without writes. Rehearsal exercises writes with separate credentials. Neither proves real fleet availability. The integration is invoked through the backend service or Artisan. No automatic dispatch trigger runs on booking or GPS updates. The v0.9 point-to-point matcher belongs to Ntumai. Do not submit NWC jobs under that product.
+Install deploy/matching/rehearse.py as scripts/rehearse-matching.py in the staging release. Readiness checks Go health and authenticated staging route lookup without writes. Rehearsal exercises writes with separate credentials. Neither proves real fleet availability. The integration is invoked through the backend service or Artisan. No automatic dispatch trigger runs on booking or GPS updates. The generic dispatch.delivery profile supports NWC without a business-specific adapter.
+
+## Upgrading an existing 0.9 installation
+
+Build the pinned commit above. Back up the installed executable and principals.json privately. Stop only nwc-staging-matching and copy the closed engine.db with its original ownership and mode. Add plans.read to each planner principal without changing keys or other principals. Install the tested binary and restart. Run readiness and both rehearsals before enabling any new workflow. If startup fails, stop the unit, restore the previous executable and principals and assess database compatibility before restarting. Never overwrite newer decisions with a snapshot.
