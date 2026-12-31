@@ -8,6 +8,7 @@ use App\Models\ConsignmentImportRow;
 use App\Models\User;
 use App\Services\ConsignmentCustomerMatcher;
 use App\Services\ImportCustomerSelection;
+use App\Services\PendingParcelContact;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -32,7 +33,7 @@ class ConsignmentImportController extends Controller
     private const FIELDS = [
         'hawb_number' => ['label' => 'HAWB / parcel code', 'required' => true, 'aliases' => ['hawb','hawb no','hawb number','hbl','hb l','h b l','parcel code','shipment code','tracking number']],
         'consignee_name' => ['label' => 'Consignee name', 'required' => true, 'aliases' => ['consignee','consignee name','consignee name address','receiver','receiver name','customer name','mark']],
-        'phone' => ['label' => 'Customer phone number', 'required' => true, 'aliases' => ['phone','phone number','mobile','mobile number','telephone','tel','customer phone']],
+        'phone' => ['label' => 'Customer phone number', 'required' => false, 'aliases' => ['phone','phone number','mobile','mobile number','telephone','tel','customer phone']],
         'destination' => ['label' => 'Destination', 'required' => false, 'aliases' => ['destination','delivery destination','dest port','destination port','city']],
         'weight' => ['label' => 'Weight', 'required' => false, 'aliases' => ['weight','weight kgs','weight kg','gross weight','g w kgs','g w kg','kg','kgs']],
         'pieces' => ['label' => 'Number of pieces', 'required' => false, 'aliases' => ['pieces','piece','qty','quantity','no of pieces','no of pkg','number of packages']],
@@ -52,10 +53,13 @@ class ConsignmentImportController extends Controller
         ]);
         $file = $request->file('excel_file');
         $uuid = (string) Str::uuid();
-        $path = $file->storeAs('consignment-imports/'.$uuid, 'source.'.$file->getClientOriginalExtension(), 'local');
-
+        $path = null;
         $batch = null;
         try {
+            $path = $file->storeAs('consignment-imports/'.$uuid, 'source.'.$file->getClientOriginalExtension(), 'local');
+            if (!$path) {
+                throw new \RuntimeException('The uploaded consignment workbook could not be stored.');
+            }
             $book = $this->loadSpreadsheet(Storage::disk('local')->path($path));
             $batch = ConsignmentImportBatch::create([
                 'uuid' => $uuid, 'created_by' => $request->user()->id, 'original_filename' => $file->getClientOriginalName(),
@@ -81,7 +85,9 @@ class ConsignmentImportController extends Controller
             $this->validateRows($batch->fresh());
             return redirect()->route('consignment.import.preview', $batch->uuid);
         } catch (\Throwable $e) {
-            Storage::disk('local')->delete($path);
+            if ($path) {
+                Storage::disk('local')->delete($path);
+            }
             if ($batch) {
                 $batch->rows()->delete();
                 $batch->delete();
@@ -385,7 +391,7 @@ class ConsignmentImportController extends Controller
                     'source' => $pickupBranch->name, 'destination' => $destinationBranch->name, 'status' => $batch->consignment_status, 'cargo_type' => $batch->shipment_type,
                     'cargo_date' => $batch->consignment_date, 'mawb_num' => $first['mawb_num'] ?? null]);
             }
-            $ids = []; $created = 0;
+            $ids = []; $created = 0; $pending = 0;
             $skipped = $batch->rows()->where('sheet_name', $batch->selected_sheet)->where('status', 'skipped')->count();
             foreach ($rows as $row) {
                 $data = $row->mapped_values;
@@ -401,10 +407,11 @@ class ConsignmentImportController extends Controller
                 $weight = $this->number($data['weight'] ?? null) ?? 0.0;
                 $amount = $this->number($data['amount'] ?? null) ?? 0.0;
                 $pieces = $this->number($data['pieces'] ?? null) ?? 1.0;
-                $client = $this->resolveClient($data, $batch);
+                $contactPending = !empty($data['_contact_pending']);
+                $client = $contactPending ? null : $this->resolveClient($data, $batch);
                 $shipmentData = ['consignment_id' => $consignment->id, 'code' => $data['hawb_number'], 'branch_id' => $pickupBranch->id, 'next_destination' => $destinationBranch->name,
-                    'client_id' => $client->id, 'client_phone' => $data['phone'], 'client_phone_2' => $data['phone_2'] ?? null,
-                    'reciver_name' => $data['consignee_name'], 'reciver_phone' => $data['phone'], 'reciver_phone_2' => $data['phone_2'] ?? null,
+                    'client_id' => $client?->id, 'contact_pending' => $contactPending, 'client_phone' => $data['phone'], 'client_phone_2' => $data['phone_2'] ?? null,
+                    'reciver_name' => $data['consignee_name'] ?? null, 'reciver_phone' => $data['phone'], 'reciver_phone_2' => $data['phone_2'] ?? null,
                     'reciver_address' => $data['destination'], 'from_country_id' => $batch->from_country_id, 'from_state_id' => $batch->from_state_id,
                     'to_country_id' => $batch->to_country_id, 'to_state_id' => $batch->to_state_id, 'payment_type' => Shipment::POSTPAID,
                     'shipping_cost' => $amount, 'amount_to_be_collected' => $amount,
@@ -417,10 +424,17 @@ class ConsignmentImportController extends Controller
                 $row->update(['status' => 'imported', 'shipment_id' => $shipment->id, 'import_action' => 'created',
                     'removed_at' => null, 'removed_by' => null]);
                 app(\App\Services\ShipmentImportHistory::class)->record($shipment, $row, $client);
+                if ($contactPending) {
+                    $pending++;
+                    app(\App\Services\AuditLogService::class)->createLog('shipment_contact_pending', $shipment, null, [],
+                        ['tracking' => $shipment->code, 'source_row_id' => $row->id], 'Parcel registered with contact pending.');
+                }
                 $ids[] = $shipment->id;
             }
+            if ($pending) $consignment->touch();
             $batch->update(['status' => 'completed', 'confirmed_at' => now(), 'result' => ['consignment_id' => $consignment->id,
-                'shipment_ids' => $ids, 'imported' => count($ids), 'created' => $created, 'updated' => 0, 'unchanged' => 0, 'skipped' => $skipped]]);
+                'shipment_ids' => $ids, 'imported' => count($ids), 'created' => $created, 'updated' => 0, 'unchanged' => 0,
+                'skipped' => $skipped, 'contact_pending' => $pending]]);
         });
         $result = $batch->fresh()->result;
         return redirect()->route('consignment.import.preview', $batch->uuid)->with('success', 'Import completed: '.$result['created'].' added, '.$result['skipped'].' existing parcels skipped. Existing shipment and payment details were not changed.');
@@ -479,6 +493,106 @@ class ConsignmentImportController extends Controller
             ->with('success', $rows->count().' wrongly imported row(s) removed. The customer profiles were retained.');
     }
 
+    public function pendingContacts(string $uuid, PendingParcelContact $contacts)
+    {
+        $batch = $this->batch($uuid);
+        $consignment = $this->pendingContactsTarget($batch);
+        abort_unless($consignment, 422, 'Save the import setup for an existing consignment first.');
+        $pickup = $this->pendingWorkbookPickup($batch, $consignment, $contacts);
+        abort_unless($pickup, 403, 'You cannot register contact-pending parcels for this pickup branch.');
+        $destination = Branch::where('is_archived', 0)->findOrFail($batch->destination_branch_id);
+
+        if ($batch->status === 'preview') {
+            $this->validateRows($batch);
+        }
+        $rows = $batch->rows()->where('sheet_name', $batch->selected_sheet)
+            ->where('spreadsheet_row', '>=', $batch->header_row)->orderBy('spreadsheet_row')->get();
+        $header = $rows->firstWhere('spreadsheet_row', $batch->header_row)?->raw_values ?? [];
+        $markColumn = array_search('mark', array_map(fn ($value) => strtolower(trim((string) $value)), $header), true);
+        $descriptionColumn = $batch->mappings['description'] ?? null;
+        if (! $descriptionColumn) {
+            foreach ($header as $column => $label) {
+                if (in_array($this->normalise(str_replace('0', 'o', $label ?? '')), ['description', 'description of goods'], true)) {
+                    $descriptionColumn = $column;
+                    break;
+                }
+            }
+        }
+        $eligible = $this->unregisteredPendingRows($batch, $rows, $contacts);
+
+        $added = DB::transaction(function () use ($eligible, $contacts, $consignment, $batch, $pickup, $destination, $markColumn, $descriptionColumn) {
+            $batch = ConsignmentImportBatch::whereKey($batch->id)->lockForUpdate()->firstOrFail();
+            $shipmentIds = [];
+            foreach ($eligible as $row) {
+                $data = $row->mapped_values;
+                $shipmentIds[] = $contacts->register($consignment, [
+                    'code' => $data['hawb_number'],
+                    'name' => ($batch->mappings['consignee_name'] ?? null) === $markColumn
+                        ? null : (($data['consignee_name'] ?? null) ?: null),
+                    'mark' => $markColumn === false ? null : ($row->raw_values[$markColumn] ?? null),
+                    'branch_id' => $pickup->id,
+                    'next_destination' => $destination->name,
+                    'address' => $data['destination'],
+                    'from_country_id' => $batch->from_country_id,
+                    'from_state_id' => $batch->from_state_id,
+                    'to_country_id' => $batch->to_country_id,
+                    'to_state_id' => $batch->to_state_id,
+                    'shipping_date' => $batch->consignment_date->toDateString(),
+                    'weight' => $this->number($data['weight'] ?? null) ?? 0,
+                    'amount' => $this->number($data['amount'] ?? null) ?? 0,
+                    'pieces' => (int) ($this->number($data['pieces'] ?? null) ?? 1),
+                    'description' => $descriptionColumn ? ($row->raw_values[$descriptionColumn] ?? null) : null,
+                ], $row)->id;
+            }
+            if ($batch->status === 'completed' && $shipmentIds) {
+                $result = $batch->result;
+                $newIds = array_diff($shipmentIds, $result['shipment_ids'] ?? []);
+                $result['shipment_ids'] = array_values(array_unique(array_merge($result['shipment_ids'] ?? [], $shipmentIds)));
+                foreach (['imported', 'created', 'contact_pending'] as $key) {
+                    $result[$key] = (int) ($result[$key] ?? 0) + count($newIds);
+                }
+                $batch->update(['result' => $result]);
+
+                return count($newIds);
+            }
+            return count($shipmentIds);
+        });
+
+        return redirect()->route('consignments.pending-parcels', $consignment)
+            ->with('success', $added.' workbook parcels registered with contact pending.');
+    }
+
+    private function pendingWorkbookPickup(ConsignmentImportBatch $batch, Consignment $consignment, PendingParcelContact $contacts): ?Branch
+    {
+        $branch = $contacts->accessibleBranches(auth()->user(), $consignment)->find($batch->pickup_branch_id);
+        if ($branch || $batch->status !== 'completed') return $branch;
+
+        // The same operator may complete the workbook at its previously authorized pickup branch.
+        return $consignment->shipments()->where('branch_id', $batch->pickup_branch_id)
+            ->whereIn('shipments.id', $batch->result['shipment_ids'] ?? [])->exists()
+            ? Branch::where('is_archived', 0)->find($batch->pickup_branch_id) : null;
+    }
+
+    private function unregisteredPendingRows(ConsignmentImportBatch $batch, $rows, PendingParcelContact $contacts)
+    {
+        $eligible = $contacts->eligibleWorkbookRows($batch, $rows);
+        $existing = Shipment::whereIn('code', $eligible->pluck('mapped_values.hawb_number'))->pluck('code')
+            ->map(fn ($code) => strtoupper($code))->flip();
+
+        return $eligible->reject(fn ($row) => $existing->has(strtoupper($row->mapped_values['hawb_number'])));
+    }
+
+    private function pendingContactsTarget(ConsignmentImportBatch $batch): ?Consignment
+    {
+        $id = $batch->result['consignment_id'] ?? $batch->target_consignment_id;
+        if (! $id || ! in_array($batch->status, ['preview', 'completed'], true)
+            || ! $batch->pickup_branch_id || ! $batch->destination_branch_id || ! $batch->consignment_date) {
+            return null;
+        }
+
+        return Consignment::where('consignment_code', $batch->consignment_code)->find($id);
+    }
+
     private function batch(string $uuid): ConsignmentImportBatch
     {
         $this->authorizeImport();
@@ -507,7 +621,19 @@ class ConsignmentImportController extends Controller
             $rawPhone = $phoneColumn ? (string) ($row->raw_values[$phoneColumn] ?? '') : '';
             return [$row->id => $this->phoneCandidates($rawPhone)];
         });
-        return compact('batch','rows','header','targetConsignment','phoneCandidates') + ['fields' => self::FIELDS, 'sheets' => $batch->rows()->distinct()->pluck('sheet_name'), 'branches' => $this->allowedBranches()];
+        $contacts = app(PendingParcelContact::class);
+        $pendingTarget = $this->pendingContactsTarget($batch);
+        $pendingCount = $pendingTarget && $this->pendingWorkbookPickup($batch, $pendingTarget, $contacts)
+            ? $this->unregisteredPendingRows($batch, $rows, $contacts)->count() : 0;
+        $sheetRows = $batch->rows()->where('sheet_name', $batch->selected_sheet);
+        $invalidCount = (clone $sheetRows)->where('status', 'invalid')->count();
+        $registeredPendingCount = (clone $sheetRows)->where('status', 'imported')
+            ->whereExists(fn ($query) => $query->selectRaw('1')->from('audit_logs')
+                ->whereColumn('audit_logs.auditable_id', 'consignment_import_rows.shipment_id')
+                ->where('audit_logs.auditable_type', Shipment::class)
+                ->where('audit_logs.event', 'shipment_contact_pending'))
+            ->count();
+        return compact('batch','rows','header','targetConsignment','phoneCandidates','pendingCount','invalidCount','registeredPendingCount') + ['fields' => self::FIELDS, 'sheets' => $batch->rows()->distinct()->pluck('sheet_name'), 'branches' => $this->allowedBranches()];
     }
     private function assertBranchIfSelected(ConsignmentImportBatch $batch): void { if ($batch->branch_id) $this->assertBranchAllowed((int)$batch->branch_id); }
     private function guessHeaderRow(ConsignmentImportBatch $batch, string $sheet): int
@@ -534,14 +660,25 @@ class ConsignmentImportController extends Controller
     private function validateRows(ConsignmentImportBatch $batch): void
     {
         $mappings = $batch->mappings ?: []; $seen=[];
-        $counts=['detected'=>0,'new'=>0,'update'=>0,'unchanged'=>0,'skipped'=>0,'invalid'=>0,'conflict'=>0,'selected'=>0];
+        $counts=['detected'=>0,'new'=>0,'update'=>0,'unchanged'=>0,'skipped'=>0,'invalid'=>0,'conflict'=>0,'selected'=>0,'contact_pending'=>0];
         $rows = $batch->rows()->where('sheet_name',$batch->selected_sheet)->where('spreadsheet_row','>=',$batch->data_start_row)->get();
         foreach ($rows as $row) {
-            $mapped=[]; foreach ($mappings as $field=>$column) $mapped[$field]=trim((string)($row->raw_values[$column] ?? ''));
-            if (!array_filter($mapped, fn($v) => $v !== '')) { $row->update(['included'=>false,'status'=>'excluded','mapped_values'=>$mapped,'validation_errors'=>[],'validation_warnings'=>[]]); continue; }
-            if (empty($mapped['phone']) && !empty($mappings['consignee_name'])) {
-                $mapped['phone'] = trim((string) ($row->raw_values[$mappings['consignee_name']] ?? ''));
+            if ($row->status === 'imported' && $row->shipment_id) {
+                $counts['detected']++;
+                $counts['skipped']++;
+                continue;
             }
+
+            $mapped=[]; foreach (array_intersect_key($mappings, self::FIELDS) as $field=>$column) $mapped[$field]=trim((string)($row->raw_values[$column] ?? ''));
+            if (!array_filter($mapped, fn($v) => $v !== '')) { $row->update(['included'=>false,'status'=>'excluded','mapped_values'=>$mapped,'validation_errors'=>[],'validation_warnings'=>[]]); continue; }
+            $phone = $mapped['phone'] ?? '';
+            if (PendingParcelContact::isMissingPhone($phone) && !empty($mapped['consignee_name'])) {
+                $combined = $mapped['consignee_name'];
+                if ($this->phoneCandidates($combined)) $phone = $combined;
+            } elseif (($mappings['phone'] ?? null) === ($mappings['consignee_name'] ?? null) && !preg_match('/\d/', $phone)) {
+                $phone = '';
+            }
+            $mapped['phone'] = PendingParcelContact::isMissingPhone($phone) ? null : $phone;
             if (!empty($mapped['consignee_name'])) {
                 $mapped['consignee_name'] = $this->consigneeName($mapped['consignee_name']);
             }
@@ -573,10 +710,10 @@ class ConsignmentImportController extends Controller
                     $errors['customer'] = $exception->errors()['customer'][0];
                 }
             }
-            foreach (self::FIELDS as $field=>$def) {
-                $hasPhoneOverride = $field === 'phone' && !empty($row->phone_override);
-                if ($def['required'] && empty($mapped[$field]) && !$hasPhoneOverride) $errors[$field] = $def['label'].' is required.';
-            }
+            $contactPending = !$row->selected_customer_id && $mapped['phone'] === null && !$row->phone_override;
+            if (empty($mapped['hawb_number'])) $errors['hawb_number'] = 'HAWB / parcel code is required.';
+            if (!$contactPending && empty($mapped['consignee_name'])) $errors['consignee_name'] = 'Consignee name is required.';
+            if ($contactPending && $row->phone_override_2) $errors['phone'] = 'Choose a primary number before entering a second number.';
             if (empty($mapped['destination'])) $errors['destination'] = 'Map a destination column or enter one destination for the whole file.';
             if (!$row->selected_customer_id && (!empty($mapped['phone']) || !empty($row->phone_override))) {
                 $phoneCandidates = $this->phoneCandidates((string) ($mapped['phone'] ?? ''));
@@ -614,10 +751,17 @@ class ConsignmentImportController extends Controller
             if (!empty($mapped['weight']) && $this->number($mapped['weight']) === null) $errors['weight']='Weight must be a number.';
             if (!empty($mapped['pieces']) && (!ctype_digit($mapped['pieces']) || (int)$mapped['pieces'] < 1)) $errors['pieces']='Pieces must be a whole number.';
             $status = $errors ? 'invalid' : 'new';
-            if (!$errors && isset($seen[$mapped['hawb_number']])) {
+            $codeKey = strtoupper($mapped['hawb_number'] ?? '');
+            if (!$errors && isset($seen[$codeKey])) {
                 $status='conflict'; $warnings['hawb_number']='This parcel code appears more than once in this file.';
             }
-            $seen[$mapped['hawb_number'] ?? $row->id] = true; $row->update(['mapped_values'=>$mapped,'validation_errors'=>$errors,'validation_warnings'=>$warnings,'status'=>$status]);
+            if ($status === 'new' && $contactPending) {
+                $mapped['_contact_pending'] = true;
+                $warnings['phone'] = 'Contact pending. Add verified customer details before collection.';
+                $counts['contact_pending']++;
+            }
+            if ($codeKey !== '') $seen[$codeKey] = true;
+            $row->update(['mapped_values'=>$mapped,'validation_errors'=>$errors,'validation_warnings'=>$warnings,'status'=>$status]);
             if (in_array($status,['invalid','conflict'],true)) $row->update(['included'=>false]);
             $counts[$status]++; if ($row->included && in_array($status,['new','update','unchanged'])) $counts['selected']++;
         }

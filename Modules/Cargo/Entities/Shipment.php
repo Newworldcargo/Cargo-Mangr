@@ -32,6 +32,8 @@ class Shipment extends Model implements HasMedia
         'type',
         'branch_id',
         'client_id',
+        'contact_pending',
+        'warehouse_mark',
         'shipping_date',
         'received_at',
         'condition',
@@ -272,8 +274,21 @@ class Shipment extends Model implements HasMedia
                 $user = Client::where('user_id',auth()->user()->id)->pluck('id')->first();
                 $shipments = $shipments->where('client_id', $user);
             }elseif(in_array((int) $user_role, [0, 2], true)){ // User Staff
-                $branchIds = app(\Modules\Cargo\Services\BranchAccessService::class)->shipmentBranchIdsFor(auth()->user());
-                $shipments = $shipments->whereIn('branch_id', $branchIds);
+                $actor = auth()->user();
+                $branchIds = app(\Modules\Cargo\Services\BranchAccessService::class)->shipmentBranchIdsFor($actor);
+                $shipments = $shipments->where(function ($scope) use ($actor, $branchIds) {
+                    $scope->whereIn('shipments.branch_id', $branchIds);
+                    if ($actor->can('import-consignments')) {
+                        $scope->orWhere(fn ($pending) => $pending->where('shipments.contact_pending', true)
+                            ->whereExists(fn ($access) => $access->selectRaw('1')
+                                ->from('consignment_pending_parcel_access as access')
+                                ->join('branches', 'branches.id', '=', 'access.branch_id')
+                                ->where('branches.is_archived', 0)
+                                ->where('access.user_id', $actor->id)
+                                ->whereColumn('access.consignment_id', 'shipments.consignment_id')
+                                ->whereColumn('access.branch_id', 'shipments.branch_id')));
+                    }
+                });
             }
         }
 

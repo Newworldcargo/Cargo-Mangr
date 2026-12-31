@@ -41,6 +41,7 @@
             </a>
         @endforeach
     </nav>
+    <p class="small text-muted">Storage fees · Air cargo K20/day after 14 days · Sea cargo K100/day after 30 days</p>
     @if (!empty($consignments))
         @include('cargo::adminLte.pages.consignments.editor.table')
     @endif
@@ -232,6 +233,7 @@
 @include('cargo::adminLte.pages.consignments.editor.import-modal')
 @include('cargo::adminLte.pages.consignments.editor.index')
 
+@include('cargo::adminLte.pages.consignments.editor.warehouse-status-feed')
 @endsection
 
 <!-- Scripts -->

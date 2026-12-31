@@ -7,10 +7,10 @@ use Modules\Cargo\Entities\{Client, Shipment};
 
 class ShipmentImportHistory
 {
-    public function record(Shipment $shipment, ConsignmentImportRow $row, Client $client): void
+    public function record(Shipment $shipment, ConsignmentImportRow $row, ?Client $client): void
     {
         $snapshot = $this->snapshot($row);
-        $snapshot['customer'] = $client->only(['id', 'name', 'responsible_mobile', 'responsible_mobile_2']);
+        $snapshot['customer'] = $client?->only(['id', 'name', 'responsible_mobile', 'responsible_mobile_2']);
         $snapshot['selection'] = $row->only(['selected_customer_id', 'customer_selected_by', 'customer_selected_at', 'phone_override', 'phone_override_2']);
         app(AuditLogService::class)->createLog('shipment_imported', $shipment, null,
             ['raw_values' => $row->raw_values], $snapshot,

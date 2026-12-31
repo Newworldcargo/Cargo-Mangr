@@ -109,6 +109,26 @@
                 @include('cargo::adminLte.pages.shipments._partials.shipment-client-details')
                 @include('cargo::adminLte.pages.shipments._partials.shipment-details')
                 @include('cargo::adminLte.pages.shipments._partials.shipment-packages')
+                @if ($shipment->consignment_id)
+                    <div class="card mt-3" id="receiving-warehouse">
+                        <div class="card-body">
+                            <h2 class="h5">Receiving warehouse</h2>
+                            @include('cargo::adminLte.pages.shipments._partials.receiving-warehouse')
+                            @if ($shipment->warehouse_received_at)
+                                <span class="text-muted"> · {{ \Illuminate\Support\Carbon::parse($shipment->warehouse_received_at)->format('d M Y, H:i') }}</span>
+                            @endif
+                            @if (!empty($storageQuote['stock_present']) && !empty($storageQuote['warehouse'])
+                                && (int) ($storageQuote['warehouse_id'] ?? 0) !== (int) $shipment->warehouse_received_id
+                                && ($storageQuote['closed_reason'] ?? null) !== 'collected')
+                                <p class="mb-0 mt-1">Current WMS location {{ $storageQuote['warehouse'] }}</p>
+                            @endif
+                        </div>
+                    </div>
+                @endif
+                @include('cargo::adminLte.pages.shipments._partials.storage-fees', [
+                    'storageQuote' => $storageQuote ?? null, 'storagePayments' => $storagePayments ?? collect(),
+                    'canRecordStorage' => $canRecordStorage ?? false,
+                ])
                 <!-- Total Cost -->
                 <div class="mt-8 bg-gradient-to-r from-yellow-50 rounded-lg shadow-sm p-6">
                     <div class="flex justify-between items-center">
@@ -266,8 +286,8 @@
                     if ($activeReceiptNumber) {
                         $existingPaidTotal = (float) ($shipment->paymentReceipts ?? collect())
                             ->filter(function ($paymentReceipt) use ($activeReceiptNumber) {
-                                return $paymentReceipt->receipt_number === $activeReceiptNumber
-                                    || str_starts_with((string) $paymentReceipt->receipt_number, $activeReceiptNumber . '-');
+                                return ! $paymentReceipt->refunded && ($paymentReceipt->receipt_number === $activeReceiptNumber
+                                    || str_starts_with((string) $paymentReceipt->receipt_number, $activeReceiptNumber . '-'));
                             })
                             ->sum('amount');
                     }
@@ -389,6 +409,10 @@
                                     </h6>
                                     <small class="text-muted d-block mb-3">Optional named fees (e.g. Delivery, Handling) added to the final total in {{ $paymentCurrency }}.</small>
 
+                                    @if (isset($storageQuote['stay_key']))
+                                        <p class="small">WMS storage balance <strong>K{{ number_format($storageQuote['outstanding_minor'] / 100, 2) }}</strong>.
+                                            <a href="#storage-fees" data-dismiss="modal" data-bs-dismiss="modal">Review or record storage payment</a></p>
+                                    @endif
                                     <div id="charge-rows" class="flex flex-col gap-3">
                                         <!-- charge rows are added dynamically -->
                                     </div>
@@ -418,8 +442,12 @@
                                     <h6 class="mb-3 text-uppercase text-[#0a2463] text-[0.85rem] tracking-[0.5px]">Payment
                                         Method</h6>
 
-                                    @include('cargo::adminLte.pages.shipments.staff-online-payment')
-                                    <div id="offline-payment-panel" role="tabpanel" aria-labelledby="offline-payment-tab">
+                                    @if ($shipment->contact_pending)
+                                        <p class="text-muted">Record payment already received for parcel {{ $shipment->code }}. Link a verified customer before sending an online payment prompt.</p>
+                                    @else
+                                        @include('cargo::adminLte.pages.shipments.staff-online-payment')
+                                    @endif
+                                    <div id="offline-payment-panel" @unless($shipment->contact_pending) role="tabpanel" aria-labelledby="offline-payment-tab" @endunless>
 
                                     <div id="payment-rows" class="flex flex-col gap-4">
                                         <!-- initial payment row -->

@@ -3,7 +3,9 @@
         <div class="p-5 bg-gray-50 rounded-lg shadow-sm h-full">
             <h2 class="text-lg font-semibold text-gray-700 mb-3">Package Owner</h2>
             <div class="border-l-4 border-yellow-400 pl-3">
-                @if($user_role == $admin || auth()->user()->can('show-clients') )
+                @if ($shipment->contact_pending)
+                    <span class="text-yellow-800 font-bold text-lg">Contact pending</span>
+                @elseif ($shipment->client_id && ($user_role == $admin || auth()->user()->can('show-clients')))
                     <a class="text-blue-600 font-bold text-lg hover:underline" href="{{route('clients.show',$shipment->client_id)}}">{{$shipment->client->name ?? 'Null'}}</a>
                 @else
                     <span class="text-blue-900 font-bold text-lg">{{$shipment->client->name ?? 'Null'}}</span>

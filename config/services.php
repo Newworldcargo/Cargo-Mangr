@@ -1,6 +1,8 @@
 <?php
 
 return [
+    'wms_parcel_details_token' => env('WMS_PARCEL_DETAILS_TOKEN'),
+    'wms_storage_url' => env('WMS_STORAGE_URL', 'https://warehouse.newworldcargo.com/api/warehouse/storage-quotes'),
 
     /*
     |--------------------------------------------------------------------------

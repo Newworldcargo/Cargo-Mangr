@@ -78,6 +78,7 @@ document.addEventListener('DOMContentLoaded', function () {
         var badge = row.querySelector('[data-row-status]');
         badge.textContent = value.status;
         badge.className = 'badge badge-' + (ready ? 'success' : 'danger');
+        row.querySelector('[data-contact-pending]').hidden = !value.mapped_values._contact_pending;
         var issues = row.querySelector('[data-row-issues]');
         issues.textContent = Object.values(value.validation_errors || {}).join(' ') || Object.values(value.validation_warnings || {}).join(' ');
         issues.className = 'small ' + (ready ? 'text-muted' : 'text-danger');
@@ -88,7 +89,7 @@ document.addEventListener('DOMContentLoaded', function () {
             input.value = input.name.startsWith('phone_override_2') ? data.phone_2_display || '' : data.phone_display || '';
         });
         var s = data.summary;
-        document.getElementById('importLiveSummary').textContent = 'New: ' + s.new + ' | Already imported: ' + (s.skipped || 0) + ' | Invalid: ' + s.invalid + ' | Conflicts: ' + s.conflict;
+        document.getElementById('importLiveSummary').textContent = 'New: ' + s.new + ' | Contact pending: ' + (s.contact_pending || 0) + ' | Already imported: ' + (s.skipped || 0) + ' | Invalid: ' + s.invalid + ' | Conflicts: ' + s.conflict;
         var button = document.querySelector('[data-confirm-import]');
         if (button) {
             var count = s.new;

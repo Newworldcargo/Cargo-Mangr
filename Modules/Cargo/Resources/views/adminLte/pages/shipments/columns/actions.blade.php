@@ -19,7 +19,7 @@
 <!-- end: Btn View profile Row -->
 
 <!-- begin: Btn Edit Row -->
-@if(auth()->user()->can('edit-shipments') || $user_role == $admin || $user_role == $branch || ($user_role == $client && $model->status_id == Modules\Cargo\Entities\Shipment::SAVED_STATUS ) )
+@if(!$model->contact_pending && (auth()->user()->can('edit-shipments') || $user_role == $admin || $user_role == $branch || ($user_role == $client && $model->status_id == Modules\Cargo\Entities\Shipment::SAVED_STATUS)))
     <a
         href="{{ fr_route('shipments.edit', $model->id) }}"
         class="btn btn-sm btn-secondary btn-action-table"

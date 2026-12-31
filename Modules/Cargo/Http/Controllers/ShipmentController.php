@@ -462,7 +462,15 @@ class ShipmentController extends Controller
         if (!$shipment) {
             abort(404, 'Shipment not found');
         }
-        abort_unless(app(ShipmentOperationAccessService::class)->canView(auth()->user(), $shipment), 403);
+        $operations = app(ShipmentOperationAccessService::class);
+        $canRecordPendingPayment = $shipment->contact_pending
+            && $operations->canOperate(auth()->user(), $shipment, 'confirm-shipment-payment');
+        if ($shipment->contact_pending && ! $canRecordPendingPayment && $shipment->consignment
+            && app(\App\Services\PendingParcelContact::class)->accessibleBranches(auth()->user(), $shipment->consignment)->find($shipment->branch_id)) {
+            return redirect()->route('consignments.pending-parcels', [$shipment->consignment, 'tracking' => $shipment->code]);
+        }
+
+        abort_unless($canRecordPendingPayment || $operations->canView(auth()->user(), $shipment), 403);
         breadcrumb([
             [
                 'name' => __('cargo::view.dashboard'),
@@ -476,7 +484,6 @@ class ShipmentController extends Controller
                 'name' => __('cargo::view.shipment') . ' | ' . $shipment->code,
             ],
         ]);
-        $operations = app(ShipmentOperationAccessService::class);
         $auditLogs = $operations->canViewAuditTrail(auth()->user(), $shipment)
             ? app(AuditLogService::class)->getLogsFor($shipment)
             : collect();
@@ -490,7 +497,17 @@ class ShipmentController extends Controller
             $remainingRefundAmount = max(((float) $shipment->receipt->total) - $refundedAmount, 0.0);
         }
         $adminTheme = env('ADMIN_THEME', 'adminLte');
-        return view('cargo::' . $adminTheme . '.pages.shipments.show', compact('shipment', 'auditLogs', 'pendingRefundRequest', 'remainingRefundAmount'));
+        $canRecordStorage = auth()->user()->role != 4 && $operations->canOperate(auth()->user(), $shipment, 'confirm-shipment-payment');
+        $storageQuote = $shipment->consignment_id
+            ? app(\App\Services\WarehouseStorageFees::class)->forShipments(collect([$shipment]))->get($shipment->id)
+            : null;
+        $storagePayments = DB::table('shipment_storage_payments')->where('shipment_id', $shipment->id)->latest('id')->get();
+        $storageNotices = auth()->user()->role != 4 ? DB::table('shipment_storage_reminders as r')
+            ->leftJoin('messaging_outbox as m', 'm.id', '=', 'r.outbound_message_id')
+            ->where('r.shipment_id', $shipment->id)->orderByDesc('r.id')->limit(12)
+            ->get(['r.milestone', 'r.created_at', 'm.status', 'm.accepted_at']) : collect();
+        return view('cargo::' . $adminTheme . '.pages.shipments.show', compact('shipment', 'auditLogs', 'pendingRefundRequest',
+            'remainingRefundAmount', 'storageQuote', 'storagePayments', 'canRecordStorage', 'storageNotices'));
     }
 
     public function downloadEvidence($shipmentId, $fileId)
@@ -2347,26 +2364,27 @@ class ShipmentController extends Controller
         // Validate that the charge arrays have the same length
         $chargeDescriptions = $request->charge_description ?? [];
         $chargeAmounts = $request->charge_amount ?? [];
-        if (count($chargeDescriptions) !== count($chargeAmounts)) {
+        if (array_keys($chargeDescriptions) !== array_keys($chargeAmounts)) {
             return response()->json([
                 'error'   => 'Charge arrays mismatch.',
                 'message' => 'The number of charge descriptions must match the number of charge amounts.'
             ], 400);
         }
         // Validate that the payment arrays have the same length
-        if (count($request->method_of_payment) !== count($request->payment_amount)) {
+        if (array_keys($request->method_of_payment) !== array_keys($request->payment_amount)) {
             return response()->json([
-                'error'   => 'Payment arrays mismatch.',
-                'message' => 'The number of payment methods must match the number of payment amounts.'
-            ], 400);
+                'error' => 'Payment mismatch.',
+                'message' => 'Each payment amount must have a matching payment method.',
+            ], 422);
         }
 
-        $totalPayment = (float) array_sum($request->payment_amount);
-        if ($totalPayment <= 0) {
+        $paymentAmounts = array_map([\Modules\CustomerPortalApi\Services\PaymentAttemptGuard::class, 'minorUnits'], $request->payment_amount);
+        $submittedTotal = \Modules\CustomerPortalApi\Services\PaymentAttemptGuard::minorUnits($request->final_total);
+        if ($submittedTotal === null || in_array(null, $paymentAmounts, true) || array_sum($paymentAmounts) <= 0) {
             return response()->json([
-                'error'   => 'Payment mismatch.',
-                'message' => 'Please enter at least one payment amount.'
-            ], 400);
+                'error' => 'Payment mismatch.',
+                'message' => 'Enter valid amounts with up to two decimal places and at least one payment above zero.',
+            ], 422);
         }
 
         $shipment = Shipment::with(['nwcReceipt', 'branch'])->findOrFail($request->shipment_id);
@@ -2466,40 +2484,41 @@ class ShipmentController extends Controller
                 $discountValue = (float) ($openTransaction->discount_value ?? 0);
             }
 
-            if (abs($calculatedFinalTotal - (float) $request->final_total) > 0.01) {
-                // If the client submitted a final_total, verify it matches the server
-                // recalculation (shipment ZMW + charges) instead of trusting either value.
-                $serverTotal = $calculatedFinalTotal;
-                $clientTotal = (float) $request->final_total;
-                if (abs($serverTotal - $clientTotal) > 0.01) {
-                    throw new \RuntimeException(sprintf(
-                        'Final total mismatch: server recalculated %s, client submitted %s.',
-                        number_format($serverTotal, 2),
-                        number_format($clientTotal, 2)
-                    ));
-                }
+            $calculatedFinalTotal = round($calculatedFinalTotal, 2);
+            $billMinor = (int) round($calculatedFinalTotal * 100);
+            if ($billMinor !== $submittedTotal) {
+                DB::rollBack();
+
+                return response()->json([
+                    'error' => 'PAYMENT_TOTAL_CHANGED',
+                    'message' => 'The bill total changed to ' . $paymentCurrency . ' ' . number_format($calculatedFinalTotal, 2)
+                        . '. Reload the shipment and review the balance before recording payment.',
+                ], 409);
             }
 
-            $previousPaymentTotal = 0.0;
+            $previousPaymentMinor = 0;
             if ($openTransaction) {
-                $previousPaymentTotal = (float) ShipmentPaymentReceipt::where('shipment_id', $shipment->id)
+                $previousPayment = ShipmentPaymentReceipt::where('shipment_id', $shipment->id)
                     ->where('refunded', false)
                     ->where(function ($query) use ($openTransaction) {
                         $query->where('receipt_number', $openTransaction->receipt_number)
                             ->orWhere('receipt_number', 'like', $openTransaction->receipt_number . '-%');
                     })
                     ->sum('amount');
+                $previousPaymentMinor = (int) round($previousPayment * 100);
             }
 
-            $cumulativePaymentTotal = round($previousPaymentTotal + $totalPayment, 2);
-            if ($cumulativePaymentTotal - $calculatedFinalTotal > 0.01) {
+            $cumulativePaymentMinor = $previousPaymentMinor + array_sum($paymentAmounts);
+            if ($cumulativePaymentMinor > $billMinor) {
+                DB::rollBack();
+
                 return response()->json([
-                    'error'   => 'Payment mismatch.',
-                    'message' => 'Payment amount exceeds the remaining balance.'
-                ], 400);
+                    'error' => 'PAYMENT_EXCEEDS_BALANCE',
+                    'message' => 'Payment amount exceeds the remaining balance.',
+                ], 422);
             }
 
-            $isFullyPaid = abs($cumulativePaymentTotal - $calculatedFinalTotal) <= 0.01;
+            $isFullyPaid = $cumulativePaymentMinor === $billMinor;
             $paymentStatus = $isFullyPaid ? 'completed' : 'partially_paid';
 
             $shipment->paid = $isFullyPaid ? 1 : 0;
@@ -2517,14 +2536,12 @@ class ShipmentController extends Controller
                     'collection_branch_id' => $transaction->collection_branch_id ?: $collectionBranchId,
                 ]);
             } else {
-                $lastTransaction = Transxn::orderByDesc('id')->first();
-                $lastId = $lastTransaction ? (int) $lastTransaction->id : 0;
-                $nextReceiptNumber = 'REC-' . str_pad((string) ($lastId + 1), 6, '0', STR_PAD_LEFT);
-
+                // Reserve the transaction in the database before deriving its receipt number.
+                $temporaryReceiptNumber = 'REC-OFFLINE-' . \Illuminate\Support\Str::uuid();
                 $transaction = Transxn::create([
                     'shipment_id'    => $shipment->id,
                     'cashier_user_id' => Auth::id(),
-                    'receipt_number' => $nextReceiptNumber,
+                    'receipt_number' => $temporaryReceiptNumber,
                     'discount_type'  => $discountType,
                     'discount_value' => $discountValue,
                     'total'          => $calculatedFinalTotal,
@@ -2532,6 +2549,11 @@ class ShipmentController extends Controller
                     'status'         => $paymentStatus,
                     'collection_branch_id' => $collectionBranchId,
                 ]);
+                $candidate = 'REC-' . str_pad((string) $transaction->id, 6, '0', STR_PAD_LEFT);
+                $nextReceiptNumber = Transxn::where('receipt_number', $candidate)->exists() ? $temporaryReceiptNumber : $candidate;
+                if ($nextReceiptNumber !== $temporaryReceiptNumber) {
+                    $transaction->update(['receipt_number' => $nextReceiptNumber]);
+                }
             }
 
             // Create multiple payment receipt records
@@ -2545,13 +2567,13 @@ class ShipmentController extends Controller
                 ->count();
             
             foreach ($request->method_of_payment as $index => $method) {
-                if (!empty($method) && isset($request->payment_amount[$index]) && $request->payment_amount[$index] > 0) {
-                    $receiptNumber = $nextReceiptNumber . '-' . ($existingReceiptLineCount + $index + 1);
+                if ($paymentAmounts[$index] > 0) {
+                    $receiptNumber = $nextReceiptNumber . '-' . (++$existingReceiptLineCount);
                     
                     $paymentReceipt = ShipmentPaymentReceipt::create([
                         'shipment_id' => $shipment->id,
                         'method_of_payment' => trim($method),
-                        'amount' => (float) $request->payment_amount[$index],
+                        'amount' => $paymentAmounts[$index] / 100,
                         'currency' => $paymentCurrency,
                         'receipt_number' => $receiptNumber,
                         'cashier_name' => $cashierName,
@@ -2601,7 +2623,8 @@ class ShipmentController extends Controller
             }
 
             // For backward compatibility, we'll use the first payment method in the main receipt record
-            $firstPaymentMethod = !empty($request->method_of_payment) ? trim($request->method_of_payment[0]) : '';
+            $methods = $request->method_of_payment;
+            $firstPaymentMethod = trim(reset($methods));
 
             $receiptData = [
                 'receipt_number'    => $nextReceiptNumber,
@@ -2645,7 +2668,7 @@ class ShipmentController extends Controller
 
             // Persist charge lines
             $chargeLineModels = [];
-            foreach ($chargeLines as $charge) {
+            foreach ($openTransaction ? [] : $chargeLines as $charge) {
                 $charge['currency'] = $paymentCurrency;
                 $chargeLineModels[] = \App\Models\ShipmentChargeLine::create(array_merge(['shipment_id' => $shipment->id], $charge));
             }
@@ -2679,7 +2702,7 @@ class ShipmentController extends Controller
                 'receipt'         => $receipt->only($receiptAttributeKeys),
                 'payment_receipts' => $paymentReceipts,
                 'charge_lines'   => $chargeLineModels,
-                'remaining'      => max(0, round($calculatedFinalTotal - $cumulativePaymentTotal, 2)),
+                'remaining'      => max(0, $billMinor - $cumulativePaymentMinor) / 100,
             ], 200);
         } catch (\Throwable $th) {
             DB::rollBack();
@@ -2687,7 +2710,7 @@ class ShipmentController extends Controller
 
             return response()->json([
                 'error'   => 'Payment failed.',
-                'message' => $th->getMessage(),
+                'message' => 'The payment could not be recorded. Check the shipment balance before retrying.',
             ], 500);
         }
     }
@@ -2703,19 +2726,7 @@ class ShipmentController extends Controller
         $amount = (float) ($shipment->amount_to_be_collected ?? 0);
         $currency = $this->shipmentPaymentCurrency($shipment);
 
-        if ($currency === 'USD') {
-            return round($amount, 2);
-        }
-
-        if ($currency === 'ZMW') {
-            return round((float) convert_currency($amount, 'usd', 'zmw'), 2);
-        }
-
-        $rate = CurrencyExchangeRate::where('from_currency', 'USD')
-            ->where('to_currency', $currency)
-            ->value('exchange_rate');
-
-        return $rate && $rate > 0 ? round($amount * (float) $rate, 2) : round($amount, 2);
+        return round((float) convert_usd_to_display_currency($amount, $currency), 2);
     }
 
 

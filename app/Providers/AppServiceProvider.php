@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Blade;
 use Qirolab\Theme\Theme;
 use Barryvdh\Debugbar\Facade as Debugbar;
 use Nwidart\Modules\Facades\Module;
+use Nwidart\Modules\Contracts\RepositoryInterface;
 use Modules\Localization\Entities\Language;
 
 class AppServiceProvider extends ServiceProvider
@@ -23,6 +24,14 @@ class AppServiceProvider extends ServiceProvider
     {
         $this->app->register(ThemeServiceProvider::class);
         $this->app->register(ModuleServiceProvider::class);
+
+        if (! $this->app->runningInConsole()) {
+            $this->app->booting(function ($app) {
+                $app->singleton(RepositoryInterface::class, function ($app) {
+                    return new BootstrapModuleRepository($app, $app['config']->get('modules.paths.modules'));
+                });
+            });
+        }
     }
 
     /**

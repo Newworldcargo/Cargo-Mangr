@@ -17,11 +17,11 @@
         return function_exists('mb_strtolower') ? mb_strtolower($value) : strtolower($value);
     };
     $statusOptions = $consignmentCollection->map(function ($item) use ($normalize) {
-        $statusValue = $item->status ?? $item->current_status ?? null;
+        $statusValue = $item->operational_status;
         $normalized = $normalize($statusValue);
         return $normalized ? [
             'value' => $normalized,
-            'label' => strtoupper($statusValue),
+            'label' => $item->operational_status_label,
         ] : null;
     })->filter()->unique('value')->values();
     $sourceOptions = $consignmentCollection->map(function ($item) use ($normalize) {
@@ -131,7 +131,7 @@
       <tbody class="divide-y divide-gray-200">
         @forelse($consignments as $consignment)
         @php
-            $statusValue = $normalize($consignment->status ?? $consignment->current_status ?? '');
+            $statusValue = $normalize($consignment->operational_status);
             $sourceDisplay = $consignment->source ?? 'China';
             $destinationDisplay = $consignment->destination ?? 'Zambia';
             $sourceValue = $normalize($sourceDisplay);
@@ -139,7 +139,7 @@
             $cargoType = $normalize($consignment->cargo_type ?? '');
         @endphp
         <tr class="hover:bg-gray-50 transition-colors duration-150"
-            data-status="{{ $statusValue }}"
+            data-warehouse-filter-row data-status="{{ $statusValue }}"
             data-source="{{ $sourceValue }}"
             data-destination="{{ $destinationValue }}"
             data-cargo-type="{{ $cargoType }}">
@@ -191,26 +191,13 @@
                 {{ ($consignment->cargo_date ?: $consignment->created_at)->toFormattedDateString() }}
             </td>
             <td class="px-6 py-4 whitespace-nowrap">
-                @if($consignment->status == 'delivered')
-                <span class="px-2 py-1 text-xs font-semibold rounded-full bg-green-100 text-green-800">
-                    DELIVERED
-                </span>
-                @elseif($consignment->status == 'in_transit')
-                <span class="px-2 py-1 text-xs font-semibold rounded-full bg-blue-100 text-blue-800">
-                    IN TRANSIT
-                </span>
-                @else
-                <span class="px-2 py-1 text-xs font-semibold rounded-full bg-yellow-100 text-yellow-800">
-                    {{-- {{ strtoupper($consignment->status) }} --}}
-                    {{ strtoupper($consignment->current_status) }}
-                </span>
-                @endif
+                @include('cargo::adminLte.pages.consignments.editor.warehouse-status')
             </td>
             <td class="px-6 py-4 whitespace-nowrap text-center">
                 <div class="flex justify-center space-x-2">
 
-                @can('edit-consignments')
-                <a href="{{ route('consignment.edit', $consignment->id) }}"
+                @can('edit-consignment-details')
+                <a aria-label="Edit consignment {{ $consignment->consignment_code }}" href="{{ route('consignment.edit', $consignment->id) }}"
                     class="p-1.5 bg-yellow-500 text-white rounded-md shadow-sm hover:bg-yellow-600 transition duration-150 ease-in-out focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-yellow-500">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path>
@@ -270,7 +257,7 @@
   <div id="consignment-list-view" class="hidden divide-y divide-gray-200">
     @forelse($consignments as $consignment)
       @php
-          $statusValue = $normalize($consignment->status ?? $consignment->current_status ?? '');
+          $statusValue = $normalize($consignment->operational_status);
           $sourceDisplay = $consignment->source ?? 'China';
           $destinationDisplay = $consignment->destination ?? 'Zambia';
           $sourceValue = $normalize($sourceDisplay);
@@ -281,7 +268,7 @@
               : 'N/A';
       @endphp
       <div class="consignment-visual-item flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 py-4 px-2"
-        data-status="{{ $statusValue }}"
+        data-warehouse-filter-row data-status="{{ $statusValue }}"
         data-source="{{ $sourceValue }}"
         data-destination="{{ $destinationValue }}"
         data-cargo-type="{{ $cargoType }}">
@@ -321,18 +308,12 @@
         </div>
         <div class="flex flex-col sm:items-end gap-2">
           <div>
-            @if($consignment->status == 'delivered')
-              <span class="px-2 py-1 text-xs font-semibold rounded-full bg-green-100 text-green-800">DELIVERED</span>
-            @elseif($consignment->status == 'in_transit')
-              <span class="px-2 py-1 text-xs font-semibold rounded-full bg-blue-100 text-blue-800">IN TRANSIT</span>
-            @else
-              <span class="px-2 py-1 text-xs font-semibold rounded-full bg-yellow-100 text-yellow-800">{{ strtoupper($consignment->current_status) }}</span>
-            @endif
+            @include('cargo::adminLte.pages.consignments.editor.warehouse-status')
           </div>
           <div class="text-xs text-gray-400">Code: {{ $consignment->consignment_code ?? 'N/A' }}</div>
           <div class="flex flex-wrap gap-2 justify-end">
-            @can('edit-consignments')
-              <a href="{{ route('consignment.edit', $consignment->id) }}"
+            @can('edit-consignment-details')
+              <a aria-label="Edit consignment {{ $consignment->consignment_code }}" href="{{ route('consignment.edit', $consignment->id) }}"
                 class="p-1.5 bg-yellow-500 text-white rounded-md shadow-sm hover:bg-yellow-600 transition duration-150 ease-in-out focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-yellow-500">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
@@ -403,7 +384,7 @@
     <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
       @forelse($consignments as $consignment)
         @php
-            $statusValue = $normalize($consignment->status ?? $consignment->current_status ?? '');
+            $statusValue = $normalize($consignment->operational_status);
             $sourceDisplay = $consignment->source ?? 'China';
             $destinationDisplay = $consignment->destination ?? 'Zambia';
             $sourceValue = $normalize($sourceDisplay);
@@ -414,7 +395,7 @@
                 : 'N/A';
         @endphp
         <div class="consignment-visual-item consignment-grid-card border border-gray-200 rounded-lg shadow-sm p-4 bg-white"
-          data-status="{{ $statusValue }}"
+          data-warehouse-filter-row data-status="{{ $statusValue }}"
           data-source="{{ $sourceValue }}"
           data-destination="{{ $destinationValue }}"
           data-cargo-type="{{ $cargoType }}">
@@ -445,13 +426,7 @@
               </div>
             </div>
             <div>
-              @if($consignment->status == 'delivered')
-                <span class="px-2 py-1 text-xs font-semibold rounded-full bg-green-100 text-green-800">DELIVERED</span>
-              @elseif($consignment->status == 'in_transit')
-                <span class="px-2 py-1 text-xs font-semibold rounded-full bg-blue-100 text-blue-800">IN TRANSIT</span>
-              @else
-                <span class="px-2 py-1 text-xs font-semibold rounded-full bg-yellow-100 text-yellow-800">{{ strtoupper($consignment->current_status) }}</span>
-              @endif
+              @include('cargo::adminLte.pages.consignments.editor.warehouse-status')
             </div>
           </div>
           <div class="mt-4 space-y-2 text-sm text-gray-600">
@@ -462,8 +437,8 @@
             <div class="flex justify-between"><span class="font-semibold">Consignment date:</span><span>{{ $consignmentDateFormatted }}</span></div>
           </div>
           <div class="mt-4 flex flex-wrap gap-2">
-            @can('edit-consignments')
-              <a href="{{ route('consignment.edit', $consignment->id) }}"
+            @can('edit-consignment-details')
+              <a aria-label="Edit consignment {{ $consignment->consignment_code }}" href="{{ route('consignment.edit', $consignment->id) }}"
                 class="px-3 py-1.5 bg-yellow-500 text-white rounded-md text-xs font-medium hover:bg-yellow-600 transition duration-150 ease-in-out focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-yellow-500">
                 Edit
               </a>

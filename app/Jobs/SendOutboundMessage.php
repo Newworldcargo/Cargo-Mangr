@@ -39,6 +39,11 @@ class SendOutboundMessage implements ShouldQueue
                 $message->update(['status' => 'expired']); return;
             }
         }
+        if ($message->purpose === 'storage_reminder') {
+            $eligible = app(\App\Services\StorageReminders::class)->canDeliver($message);
+            if ($eligible === null) { $this->release(120); return; }
+            if (!$eligible) { $message->update(['status' => 'suppressed']); return; }
+        }
         // Separate budgets reserve capacity for OTP even during a large broadcast.
         $rateKey = 'messaging-rate:' . $message->channel . ':' . $message->lane();
         $lock = Cache::lock($rateKey . ':lock', 5);

@@ -142,17 +142,25 @@ class ConsignmentController extends Controller
     public function getConsignmentWithParcels($id)
     {
         try {
-            $consignment = Consignment::with(['shipments.client', 'shipments' => function($q) {
+            $token = config('services.wms_parcel_details_token');
+            $includeWmsDetails = is_string($token) && $token !== '' && hash_equals($token, (string) request()->bearerToken());
+            $query = Consignment::with(['shipments.client', 'shipments' => function($q) {
                 $q->with('consignment');
-            }])->find($id);
+            }]);
+            if ($includeWmsDetails) {
+                $query->with('shipments.packageShipments')->withCount('receivedShipments');
+            }
+            $consignment = $query->find($id);
             if (!$consignment) {
                 return response()->json([
                     'success' => false,
                     'error' => 'Consignment not found.'
                 ], 404);
             }
-            $shipments = $consignment->shipments->map(function ($shipment) {
-                return [
+            $categories = app(\App\Support\WmsParcelCategory::class);
+            $electronics = $includeWmsDetails ? $categories->electronicsPackageIds() : [];
+            $shipments = $consignment->shipments->map(function ($shipment) use ($includeWmsDetails, $categories, $electronics, $consignment) {
+                $data = [
                     'id' => $shipment->id,
                     'tracking_number' => $shipment->code,
                     'customer_id' => $shipment->client_id,
@@ -171,6 +179,29 @@ class ConsignmentController extends Controller
                     'created_at' => $shipment->created_at,
                     'updated_at' => $shipment->updated_at,
                 ];
+
+                if ($includeWmsDetails) {
+                    $data['contact_pending'] = (bool) $shipment->contact_pending;
+                    $data['marks'] = $shipment->warehouse_mark;
+                    if ($shipment->contact_pending) {
+                        $data['consignee'] = $shipment->reciver_name;
+                    }
+                    if ($data['customer']) {
+                        $data['customer']['phone'] = trim((string) $shipment->client_phone)
+                            ?: (trim((string) $shipment->client->responsible_mobile) ?: null);
+                    }
+                    $packages = $shipment->packageShipments;
+                    $description = $packages->pluck('description')->map(fn ($value) => trim((string) $value))
+                        ->filter()->unique()->implode(' / ');
+                    $data['package_count'] = $packages->sum('qty') ?: null;
+                    $data['goods_description'] = $description ?: null;
+                    $data['location_category'] = $categories->locationPrefix(
+                        $consignment->source,
+                        $packages->pluck('package_id')->intersect($electronics)->isNotEmpty(),
+                    );
+                }
+
+                return $data;
             });
             return response()->json([
                 'consignment' => [
@@ -183,9 +214,13 @@ class ConsignmentController extends Controller
                     'cargo_type' => $consignment->cargo_type,
                     'created_at' => $consignment->created_at,
                     'updated_at' => $consignment->updated_at,
-                ],
+                    'shipments_count' => $consignment->shipments->count(),
+                ] + ($includeWmsDetails ? [
+                    'operational_status' => $consignment->operational_status,
+                    'warehouse_received_count' => $consignment->received_shipments_count,
+                ] : []),
                 'parcels' => $shipments,
-            ]);
+            ])->header('Cache-Control', 'private, no-store')->header('Vary', 'Authorization');
         } catch (\Throwable $e) {
             return response()->json([
                 'success' => false,

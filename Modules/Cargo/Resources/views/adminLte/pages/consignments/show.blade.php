@@ -49,6 +49,16 @@
                 </span>
             </h5>
 
+            @can('edit-consignment-details')
+                <a class="btn btn-outline-primary btn-sm" href="{{ route('consignment.edit', $consignment->id) }}">Edit consignment</a>
+            @endcan
+
+            @if(app(\App\Services\PendingParcelContact::class)->accessibleBranches(auth()->user(), $consignment)->isNotEmpty())
+                <a class="btn btn-outline-primary btn-sm" href="{{ route('consignments.pending-parcels', $consignment) }}">Parcels with contact pending</a>
+            @endif
+
+            @include('cargo::adminLte.pages.consignments.editor.warehouse-status')
+
             <!-- Toast notification -->
             <div id="copyToast" class="fixed top-4 right-4 bg-gray-800 text-white px-4 py-2 rounded-lg shadow-lg flex items-center space-x-2 transform translate-y-[-100px] opacity-0 transition-all duration-500 z-9999999999">
                 <i class="fas fa-check-circle text-green-400"></i>
@@ -173,6 +183,14 @@
             </div>
         </div>
 
+        <div class="px-6 py-3 border-bottom text-sm">
+            <strong>Storage fees</strong> · Air cargo K20/day after 14 days · Sea cargo K100/day after 30 days
+            @if (($storageFees ?? collect())->contains(fn ($fee) => isset($fee['stay_key'])))
+                <div class="mt-1">Current WMS balances for this consignment ·
+                    <strong>K{{ number_format($storageFees->sum('outstanding_minor') / 100, 2) }}</strong>
+                    outstanding</div>
+            @endif
+        </div>
         <!-- Card body -->
         <div class="overflow-hidden">
             @include('cargo::adminLte.pages.consignments.editor.s-table')
@@ -448,4 +466,5 @@
             });
         });
     </script>
+@include('cargo::adminLte.pages.consignments.editor.warehouse-status-feed')
 @endsection

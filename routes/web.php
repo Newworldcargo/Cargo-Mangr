@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\Response;
 use App\Http\Controllers\TrackingStageController;
 use App\Http\Controllers\AuditLogController;
 use App\Http\Controllers\ConsignmentImportController;
+use App\Http\Controllers\PendingParcelContactController;
 /*
 |--------------------------------------------------------------------------
 | Web Routes
@@ -78,9 +79,12 @@ Route::middleware(['auth'])->group(function () {
     Route::get('/customer-account-recovery', [\App\Http\Controllers\AccountRecoveryReviewController::class, 'index'])->name('account-recovery.index');
     Route::post('/customer-account-recovery/{reference}', [\App\Http\Controllers\AccountRecoveryReviewController::class, 'update'])->name('account-recovery.update');
     Route::post('/shipment-mark-as-paid', [ShipmentController::class, 'markAsPaid'])->name('shipments.mark-as-paid');
+    Route::post('/shipment-storage-payment/{shipment}', [\App\Http\Controllers\ShipmentStoragePaymentController::class, 'store'])
+        ->whereNumber('shipment')->name('shipments.storage-payment.store');
     Route::get('/shipment-online-payment/{shipment}', [\Modules\Cargo\Http\Controllers\StaffOnlinePaymentController::class, 'status'])->whereNumber('shipment')->name('shipments.online-payment.status');
     Route::post('/shipment-online-payment/{shipment}', [\Modules\Cargo\Http\Controllers\StaffOnlinePaymentController::class, 'store'])->whereNumber('shipment')->middleware('throttle:10,1')->name('shipments.online-payment.store');
     Route::post('/shipment-online-payment/{shipment}/cash-override', [\Modules\Cargo\Http\Controllers\StaffOnlinePaymentController::class, 'cashOverride'])->whereNumber('shipment')->middleware('throttle:10,1')->name('shipments.online-payment.cash-override');
+    Route::get('/consignments/warehouse-status-feed', [\App\Http\Controllers\ConsignmentController::class, 'warehouseStatusFeed'])->name('consignments.warehouse-status-feed');
     Route::get('/consignment', 'ConsignmentController@index')->name('consignment.index');
     Route::get('/create-consignment', 'ConsignmentController@create')->name('consignment.create');
     Route::post('/consignment', 'ConsignmentController@store')->name('consignment.store');
@@ -88,6 +92,10 @@ Route::middleware(['auth'])->group(function () {
     Route::get('/consignment-details/{id}', 'ConsignmentController@show')->name('consignment.show');
     Route::get('/consignment/{id}', 'ConsignmentController@edit')->name('consignment.edit');
     Route::delete('/consignment/{id}', 'ConsignmentController@destroy')->name('consignment.destroy');
+    Route::get('/consignments/{consignment}/pending-parcels', [PendingParcelContactController::class, 'index'])->whereNumber('consignment')->name('consignments.pending-parcels');
+    Route::post('/consignments/{consignment}/pending-parcels', [PendingParcelContactController::class, 'store'])->whereNumber('consignment')->name('consignments.pending-parcels.store');
+    Route::post('/consignments/{consignment}/pending-parcels/{shipment}/contact', [PendingParcelContactController::class, 'contact'])->whereNumber('consignment')->whereNumber('shipment')->name('consignments.pending-parcels.contact');
+    Route::post('/consignments/imports/{uuid}/pending-contacts', [ConsignmentImportController::class, 'pendingContacts'])->name('consignment.import.pending-contacts');
     Route::post('/consignments/import', [ConsignmentImportController::class, 'upload'])->name('consignment.import');
     Route::get('/consignments/imports/{uuid}/preview', [ConsignmentImportController::class, 'preview'])->name('consignment.import.preview');
     Route::get('/consignments/imports/{uuid}/customers', [ConsignmentImportController::class, 'searchCustomers'])->name('consignment.import.customers');

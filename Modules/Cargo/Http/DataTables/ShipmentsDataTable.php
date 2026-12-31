@@ -55,7 +55,7 @@ class ShipmentsDataTable extends DataTable
                 return $model->branch->name ?? "Null";
             })
             ->editColumn('client_id', function (Shipment $model) {
-                return $model->client->name ?? "Null";
+                return $model->contact_pending ? __('Contact pending') : ($model->client?->name ?? '—');
             })
             ->editColumn('shipping_cost', function (Shipment $model) {
                 return format_price($model->tax + $model->shipping_cost + $model->insurance);

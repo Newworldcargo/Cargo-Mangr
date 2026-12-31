@@ -47,7 +47,7 @@
         <hr />
         <p><strong>{{ $paymentDateLabel }}:</strong> {{ $paymentDate?->format('d M Y, H:i') ?? 'Not recorded' }}</p>
         <p>Shipment ID: {{ $shipment->code }}</p>
-        <p>Customer: {{ $shipment->client->name ?? '-' }}</p>
+        <p>Customer: {{ $shipment->contact_pending ? 'Contact pending' : ($shipment->client?->name ?? '-') }}</p>
         <p>Cashier: {{ $receiptUser }}</p>
         <p>Receipt No.: {{ $receiptNumber }}</p>
 

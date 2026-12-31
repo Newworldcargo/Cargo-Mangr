@@ -28,6 +28,7 @@ class Consignment extends Model
         'shipping_line',
         'arrival_date',
         'eta_dar',
+        'eta_nak',
         'eta_lun',
         'cargo_type',
         'consignee',
@@ -49,6 +50,7 @@ class Consignment extends Model
         'arrival_date' => 'date',
         'eta' => 'date',
         'eta_dar' => 'date',
+        'eta_nak' => 'date',
         'eta_lun' => 'date',
     ];
 
@@ -101,6 +103,26 @@ class Consignment extends Model
     public function shipments()
     {
         return $this->hasMany(Shipment::class);
+    }
+
+    public function receivedShipments()
+    {
+        return $this->shipments()->whereNotNull('warehouse_received_at');
+    }
+
+    public function getOperationalStatusAttribute(): string
+    {
+        $received = (int) ($this->received_shipments_count ?? 0);
+        if (! $received || $this->status === 'canceled') {
+            return $this->status ?: 'pending';
+        }
+
+        return $received >= $this->shipment_count ? 'received_at_warehouse' : 'partially_received';
+    }
+
+    public function getOperationalStatusLabelAttribute(): string
+    {
+        return ucfirst(str_replace('_', ' ', $this->operational_status));
     }
 
     public function trackingHistory()

@@ -41,6 +41,16 @@
                 <h1 class="text-xl font-bold">Edit Consignment</h1>
             </div>
             <div class="p-6">
+                @if (session('success'))
+                    <p class="alert alert-success" role="status">{{ session('success') }}</p>
+                @endif
+                @if ($errors->any())
+                    <ul class="alert alert-danger" role="alert">
+                        @foreach ($errors->all() as $error)
+                            <li class="ml-3">{{ $error }}</li>
+                        @endforeach
+                    </ul>
+                @endif
                 <form action="{{ route('consignment.update', $consignment->id) }}" method="POST">
                     @csrf
                     @method('PUT')
@@ -95,9 +105,8 @@
                                                 <i class="fas fa-user"></i>
                                             </span>
                                             <input type="text" id="consignee" name="consignee"
-                                                value="{{ $consignment->consignee ?? 'NWC' }}"
-                                                class="border-blue-500 flex-1 block w-full rounded-r-md sm:text-sm border-gray-300"
-                                                required>
+                                                value="{{ old('consignee', $consignment->consignee) }}"
+                                                class="border-blue-500 flex-1 block w-full rounded-r-md sm:text-sm border-gray-300">
                                         </div>
                                     </div>
 
@@ -110,7 +119,7 @@
                                                 <i class="fas fa-plane"></i>
                                             </span>
                                             <input type="text" id="mawb_num" name="mawb_num"
-                                                value="{{ $consignment->mawb_num ?? 'none' }}"
+                                                value="{{ old('mawb_num', $consignment->mawb_num) }}"
                                                 class="border-blue-500 flex-1 block w-full rounded-r-md sm:text-sm border-gray-300">
                                         </div>
                                     </div>
@@ -191,6 +200,9 @@
                                                 <option value="pending"
                                                     {{ $consignment->status == 'pending' ? 'selected' : '' }}>Pending
                                                 </option>
+                                                <option value="dispatched"
+                                                    {{ $consignment->status == 'dispatched' ? 'selected' : '' }}>Dispatched
+                                                </option>
                                                 <option value="in_transit"
                                                     {{ $consignment->status == 'in_transit' ? 'selected' : '' }}>In Transit
                                                 </option>
@@ -225,7 +237,7 @@
                                             <i class="fas fa-calendar-alt"></i>
                                         </span>
                                         <input type="date" id="eta" name="eta"
-                                            value="{{ $consignment->eta ?? '' }}"
+                                            value="{{ old('eta', optional($consignment->eta)->toDateString()) }}"
                                             class="border-blue-500 flex-1 block w-full rounded-r-md sm:text-sm border-gray-300">
                                     </div>
                                 </div>
@@ -267,7 +279,7 @@
                                             <i class="fas fa-calendar-day"></i>
                                         </span>
                                         <input type="date" id="eta_dar" name="eta_dar"
-                                            value="{{ $consignment->eta_dar ?? '' }}"
+                                            value="{{ old('eta_dar', optional($consignment->eta_dar)->toDateString()) }}"
                                             class="border-blue-500 flex-1 block w-full rounded-r-md sm:text-sm border-gray-300">
                                     </div>
                                 </div>
@@ -281,7 +293,7 @@
                                             <i class="fas fa-calendar-day"></i>
                                         </span>
                                         <input type="date" id="eta_nak" name="eta_nak"
-                                            value="{{ $consignment->eta_nak ?? '' }}"
+                                            value="{{ old('eta_nak', optional($consignment->eta_nak)->toDateString()) }}"
                                             class="border-blue-500 flex-1 block w-full rounded-r-md sm:text-sm border-gray-300">
                                     </div>
                                 </div>
@@ -295,7 +307,7 @@
                                             <i class="fas fa-calendar-day"></i>
                                         </span>
                                         <input type="date" id="eta_lun" name="eta_lun"
-                                            value="{{ $consignment->eta_lun ?? '' }}"
+                                            value="{{ old('eta_lun', optional($consignment->eta_lun)->toDateString()) }}"
                                             class="border-blue-500 flex-1 block w-full rounded-r-md sm:text-sm border-gray-300">
                                     </div>
                                 </div>

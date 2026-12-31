@@ -29,6 +29,10 @@ Route::get('get-current-stage', [App\Http\Controllers\ConsignmentController::cla
 
 
 // 🚚 CONSIGNMENT & PARCELS SYNC
+Route::post('/warehouse/consignments/{consignment}/receipts', [App\Http\Controllers\Api\WarehouseReceiptController::class, 'store'])
+    ->whereNumber('consignment');
+Route::post('/warehouse/payment-verification', [App\Http\Controllers\Api\WarehousePaymentController::class, 'verify']);
+Route::post('/warehouse/storage-payments', [App\Http\Controllers\Api\WarehousePaymentController::class, 'storagePayments']);
 Route::get('/consignments/all', 'Api\ConsignmentController@getAllConsignments');
 Route::get('/consignments/{consignment_id}/shipments', [App\Http\Controllers\Api\ConsignmentController::class, 'getShipmentsWithPackages'])->name('consignments.shipments');
 Route::get('/consignments/{consignment_id}', [App\Http\Controllers\Api\ConsignmentController::class, 'getConsignmentWithParcels'])->name('consignment.details');

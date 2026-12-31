@@ -94,6 +94,7 @@ class AdminGlobalSearch
             }
         }
         return $builder->select(['id', 'consignment_code', 'name', 'source', 'destination', 'status', 'cargo_type', 'created_at'])
+            ->withCount(['shipments', 'receivedShipments'])
             ->orderByRaw('CASE WHEN consignment_code = ? THEN 0 ELSE 1 END', [$query])->orderByDesc('id');
     }
 
@@ -108,7 +109,7 @@ class AdminGlobalSearch
     public function consignmentResult($item): array
     {
         return ['id' => $item->id, 'title' => $item->name ?: $item->consignment_code, 'subtitle' => 'Code: ' . $item->consignment_code,
-            'description' => "From {$item->source} to {$item->destination}", 'status' => $item->status, 'type' => $item->cargo_type,
+            'description' => "From {$item->source} to {$item->destination}", 'status' => $item->operational_status_label, 'type' => $item->cargo_type,
             'date' => optional($item->created_at)->format('M d, Y'), 'url' => route('consignment.show', $item->id),
             'icon' => $item->cargo_type === 'sea' ? 'fa fa-ship' : 'fa fa-plane'];
     }

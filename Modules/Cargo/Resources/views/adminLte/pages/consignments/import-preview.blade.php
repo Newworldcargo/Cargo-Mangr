@@ -10,11 +10,27 @@
     @if(session('success'))<div class="alert alert-success">{{ session('success') }}</div>@endif
     @if(session('warning'))<div class="alert alert-warning">{{ session('warning') }}</div>@endif
     @if($batch->status === 'completed')
-        <div class="alert alert-success"><strong>Import completed.</strong> {{ $batch->result['created'] ?? $batch->result['imported'] ?? 0 }} added, {{ $batch->result['updated'] ?? 0 }} updated and {{ $batch->result['unchanged'] ?? 0 }} unchanged, {{ $batch->result['skipped'] ?? 0 }} skipped. @if(!empty($batch->result['consignment_id']))<a class="alert-link ml-1" href="{{ route('consignment.edit', $batch->result['consignment_id']) }}">Open consignment</a>@endif</div>
+        <div class="alert alert-success"><strong>Import completed.</strong> {{ $batch->result['created'] ?? $batch->result['imported'] ?? 0 }} added, {{ $batch->result['updated'] ?? 0 }} updated and {{ $batch->result['unchanged'] ?? 0 }} unchanged, {{ $batch->result['skipped'] ?? 0 }} skipped. @if(!empty($batch->result['consignment_id']))<a class="alert-link ml-1" href="{{ route('consignment.show', $batch->result['consignment_id']) }}">Open consignment</a>@endif</div>
     @elseif($batch->mode === 'update' && $targetConsignment)
         <div class="alert alert-warning border-warning"><h5 class="alert-heading"><i class="fas fa-exclamation-triangle mr-2"></i>Adding new parcels to consignment {{ $targetConsignment->consignment_code }}</h5><p class="mb-0">This consignment already has {{ $targetConsignment->shipments_count }} shipment(s). Only new parcel codes can be imported. Existing shipments, payments, tracking and consignment details will not be changed.</p></div>
     @else
         <div class="alert alert-info"><strong>Creating a new consignment.</strong> If the consignment code already exists, this page will automatically add only new parcels to that consignment after you save the preview.</div>
+    @endif
+
+    @if($registeredPendingCount)
+        <p class="alert alert-success">{{ $registeredPendingCount }} parcels were registered with contact pending.
+            @if(!empty($batch->result['consignment_id']))
+                <a class="alert-link" href="{{ route('consignments.pending-parcels', $batch->result['consignment_id']) }}">Link customer details</a>
+            @endif
+        </p>
+    @endif
+
+    @if($pendingCount)
+        <form method="POST" action="{{ route('consignment.import.pending-contacts', $batch->uuid) }}" class="mb-3">
+            @csrf
+            <button type="submit" class="btn btn-outline-primary">Register {{ $pendingCount }} parcels with contact pending</button>
+            <small class="form-text text-muted">Link the customer details after registration to clear the collection hold.</small>
+        </form>
     @endif
 
     <form id="mappingForm" method="POST" action="{{ route('consignment.import.preview.update', $batch->uuid) }}">
@@ -58,7 +74,7 @@
             @foreach($fields as $field => $definition)
                 <div class="col-md-4 form-group"><label>{{ $definition['label'] }} @if($definition['required'])<span class="text-danger">*</span>@endif</label><select class="form-control" name="mapping[{{ $field }}]"><option value="">Not mapped</option>@foreach($header as $column => $heading)@if(trim((string) $heading) !== '')<option value="{{ $column }}" {{ ($batch->mappings[$field] ?? '') === $column ? 'selected' : '' }}>{{ $heading }} (Column {{ $column }})</option>@endif @endforeach</select></div>
             @endforeach
-        </div><div class="alert alert-warning mb-0"><strong>Phone number is required.</strong> A file without a phone-number column cannot be confirmed.</div></div></div>
+        </div><div class="alert alert-info mb-0">Rows without a phone number can be imported with contact pending. Link the verified customer details before collection.</div></div></div>
         @if($batch->status !== 'completed')<div class="mb-3 text-right"><button class="btn btn-primary px-4">Save consignment details & refresh preview</button></div>@endif
     </form>
 
@@ -74,7 +90,7 @@
                 @if($batch->status === 'completed')
                     <span>Imported: {{ $batch->result['imported'] ?? 0 }} · Removed: {{ $batch->result['removed'] ?? 0 }}</span>
                 @else
-                    <span id="importLiveSummary">New: {{ $batch->summary['new'] ?? 0 }} · Already imported: {{ $batch->summary['skipped'] ?? 0 }} · Invalid: {{ $batch->summary['invalid'] ?? 0 }} · Conflicts: {{ $batch->summary['conflict'] ?? 0 }}</span>
+                    <span id="importLiveSummary">New: {{ $batch->summary['new'] ?? 0 }} · Contact pending: {{ $batch->summary['contact_pending'] ?? 0 }} · Already imported: {{ $batch->summary['skipped'] ?? 0 }} · Invalid: {{ $invalidCount }} · Conflicts: {{ $batch->summary['conflict'] ?? 0 }}</span>
                 @endif
             </div>
             <div class="card-body border-bottom py-2">
@@ -118,6 +134,7 @@
                                     @php($displayStatus = $batch->status === 'completed' && $row->shipment_id && $row->status !== 'removed' ? 'imported' : $row->status)
                                     @php($statusColor = ['new'=>'success','skipped'=>'secondary','update'=>'info','unchanged'=>'secondary','conflict'=>'warning','invalid'=>'danger','imported'=>'success','removed'=>'dark'][$displayStatus] ?? 'secondary')
                                     <span data-row-status class="badge badge-{{ $statusColor }}">{{ ucfirst($displayStatus) }}</span>
+                                    <span data-contact-pending class="badge badge-warning" @if(empty($row->mapped_values['_contact_pending'])) hidden @endif>Contact pending at import</span>
                                     @if($batch->status === 'completed' && $row->import_action)<small class="d-block text-muted">{{ ucfirst($row->import_action) }}</small>@endif
                                 </td>
                                 <td>
@@ -129,7 +146,7 @@
                                         @if(empty($row->validation_errors['row']))
                                             <button type="button" class="btn btn-sm btn-outline-primary mb-2" data-pick-customer data-row-name="{{ $row->mapped_values['consignee_name'] ?? '' }}" data-row-phone="{{ $row->mapped_values['phone'] ?? '' }}" data-row-number="{{ $row->spreadsheet_row }}" data-save-url="{{ route('consignment.import.customer.select', [$batch->uuid, $row->id]) }}">{{ $row->selected_customer_id ? 'Change customer' : 'Choose / confirm customer' }}</button>
                                         @endif
-                                        <label class="small mb-1">Primary phone <span class="text-danger">*</span></label>
+                                        <label class="small mb-1">Primary phone</label>
                                         <input type="text" name="phone_override[{{ $row->id }}]" value="{{ $phoneValue }}" list="phone-options-{{ $row->id }}" class="form-control form-control-sm {{ count($candidates) > 1 && !$row->phone_override ? 'border-danger' : '' }}" inputmode="tel" autocomplete="off" placeholder="{{ count($candidates) > 1 ? 'Choose a phone number' : 'Enter phone number' }}">
                                         @if($candidates)
                                             <datalist id="phone-options-{{ $row->id }}">

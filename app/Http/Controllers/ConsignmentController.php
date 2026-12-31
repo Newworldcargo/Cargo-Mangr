@@ -17,6 +17,7 @@ use Illuminate\Support\Facades\DB;
 use Carbon\Carbon;
 use Maatwebsite\Excel\Facades\Excel;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 
 class ConsignmentController extends Controller
 {
@@ -60,13 +61,42 @@ class ConsignmentController extends Controller
         ];
         $consignments = Consignment::query()
             ->when($cargoType !== 'all', fn ($query) => $query->where('cargo_type', $cargoType))
-            ->withCount('shipments')
+            ->withCount(['shipments', 'receivedShipments'])
             ->orderByRaw('COALESCE(cargo_date, DATE(created_at)) DESC')
             ->orderByDesc('created_at')
             ->paginate(200)->appends(['cargo_type' => $cargoType]);
 
+        $receivingWarehouses = $this->receivingWarehouses($consignments->getCollection()->modelKeys());
         $adminTheme = env('ADMIN_THEME', 'adminLte');
-        return view('cargo::' . $adminTheme . '.pages.consignments.index', compact('consignments', 'cargoType', 'consignmentCounts'));
+        return view('cargo::' . $adminTheme . '.pages.consignments.index', compact('consignments', 'cargoType', 'consignmentCounts', 'receivingWarehouses'));
+    }
+
+    private function receivingWarehouses(array $consignmentIds): \Illuminate\Support\Collection
+    {
+        return DB::table('shipments')->whereIn('consignment_id', $consignmentIds)
+            ->whereNotNull('warehouse_received_at')->whereNotNull('warehouse_received_name')
+            ->selectRaw('consignment_id, warehouse_received_name AS name, warehouse_received_code AS code, COUNT(*) AS parcels')
+            ->groupBy('consignment_id', 'warehouse_received_name', 'warehouse_received_code')
+            ->orderBy('warehouse_received_name')->get()->groupBy('consignment_id');
+    }
+
+    public function warehouseStatusFeed(Request $request)
+    {
+        abort_unless($request->user()->can('view-consignments') || (int) $request->user()->role === User::ADMIN, 403);
+        $data = $request->validate(['ids' => 'required|string|max:2000|regex:/^\d+(?:,\d+)*$/D']);
+        $ids = array_slice(array_unique(explode(',', $data['ids'])), 0, 200);
+        $receivingWarehouses = $this->receivingWarehouses($ids);
+        $rows = Consignment::whereKey($ids)->withCount(['shipments', 'receivedShipments'])->get()
+            ->map(fn (Consignment $consignment) => [
+                'id' => $consignment->id,
+                'status' => $consignment->operational_status,
+                'label' => $consignment->operational_status_label,
+                'received' => $consignment->received_shipments_count,
+                'total' => $consignment->shipments_count,
+                'warehouses' => $receivingWarehouses->get($consignment->id, collect())->values(),
+            ]);
+
+        return response()->json($rows)->header('Cache-Control', 'private, no-store');
     }
 
     public function import(Request $request)
@@ -1092,11 +1122,16 @@ class ConsignmentController extends Controller
     {
 
         $adminTheme = env('ADMIN_THEME', 'adminLte');
-        $consignment = $cons::where('id',$id)->with([
+        $consignment = $cons::where('id',$id)->withCount(['shipments', 'receivedShipments'])->with([
             'shipments.client',
             'shipments.consignment' // optional, only if needed
         ])->first();
-        return view('cargo::' . $adminTheme . '.pages.consignments.show', compact('consignment'));
+        abort_unless($consignment, 404);
+        $storageFees = auth()->user()->role != 4
+            ? app(\App\Services\WarehouseStorageFees::class)->forShipments($consignment->shipments)
+            : collect();
+        $receivingWarehouses = $this->receivingWarehouses([$consignment->id]);
+        return view('cargo::' . $adminTheme . '.pages.consignments.show', compact('consignment', 'storageFees', 'receivingWarehouses'));
     }
 
     /**
@@ -1107,7 +1142,7 @@ class ConsignmentController extends Controller
      */
     public function edit(Consignment $cons, $id)
     {
-        $this->authorizeConsignmentMutation();
+        $this->authorize('edit-consignment-details');
         $adminTheme = env('ADMIN_THEME', 'adminLte');
         $consignment = $cons::with(['shipments.client', 'shipments.packageShipments'])
             ->where('id', $id)
@@ -1124,23 +1159,25 @@ class ConsignmentController extends Controller
      */
     public function update(Request $request, Consignment $consignment)
     {
-        $this->authorizeConsignmentMutation();
+        $this->authorize('edit-consignment-details');
+        $validated = $request->validate([
+            'name' => 'required|string|max:255',
+            'source' => 'required|string|max:255',
+            'destination' => 'required|string|max:255',
+            'status' => ['required', Rule::in(['pending', 'dispatched', 'in_transit', 'delivered', 'canceled', $consignment->status])],
+            'consignment_code' => ['nullable', 'string', 'max:255',
+                ...($request->input('consignment_code') !== $consignment->consignment_code ? [Rule::unique('consignments')->ignore($consignment->id)] : [])],
+            'consignee' => 'nullable|string|max:255',
+            'mawb_num' => 'nullable|string|max:255',
+            'eta' => 'nullable|date',
+            'cargo_date' => 'required|date',
+            'job_num' => 'nullable|string|max:255',
+            'cargo_type' => 'nullable|string',
+            'eta_dar' => 'nullable|date',
+            'eta_nak' => 'nullable|date',
+            'eta_lun' => 'nullable|date',
+        ]);
         try {
-            $validated = $request->validate([
-                'name' => 'required|string|max:255',
-                'source' => 'required|string',
-                'destination' => 'required|string',
-                'status' => 'required|string',
-                'consignment_code' => 'nullable|string',
-                'consignee' => 'nullable|string',
-                'mawb_num' => 'nullable|string',
-                'eta' => 'nullable|date',
-                'cargo_date' => 'required|date',
-                'job_num' => 'nullable|string|nullable',
-                'cargo_type' => 'nullable|string',
-                'eta_dar' => 'nullable|date',
-                'eta_lun' => 'nullable|date',
-            ]);
             $consignment->update($validated);
             return redirect()->back()->with('success', 'Consignment updated successfully.');
         } catch (\Throwable $th) {

@@ -108,19 +108,21 @@
                             <th><i class="bi bi-telephone me-1"></i> Client Phone</th>
                             <th><i class="bi bi-currency-dollar me-1"></i> Cost</th>
                             <th><i class="bi bi-cash-coin me-1"></i> Payment</th>
+                            <th>Receiving warehouse</th>
+                            <th>Storage balance</th>
                             <th><i class="bi bi-clock-history me-1"></i> Added On</th>
                             <th><i class="bi bi-gear me-1"></i> Actions</th>
                         </tr>
                     </thead>
                     <tbody>
                         @foreach ($consignment->shipments as $shipment)
-                            <tr id="shipment_row_{{ $shipment->id }}" class="shipment-row" data-search-text="{{ strtolower($shipment->code . ' ' . $shipment->client->name . ' ' . $shipment->salesman . ' ' . ($shipment->client_phone ?? '')) }}">
+                            <tr id="shipment_row_{{ $shipment->id }}" class="shipment-row" data-search-text="{{ strtolower($shipment->code . ' ' . ($shipment->client?->name ?? $shipment->reciver_name ?? '') . ' ' . $shipment->salesman . ' ' . ($shipment->client_phone ?? '') . ' ' . ($shipment->warehouse_received_name ?? '')) }}">
                                 <td>
                                     <span class="badge bg-info rounded-pill copy-shipment-code" style="cursor:pointer;" data-code="{{ $shipment->code }}" title="Click to copy">{{ $shipment->code }}</span>
                                 </td>
                                 <td>{{ $shipment->salesman ?? 'No Salesman' }}</td>
                                 <td>{{ $shipment->volume ?? 'No Volume' }}</td>
-                                <td>{{ $shipment->client->name  }}</td>
+                                <td>{{ $shipment->client?->name ?? $shipment->reciver_name ?? '—' }}</td>
                                 <td style="background-color: #F5A905;">
                                     <b>{{ Modules\Cargo\Entities\PackageShipment::where('shipment_id', $shipment->id)->sum('qty') }}</b>
                                 </td>
@@ -135,12 +137,16 @@
                                     {!! $formatShipmentAmount($shipment) !!}
                                 </td>
                                 <td>
-                                    @if ($shipment->paid)
+                                    @if ($shipment->contact_pending)
+                                        <span class="badge bg-warning text-dark rounded-pill">Contact pending</span>
+                                    @elseif ($shipment->paid)
                                         <span class="badge bg-success rounded-pill">PAID</span>
                                     @else
                                         <span class="badge bg-secondary rounded-pill">UNPAID</span>
                                     @endif
                                 </td>
+                                <td>@include('cargo::adminLte.pages.shipments._partials.receiving-warehouse')</td>
+                                <td>@include('cargo::adminLte.pages.consignments.editor.storage-balance')</td>
                                 <td>{{ $shipment->created_at->toFormattedDateString() }}</td>
                                 <td class="action-buttons">
                                     @if(app(Modules\Cargo\Services\ShipmentOperationAccessService::class)->canOperate(auth()->user(), $shipment, 'edit-shipments'))
@@ -150,19 +156,13 @@
                                         <i class="bi bi-pencil-square"></i>
                                     </a>
                                     @endif
-                                    @can('view-shipment-invoices')
-                                    <a href="{{ url('admin/shipments/shipments/' . $shipment->id) }}"
+                                    @if(app(Modules\Cargo\Services\ShipmentOperationAccessService::class)->canView(auth()->user(), $shipment))
+                                    <a href="{{ url('admin/shipments/shipments/' . $shipment->id) }}#storage-fees"
                                         class="btn btn-icon btn-light text-info btn-lg rounded me-2"
-                                        title="View Shipment Invoice">
-                                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"
-                                            fill="currentColor" class="bi bi-receipt" viewBox="0 0 16 16">
-                                            <path
-                                                d="M1.92.506a.5.5 0 0 1 .434.14L3 1.293l.646-.647a.5.5 0 0 1 .708 0L5 1.293l.646-.647a.5.5 0 0 1 .708 0L7 1.293l.646-.647a.5.5 0 0 1 .708 0L9 1.293l.646-.647a.5.5 0 0 1 .708 0l.646.647.646-.647a.5.5 0 0 1 .708 0l.646.647.646-.647a.5.5 0 0 1 .801.13l.5 1A.5.5 0 0 1 15 2v12a.5.5 0 0 1-.053.224l-.5 1a.5.5 0 0 1-.8.13L13 14.707l-.646.647a.5.5 0 0 1-.708 0L11 14.707l-.646.647a.5.5 0 0 1-.708 0L9 14.707l-.646.647a.5.5 0 0 1-.708 0L7 14.707l-.646.647a.5.5 0 0 1-.708 0L5 14.707l-.646.647a.5.5 0 0 1-.708 0L3 14.707l-.646.647a.5.5 0 0 1-.801-.13l-.5-1A.5.5 0 0 1 1 14V2a.5.5 0 0 1 .053-.224l.5-1a.5.5 0 0 1 .367-.27m.217 1.338L2 2.118v11.764l.137.274.51-.51a.5.5 0 0 1 .707 0l.646.647.646-.646a.5.5 0 0 1 .708 0l.646.646.646-.646a.5.5 0 0 1 .708 0l.646.646.646-.646a.5.5 0 0 1 .708 0l.646.646.646-.646a.5.5 0 0 1 .708 0l.509.509.137-.274V2.118l-.137-.274-.51.51a.5.5 0 0 1-.707 0L12 1.707l-.646.647a.5.5 0 0 1-.708 0L10 1.707l-.646.647a.5.5 0 0 1-.708 0L8 1.707l-.646.647a.5.5 0 0 1-.708 0L6 1.707l-.646.647a.5.5 0 0 1-.708 0L4 1.707l-.646.647a.5.5 0 0 1-.708 0z" />
-                                            <path
-                                                d="M3 4.5a.5.5 0 0 1 .5-.5h6a.5.5 0 1 1 0 1h-6a.5.5 0 0 1-.5-.5m0 2a.5.5 0 0 1 .5-.5h6a.5.5 0 1 1 0 1h-6a.5.5 0 0 1-.5-.5m0 2a.5.5 0 0 1 .5-.5h6a.5.5 0 1 1 0 1h-6a.5.5 0 0 1-.5-.5m0 2a.5.5 0 0 1 .5-.5h6a.5.5 0 0 1 0 1h-6a.5.5 0 0 1-.5-.5m8-6a.5.5 0 0 1 .5-.5h1a.5.5 0 0 1 0 1h-1a.5.5 0 0 1-.5-.5m0 2a.5.5 0 0 1 .5-.5h1a.5.5 0 0 1 0 1h-1a.5.5 0 0 1-.5-.5m0 2a.5.5 0 0 1 .5-.5h1a.5.5 0 0 1 0 1h-1a.5.5 0 0 1-.5-.5m0 2a.5.5 0 0 1 .5-.5h1a.5.5 0 0 1 0 1h-1a.5.5 0 0 1-.5-.5" />
-                                        </svg>
+                                        title="View parcel and storage fees" aria-label="View parcel and storage fees">
+                                        <i class="bi bi-eye" aria-hidden="true"></i>
                                     </a>
-                                    @endcan
+                                    @endif
                                     <a target="_blank" href="{{ url('en/shipments/tracking?code=' . $shipment->code) }}" class="btn btn-icon btn-light text-primary btn-lg rounded me-2" title="Track Shipment">
                                         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-geo-alt" viewBox="0 0 16 16">
                                             <path d="M8 16s6-5.686 6-10A6 6 0 0 0 2 6c0 4.314 6 10 6 10zm0-7a3 3 0 1 1 0-6 3 3 0 0 1 0 6z"/>
@@ -191,13 +191,13 @@
             <div id="listView" class="view-container" style="display: none;">
                 <div class="list-group">
                     @foreach ($consignment->shipments as $shipment)
-                        <div class="modern-list-row d-flex align-items-center mb-3 shipment-item" id="shipment_list_{{ $shipment->id }}" data-search-text="{{ strtolower($shipment->code . ' ' . $shipment->client->name . ' ' . $shipment->salesman . ' ' . ($shipment->client_phone ?? '')) }}">
+                        <div class="modern-list-row d-flex align-items-center mb-3 shipment-item" id="shipment_list_{{ $shipment->id }}" data-search-text="{{ strtolower($shipment->code . ' ' . ($shipment->client?->name ?? $shipment->reciver_name ?? '') . ' ' . $shipment->salesman . ' ' . ($shipment->client_phone ?? '') . ' ' . ($shipment->warehouse_received_name ?? '')) }}">
                             <div class="accent-bar {{ $shipment->paid ? 'bg-success' : 'bg-secondary' }}"></div>
                             <div class="flex-grow-1 d-flex flex-wrap align-items-center gap-3 px-3 py-2">
                                 <div class="shipment-main-info flex-grow-1">
                                     <div class="d-flex align-items-center gap-2 mb-1">
                                         <span class="shipment-code badge bg-info text-dark fs-5 px-3 py-2">{{ $shipment->code }}</span>
-                                        <span class="fw-semibold fs-6">{{ $shipment->client->name }}</span>
+                                        <span class="fw-semibold fs-6">{{ $shipment->client?->name ?? $shipment->reciver_name ?? '—' }}</span>
                                     </div>
                                     <div class="d-flex flex-wrap gap-3 text-muted small mb-1">
                                         <span><i class="bi bi-person me-1"></i>{{ $shipment->salesman }}</span>
@@ -214,15 +214,17 @@
                                 <div class="shipment-amount text-end pe-3">
                                     <div>{!! $formatShipmentAmount($shipment, 'fw-bold text-dark fs-6') !!}</div>
                                     <span class="badge {{ $shipment->paid ? 'bg-success' : 'bg-secondary' }} rounded-pill px-2 py-1 mt-1">{{ $shipment->paid ? 'PAID' : 'UNPAID' }}</span>
+                                    <div class="small mt-1">Received at @include('cargo::adminLte.pages.shipments._partials.receiving-warehouse')</div>
+                                    <div class="small mt-1">Storage @include('cargo::adminLte.pages.consignments.editor.storage-balance')</div>
                                     <div class="text-muted small mt-1">{{ $shipment->created_at->toFormattedDateString() }}</div>
                                 </div>
                                 <div class="shipment-actions d-flex flex-column gap-1 align-items-end">
                                     @if(app(Modules\Cargo\Services\ShipmentOperationAccessService::class)->canOperate(auth()->user(), $shipment, 'edit-shipments'))
                                     <a href="{{ fr_route('shipments.edit', ['shipment' => $shipment->id]) }}" class="btn btn-outline-warning btn-sm p-1" title="Edit shipment"><i class="bi bi-pencil-square"></i></a>
                                     @endif
-                                    @can('view-shipment-invoices')
-                                    <a href="{{ url('admin/shipments/shipments/' . $shipment->id) }}" class="btn btn-outline-info btn-sm p-1" title="View Invoice"><i class="bi bi-receipt"></i></a>
-                                    @endcan
+                                    @if(app(Modules\Cargo\Services\ShipmentOperationAccessService::class)->canView(auth()->user(), $shipment))
+                                    <a href="{{ url('admin/shipments/shipments/' . $shipment->id) }}#storage-fees" class="btn btn-outline-info btn-sm p-1" title="View parcel and storage fees" aria-label="View parcel and storage fees"><i class="bi bi-eye"></i></a>
+                                    @endif
                                     <a target="_blank" href="{{ url('en/shipments/tracking?code=' . $shipment->code) }}" class="btn btn-outline-primary btn-sm p-1" title="Track"><i class="bi bi-geo-alt"></i></a>
                                     @can('delete-shipment-invoices')
                                     <button class="btn btn-outline-danger btn-sm p-1" data-shipment-id="{{ $shipment->id }}" data-bs-toggle="tooltip" title="Remove"><i class="bi bi-folder-minus"></i></button>
@@ -245,7 +247,7 @@
                                     <span class="badge {{ $shipment->paid ? 'bg-success' : 'bg-secondary' }} rounded-pill px-2 py-1">{{ $shipment->paid ? 'PAID' : 'UNPAID' }}</span>
                                 </div>
                                 <div class="card-body pt-2 pb-2 px-3">
-                                    <div class="fw-semibold fs-6 mb-1">{{ $shipment->client->name }}</div>
+                                    <div class="fw-semibold fs-6 mb-1">{{ $shipment->client?->name ?? $shipment->reciver_name ?? '—' }}</div>
                                     <div class="d-flex flex-wrap gap-2 mb-2">
                                         <span class="text-muted small"><i class="bi bi-person me-1"></i>{{ $shipment->salesman }}</span>
                                         <span class="text-muted small"><i class="bi bi-building me-1"></i>Lusaka</span>
@@ -261,6 +263,8 @@
                                         </small>
                                     </div>
                                     <div>{!! $formatShipmentAmount($shipment, 'fw-bold text-dark fs-6 mb-1') !!}</div>
+                                    <div class="small">Received at @include('cargo::adminLte.pages.shipments._partials.receiving-warehouse')</div>
+                                    <div class="small">Storage @include('cargo::adminLte.pages.consignments.editor.storage-balance')</div>
                                 </div>
                                 <div class="card-footer bg-white border-0 pt-0 pb-3 px-3">
                                     <div class="d-flex justify-content-between align-items-center">
@@ -269,9 +273,9 @@
                                             @if(app(Modules\Cargo\Services\ShipmentOperationAccessService::class)->canOperate(auth()->user(), $shipment, 'edit-shipments'))
                                             <a href="{{ fr_route('shipments.edit', ['shipment' => $shipment->id]) }}" class="btn btn-outline-warning btn-sm p-1" title="Edit shipment"><i class="bi bi-pencil-square"></i></a>
                                             @endif
-                                            @can('view-shipment-invoices')
-                                            <a href="{{ url('admin/shipments/shipments/' . $shipment->id) }}" class="btn btn-outline-info btn-sm p-1" title="View Invoice"><i class="bi bi-receipt"></i></a>
-                                            @endcan
+                                            @if(app(Modules\Cargo\Services\ShipmentOperationAccessService::class)->canView(auth()->user(), $shipment))
+                                            <a href="{{ url('admin/shipments/shipments/' . $shipment->id) }}#storage-fees" class="btn btn-outline-info btn-sm p-1" title="View parcel and storage fees" aria-label="View parcel and storage fees"><i class="bi bi-eye"></i></a>
+                                            @endif
                                             <a target="_blank" href="{{ url('en/shipments/tracking?code=' . $shipment->code) }}" class="btn btn-outline-primary btn-sm p-1" title="Track"><i class="bi bi-geo-alt"></i></a>
                                             @can('delete-shipment-invoices')
                                             <button class="btn btn-outline-danger btn-sm p-1" data-shipment-id="{{ $shipment->id }}" data-bs-toggle="tooltip" title="Remove"><i class="bi bi-folder-minus"></i></button>

@@ -8,6 +8,7 @@ return [
     'send_path' => '/api/v1/sms/send',
     'purposes' => [
         'otp' => 'Verification codes (OTP)',
+        'storage_reminder' => 'Parcel storage reminders',
         'customer_notifications' => 'Customer shipment and service notifications',
         'staff_notifications' => 'Staff operational notifications',
         'bulk_customers' => 'Bulk customer service announcements',
