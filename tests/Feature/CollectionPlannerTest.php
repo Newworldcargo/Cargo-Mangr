@@ -1,0 +1,86 @@
+<?php
+
+namespace Tests\Feature;
+
+use Illuminate\Support\Facades\Http;
+use Modules\Cargo\Services\Mobile\CollectionPlanner;
+use Tests\TestCase;
+
+class CollectionPlannerTest extends TestCase
+{
+    private string $dir;
+    private array $round = ['office'=>'hub', 'visits'=>[['agent'=>'A'],['agent'=>'B']], 'travel_s'=>[[0,60,90],[60,0,60],[90,60,0]]];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->app->detectEnvironment(fn () => 'staging');
+        $this->dir = sys_get_temp_dir().'/planner-'.bin2hex(random_bytes(6));
+        mkdir($this->dir, 0700);
+        config(['nwc_matching.enabled'=>true, 'nwc_matching.credentials'=>$this->dir]);
+        file_put_contents($this->dir.'/nwc_stage.json', json_encode(['tenant'=>'nwc_stage',
+            'planner'=>str_repeat('a',64), 'fleet'=>str_repeat('b',64), 'roster'=>str_repeat('c',64)]));
+    }
+
+    protected function tearDown(): void
+    {
+        unlink($this->dir.'/nwc_stage.json');
+        rmdir($this->dir);
+        parent::tearDown();
+    }
+
+    public function test_staging_only_with_no_tenant_fallback(): void
+    {
+        Http::fake();
+        foreach (['production','staging'] as $environment) {
+            $this->app->detectEnvironment(fn () => $environment);
+            try {
+                new CollectionPlanner($environment === 'staging');
+                $this->fail('Planner should be unavailable');
+            } catch (\RuntimeException $e) {
+                $this->assertSame($environment === 'staging' ? 'MATCHING_NOT_CONFIGURED' : 'MATCHING_DISABLED', $e->getMessage());
+            }
+        }
+        Http::assertNothingSent();
+    }
+
+    public function test_draft_preserves_go_order_and_redacts_raw_manifest(): void
+    {
+        $route = ['id'=>str_repeat('d',32), 'office'=>'hub', 'version'=>1, 'state'=>'draft',
+            'visits'=>[['release_ref'=>'private']], 'sequence'=>[['agent'=>'B'],['agent'=>'A']],
+            'return_at'=>'2030-01-01T10:00:00Z','driver'=>'T1','vehicle'=>'V1'];
+        Http::fake(fn () => Http::response($route,201));
+        $draft = (new CollectionPlanner)->plan($this->round, 'round-1');
+        $this->assertSame($route['sequence'], $draft['sequence']);
+        $this->assertArrayNotHasKey('visits', $draft);
+        Http::assertSent(fn ($r) => $r->url() === 'http://127.0.0.1:9087/v1/routes'
+            && $r->hasHeader('Idempotency-Key','round-1') && $r->hasHeader('X-Tenant','nwc_stage')
+            && $r->hasHeader('Authorization','Bearer '.str_repeat('a',64)) && json_decode($r->body(),true) === $this->round);
+    }
+
+    public function test_refuses_untrusted_inputs_and_contacts_before_http(): void
+    {
+        Http::fake();
+        $planner = new CollectionPlanner;
+        $bad = $this->round;
+        $bad['visits'][0]['phone'] = 'private';
+        foreach ([fn () => $planner->plan($bad, 'x'), fn () => $planner->plan($this->round, ''),
+                  fn () => $planner->route('../metrics'), fn () => $planner->observe([], 'a')] as $call) {
+            try { $call(); $this->fail('Input should be rejected'); }
+            catch (\InvalidArgumentException $e) { $this->assertNotEmpty($e->getMessage()); }
+        }
+        Http::assertNothingSent();
+    }
+
+    public function test_overload_conflict_and_invalid_replies_do_not_trigger_fallback_writes(): void
+    {
+        Http::fakeSequence()->push(['code'=>'KEY_CONFLICT'],409)->push([],429)->push([],503)
+            ->push([],302)->push(['state'=>'draft','office'=>'hub'],201);
+        $planner = new CollectionPlanner;
+        foreach ([409,429,503,302,0] as $status) {
+            try { $planner->plan($this->round, 'same'); $this->fail('Unexpected success'); }
+            catch (\RuntimeException $e) { $this->assertSame($status, $e->getCode()); }
+        }
+        Http::assertSentCount(5);
+    }
+}

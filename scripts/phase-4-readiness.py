@@ -7,6 +7,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 STAGE = Path('/srv/nwc-staging/app')
 SCOPE = [
+    'config/nwc_matching.php', 'app/Console/Commands/MatchingRound.php',
     'Modules/Cargo/Resources/views/adminLte/pages/dispatch', 'config/mobile_operations.php',
     'database/migrations/2026_12_31_000004_mobile_delivery_incidents.php',
     'database/migrations/2026_12_31_000005_mobile_activity_reads.php',
