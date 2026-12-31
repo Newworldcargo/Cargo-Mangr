@@ -1,0 +1,44 @@
+[Unit]
+Description=NWC staging Go collection planner
+After=local-fs.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+DynamicUser=yes
+StateDirectory=nwc-staging-matching
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/nwc-staging-matching
+UMask=0077
+LoadCredential=principals:/etc/nwc-staging-matching/principals.json
+Environment=MATCH_CREDENTIALS_FILE=%d/principals
+Environment=MATCH_ADDR=127.0.0.1:9087
+Environment=MATCH_DB=/var/lib/nwc-staging-matching/engine.db
+Environment=MATCH_BACKUP_DIR=/var/lib/nwc-staging-matching/backups
+Environment=MATCH_BACKUP_INTERVAL=24h MATCH_BACKUP_KEEP=3
+Environment=MATCH_INFLIGHT=32 MATCH_TENANT_INFLIGHT=16 MATCH_QUEUE_LIMIT=128
+Environment=GOMAXPROCS=1 GOMEMLIMIT=48MiB
+ExecStart=/usr/local/lib/nwc-staging/matching/matching-engine
+Restart=on-failure
+RestartSec=4
+TimeoutStopSec=30
+CPUQuota=75%
+MemoryHigh=128M
+MemoryMax=192M
+TasksMax=32
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
