@@ -42,10 +42,12 @@ final class CollectionPlanner
                 ->withHeaders(['X-Tenant'=>$this->credentials['tenant']]);
         }
         if ($payload !== null) {
-            if (!preg_match(self::ID, $key ?? '')) throw new InvalidArgumentException('INVALID_COMMAND_ID');
+            $read = $principal === 'travel' && $path === '/v1/travel/route';
+            if (!$read && !preg_match(self::ID, $key ?? '')) throw new InvalidArgumentException('INVALID_COMMAND_ID');
             $json = json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
             if (strlen($json) > ($path === self::FLEET_PLAN ? self::FLEET_LIMIT : 16384)) throw new InvalidArgumentException('BODY_LIMIT');
-            $client->withHeaders(['Idempotency-Key'=>$key])->withBody($json, 'application/json');
+            if (!$read) $client->withHeaders(['Idempotency-Key'=>$key]);
+            $client->withBody($json, 'application/json');
         }
         try {
             $response = $payload === null ? $client->get(self::HOST.$path) : $client->post(self::HOST.$path);
@@ -60,6 +62,37 @@ final class CollectionPlanner
         }
         if (!is_array($data)) throw new RuntimeException('INVALID_ENGINE_RESPONSE');
         return $data;
+    }
+
+    private static function roadSpeed(): int
+    {
+        $speed = filter_var(config('nwc_matching.road_speed_kph'), FILTER_VALIDATE_INT);
+        if ($speed < 1 || $speed > 150) throw new RuntimeException('INVALID_ROAD_SPEED');
+        return $speed;
+    }
+
+    private static function demandOptions(): array
+    {
+        return config('nwc_matching.road_demand') === true ? ['road_speed_kph'=>self::roadSpeed()] : [];
+    }
+
+    /** Internal route preview. Keep GPS geometry and provider credentials off the mobile response. */
+    public function drivingRoute(array $from, array $to, string $capability): array
+    {
+        if (!preg_match('/^[a-f0-9]{64}$/D', $this->credentials['travel'] ?? '')
+            || !preg_match(self::ID, $capability)) throw new RuntimeException('TRAVEL_NOT_CONFIGURED');
+        $route = $this->request('travel', '/v1/travel/route', [
+            'from'=>self::pin($from), 'to'=>self::pin($to), 'capability'=>$capability,
+            'depart_at'=>now()->toRfc3339String(), 'speed_kph'=>self::roadSpeed(),
+        ]);
+        foreach (['distance_m'=>2000000, 'seconds'=>86400] as $field=>$limit) {
+            $value = $route[$field] ?? null;
+            if ((!is_int($value) && !is_float($value)) || !is_finite($value) || $value <= 0 || $value > $limit) {
+                throw new RuntimeException('INVALID_ROAD_ROUTE');
+            }
+        }
+        return ['meters'=>max(1, (int) round($route['distance_m'])), 'seconds'=>(int) ceil($route['seconds']),
+            'source'=>'osm_road'];
     }
 
     public function ready(): array
@@ -122,13 +155,16 @@ final class CollectionPlanner
             'profile'=>'dispatch.delivery', 'assignment_mode'=>'offer', 'external_ref'=>$ref,
             'capability'=>$capability, 'pickup'=>$from, 'destination'=>$to,
             'mass_g'=>$grams, 'radius_m'=>config('nwc_matching.radius_m'),
-        ], $ref);
+        ] + self::demandOptions(), $ref);
         return self::ranking($reply);
     }
 
     private static function ranking(array $reply): array
     {
         if (($reply['search_complete'] ?? null) !== true) throw new RuntimeException('INCOMPLETE_SEARCH');
+        if (config('nwc_matching.road_demand') === true && ($reply['mode'] ?? '') !== 'ROAD_ETA') {
+            throw new RuntimeException('ROAD_RANKING_REQUIRED');
+        }
         if (($reply['state'] ?? '') === 'NO_FEASIBLE_MATCH') return [];
         $rows = $reply['candidates'] ?? null;
         if (($reply['state'] ?? '') !== 'ranked' || !is_array($rows) || !array_is_list($rows) || !$rows) {

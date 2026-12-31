@@ -63,7 +63,7 @@ trait TruckDispatch
             $requests[] = ['profile'=>'dispatch.delivery','external_ref'=>hash('sha256',$reference.'/'.$i),
                 'capability'=>$end === 'agent' ? 'agent_'.$input['branch'] : $truck,
                 'pickup'=>$pins[$start], 'destination'=>$pins[$end], 'mass_g'=>$input['mass_g'],
-                'radius_m'=>config('nwc_matching.radius_m'), 'assignment_mode'=>$end === 'agent' ? 'offer' : 'employee_auto'];
+                'radius_m'=>config('nwc_matching.radius_m'), 'assignment_mode'=>$end === 'agent' ? 'offer' : 'employee_auto'] + self::demandOptions();
         }
         return $requests;
     }

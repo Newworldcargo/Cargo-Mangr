@@ -162,7 +162,9 @@ class MobileBookingQuoteController extends PortalController
                 'pricingStatus' => $calculation['pricingStatus'],
                 'charges' => $calculation['breakdown'],
             ],
-        ], 201);
+        ] + (($calculation['distanceSource'] ?? null) === 'osm_road' ? [
+            'distanceAttribution'=>'© OpenStreetMap contributors https://www.openstreetmap.org/copyright',
+        ] : []), 201);
     }
 
     private function pricingRates(): array

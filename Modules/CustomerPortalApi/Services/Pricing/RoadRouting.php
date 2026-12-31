@@ -3,6 +3,7 @@
 namespace Modules\CustomerPortalApi\Services\Pricing;
 
 use Illuminate\Support\Facades\Http;
+use Modules\Cargo\Services\Mobile\CollectionPlanner;
 
 final class RoadRouting
 {
@@ -11,6 +12,7 @@ final class RoadRouting
         return match (config('nwc_routes.provider')) {
             'straight_line' => false,
             'google' => true,
+            'go' => app()->environment('staging') ? true : throw new RoadRoutingUnavailable,
             default => throw new RoadRoutingUnavailable,
         };
     }
@@ -28,7 +30,8 @@ final class RoadRouting
 
     private function request(string $path, string $mask, array $body): array
     {
-        if (!$this->enabled()) throw new RoadRoutingUnavailable;
+        if (!$this->enabled() || (config('nwc_routes.provider') === 'go'
+            && config('nwc_routes.google_fallback') !== true)) throw new RoadRoutingUnavailable;
         $file = config('nwc_routes.key_file');
         $socket = config('nwc_routes.socket');
         $host = 'https://routes.googleapis.com';
@@ -66,6 +69,24 @@ final class RoadRouting
 
     public function local(array $from, array $to): array
     {
+        if (config('nwc_routes.provider') === 'go') {
+            $this->enabled();
+            $point = function (array $pin): array {
+                $coords = $this->waypoint($pin)['location']['latLng'];
+                return ['lat'=>$coords['latitude'], 'lon'=>$coords['longitude']];
+            };
+            $start = $point($from);
+            $end = $point($to);
+            try {
+                return app(CollectionPlanner::class)->drivingRoute($start, $end, 'local_quote');
+            } catch (\RuntimeException $error) {
+                // A disconnected road, invalid result or permission failure needs review.
+                if (config('nwc_routes.google_fallback') !== true
+                    || !in_array($error->getMessage(), ['OFF_MAP','AMBIGUOUS_ROAD','MATCHING_UNAVAILABLE','SEARCH_LIMIT_REACHED'], true)) {
+                    throw new RoadRoutingUnavailable;
+                }
+            }
+        }
         $data = $this->request('/directions/v2:computeRoutes','routes.distanceMeters,routes.duration',[
             'origin'=>$this->waypoint($from),'destination'=>$this->waypoint($to),
         ]);

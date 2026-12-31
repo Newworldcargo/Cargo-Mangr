@@ -73,7 +73,7 @@ class MobileBookingQuoteCalculator
         return [
             'total' => $total,
             'distanceKm' => $distanceKm,
-            'distanceSource' => $road ? 'google_routes' : 'straight_line',
+            'distanceSource' => $road ? ($road['source'] ?? 'google_routes') : 'straight_line',
             'estimatedDurationMinutes' => $road ? (int) ceil($road['seconds'] / 60)
                 : ($distanceKm > 0 ? max(15, (int) round($distanceKm * (float) ($serviceRates['minutes_per_km'] ?? 4))) : null),
             'pricingStatus' => 'priced',

@@ -3,6 +3,9 @@
 return [
     'enabled' => env('NWC_MATCHING_ENABLED', false),
     'automatic' => env('NWC_MATCHING_AUTO', false),
+    'road_demand' => env('NWC_MATCHING_ROAD_DEMAND', false),
+    'road_fleet' => env('NWC_MATCHING_ROAD_FLEET', false),
+    'road_speed_kph' => env('NWC_MATCHING_ROAD_SPEED_KPH', 30),
     'fleet' => json_decode(env('NWC_MATCHING_FLEET', '{}'), true) ?: [],
     'hubs' => json_decode(env('NWC_MATCHING_HUBS', '{}'), true) ?: [],
     'warehouses' => json_decode(env('NWC_MATCHING_WAREHOUSES', '{}'), true) ?: [],

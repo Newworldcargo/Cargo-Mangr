@@ -29,6 +29,78 @@ class CollectionPlannerTest extends TestCase
         parent::tearDown();
     }
 
+    private function enableRoadQuotes(): void
+    {
+        $path = $this->dir.'/nwc_stage.json';
+        $client = json_decode(file_get_contents($path), true);
+        $client['travel'] = str_repeat('d', 64);
+        file_put_contents($path, json_encode($client));
+        config(['nwc_routes.provider'=>'go', 'nwc_routes.google_fallback'=>false]);
+    }
+
+    public function test_go_quote_uses_a_read_principal_and_checks_units_and_invalid_results(): void
+    {
+        $this->enableRoadQuotes();
+        $from = ['latitude'=>-15.41, 'longitude'=>28.29];
+        $to = ['latitude'=>-15.42, 'longitude'=>28.30];
+        $route = ['distance_m'=>1234.6,'seconds'=>123.4];
+        Http::fakeSequence()->push($route)->push(['distance_m'=>0]+$route)
+            ->push(['seconds'=>'123']+$route)->push(['code'=>'OFF_MAP'],422);
+        $router = app(\Modules\CustomerPortalApi\Services\Pricing\RoadRouting::class);
+        $this->assertSame(['meters'=>1235,'seconds'=>124,'source'=>'osm_road'], $router->local($from,$to));
+        Http::assertSent(fn ($r) => $r->url()==='http://127.0.0.1:9087/v1/travel/route'
+            && $r->hasHeader('Authorization','Bearer '.str_repeat('d',64)) && !$r->hasHeader('Idempotency-Key')
+            && json_decode($r->body(),true)['from']['lat']===-15.41 && json_decode($r->body(),true)['to']['lon']===28.3 && json_decode($r->body(),true)['speed_kph']===30);
+        foreach (range(1,3) as $_) {
+            try { $router->local($from,$to); $this->fail('Invalid route priced'); }
+            catch (\Modules\CustomerPortalApi\Services\Pricing\RoadRoutingUnavailable $e) { $this->assertSame('ROAD_ROUTING_UNAVAILABLE',$e->getMessage()); }
+        }
+        Http::assertSentCount(4);
+    }
+
+    public function test_google_fallback_only_for_approved_failures_and_never_a_disconnected_path(): void
+    {
+        $this->enableRoadQuotes();
+        $file = $this->dir.'/test-key';
+        file_put_contents($file,str_repeat('x',32));
+        config(['nwc_routes.google_fallback'=>true,'nwc_routes.key_file'=>$file,'nwc_routes.socket'=>'']);
+        Http::fakeSequence()->push(['code'=>'OFF_MAP'],422)
+            ->push(['routes'=>[['distanceMeters'=>321,'duration'=>'12s']]])->push(['code'=>'NO_ROAD_PATH'],422);
+        $a = ['latitude'=>-15.4, 'longitude'=>28.3];
+        $b = ['latitude'=>-15.5, 'longitude'=>28.4];
+        $router = app(\Modules\CustomerPortalApi\Services\Pricing\RoadRouting::class);
+        try {
+            $this->assertSame(['meters'=>321,'seconds'=>12], $router->local($a,$b));
+            Http::assertSent(fn ($r) => $r->url()==='https://routes.googleapis.com/directions/v2:computeRoutes'
+                && !$r->hasHeader('Authorization') && !$r->hasHeader('X-Tenant'));
+            $this->expectException(\Modules\CustomerPortalApi\Services\Pricing\RoadRoutingUnavailable::class);
+            $router->local($a,$b);
+        } finally {
+            unlink($file);
+            Http::assertSentCount(3);
+        }
+    }
+
+    public function test_go_road_ranking_requires_complete_road_mode_for_couriers_and_trucks(): void
+    {
+        config(['nwc_matching.road_demand'=>true,'nwc_matching.road_speed_kph'=>'25']);
+        $ok = ['mode'=>'ROAD_ETA','search_complete'=>true,'state'=>'ranked','candidates'=>[['id'=>'first']]];
+        Http::fakeSequence()->push($ok)->push($ok)->push(['mode'=>'NEAREST']+$ok)->push(['search_complete'=>false]+$ok);
+        $p = new CollectionPlanner;
+        $a = ['lat'=>-15.41,'lon'=>28.29];
+        $b = ['lat'=>-15.42,'lon'=>28.30];
+        $rank = fn () => $p->delivery('agent_1','ref',$a,$b,500);
+        $this->assertSame(['first'],$rank());
+        $truck = $p->truckPreview(['reference'=>'job','pickup'=>$a,'destination'=>$b,
+            'scenario'=>'customer_customer','branch'=>1,'mass_g'=>700]);
+        $this->assertSame('first',$truck[0]['recommended']);
+        foreach (['ROAD_RANKING_REQUIRED','INCOMPLETE_SEARCH'] as $code) {
+            try { $rank(); $this->fail('Unsafe ranking'); }
+            catch (\RuntimeException $error) { $this->assertSame($code,$error->getMessage()); }
+        }
+        Http::assertNotSent(fn ($r) => json_decode($r->body(),true)['road_speed_kph'] !== 25);
+    }
+
     public function test_delivery_only_returns_complete_rankings_and_never_reserves(): void
     {
         $complete = ['search_complete'=>true, 'state'=>'ranked','candidates'=>[['id'=>'first'],['id'=>'second']]];
@@ -226,7 +298,10 @@ class CollectionPlannerTest extends TestCase
         $result = $planner->fleetPreview($batch,'test1');
         $this->assertSame(2,$result['planned']);
         $this->assertArrayNotHasKey('ignored',$result['routes'][0]);
+        Http::assertNotSent(fn ($r) => isset(json_decode($r->body(),true)['road_routing']));
+        config(['nwc_matching.road_fleet'=>true]);
         $this->assertSame($partial['unassigned'],$planner->fleetPreview($batch,'test2')['unassigned']);
+        Http::assertSent(fn ($r) => (json_decode($r->body(),true)['road_routing'] ?? null) === true);
         foreach (range(3,9) as $i) {
             try { $planner->fleetPreview($batch,'test'.$i); $this->fail('Invalid fleet result'); }
             catch (\RuntimeException $error) { $this->assertSame('INVALID_FLEET_PREVIEW',$error->getMessage()); }

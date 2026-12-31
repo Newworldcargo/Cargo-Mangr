@@ -62,6 +62,43 @@ class MobileOperationsTest extends TestCase
         $this->csrf = $login->json('meta.mobileSession.csrfToken');
     }
 
+    public function test_go_quote_prices_server_distance_with_attribution_and_rejects_disconnected_routes(): void
+    {
+        $this->withToken($this->tokens['customer'])->withHeader('X-CSRF-Token', $this->csrf);
+        \Modules\Cargo\Entities\ShipmentSetting::create(['key'=>'mobile_pricing_currency','value'=>'ZMW']);
+        \Modules\Cargo\Entities\ShipmentSetting::create(['key'=>'mobile_pricing_local_advance_enabled','value'=>'1']);
+        $dir = sys_get_temp_dir().'/route-'.bin2hex(random_bytes(6));
+        mkdir($dir,0700);
+        file_put_contents($dir.'/nwc_stage.json', json_encode(['tenant'=>'nwc_stage',
+            'planner'=>str_repeat('a',64),'fleet'=>str_repeat('b',64),
+            'roster'=>str_repeat('c',64),'travel'=>str_repeat('d',64)]));
+        config(['nwc_routes.provider'=>'go','nwc_matching.enabled'=>true,'nwc_matching.credentials'=>$dir,
+            'customerportalapi.booking_pricing.services.local.base_fee'=>55,
+            'customerportalapi.booking_pricing.services.local.per_km'=>6,
+            'customerportalapi.booking_pricing.services.local.per_kg'=>2]);
+        $items = [['name'=>'Box','quantity'=>2,'weight'=>2]];
+        $request = ['service'=>'local','bookingType'=>'local_delivery','distanceKm'=>0.1,
+            'pickup'=>['latitude'=>-15.3665,'longitude'=>28.3206],
+            'destination'=>['latitude'=>-15.4162,'longitude'=>28.3074],
+            'cargo'=>['items'=>$items,'totalWeight'=>4,'fragile'=>false]];
+        Http::fakeSequence()->push(['distance_m'=>8250.0,'seconds'=>1200.4,'geometry'=>[['lat'=>0,'lon'=>0]]])
+            ->push(['code'=>'NO_ROAD_PATH'],422);
+        try {
+            $quote = $this->postJson('/api/v1/bookings/quote',$request)->assertCreated()->assertJsonPath('data.total',112.5)
+                ->assertJsonPath('data.currency','ZMW')->assertJsonPath('data.quotePayload.currency','ZMW')
+                ->assertJsonPath('data.formattedTotal','K 112.50')
+                ->assertJsonPath('data.distanceKm',8.25)->assertJsonPath('data.distanceSource','osm_road')
+                ->assertJsonPath('data.estimatedDurationMinutes',21)->json('data');
+            $this->assertStringContainsString('OpenStreetMap', $quote['distanceAttribution']);
+            $this->assertArrayNotHasKey('geometry', $quote);
+            $this->postJson('/api/v1/bookings/quote',$request)->assertStatus(503)->assertJsonPath('error.code','ROUTE_UNAVAILABLE');
+            Http::assertSentCount(2);
+        } finally {
+            unlink($dir.'/nwc_stage.json');
+            rmdir($dir);
+        }
+    }
+
     private function offer(): int
     {
         return app(Dispatch::class)->offer($this->shipment->id, $this->agent->id, $this->driver->id, 1, 30);

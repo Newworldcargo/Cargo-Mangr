@@ -65,6 +65,7 @@ trait FleetPreview
                 }
             }
         }
+        if (config('nwc_matching.road_fleet') === true) $batch['road_routing'] = true;
         $reply = $this->request('planner', self::FLEET_PLAN, $batch, $key);
         return self::checkedFleet($reply, $orders, $max);
     }
