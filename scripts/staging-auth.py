@@ -53,6 +53,8 @@ def render(source, address):
                 '$nwc_staging_customer_gate' not in source,
                 'Supply --tester-ip for a new or IP-restricted installation.')
         geo = ''
+    # Fixed-width UUID without braces in the unquoted Nginx map expression.
+    file_id = '-'.join('[0-9a-f]' * width for width in (8, 4, 4, 4, 12))
     rules = (BEGIN+'\n'+geo+'map "$host:$request_method:$request_uri" $nwc_staging_extra {\n'
              '    default "NWC Staging";\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/onboarding/(session|documents|email/(send|check)|phone/(send|check))(?:\?.*)?$ off;'+'\n'
@@ -94,6 +96,9 @@ def render(source, address):
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/(support/cases|returns)(/[1-9][0-9]*)?(?:\?.*)?$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/pickups/current(?:\?.*)?$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/(support/cases|support/cases/[1-9][0-9]*/evidence|returns|(returns|pickups)/[1-9][0-9]*/cancel|shipments/[1-9][0-9]*/actions)$ $nwc_staging_customer_gate;'+'\n'
+             r'    ~^staging\.newworldcargo\.com:POST:/api/v1/files/upload-intents$ $nwc_staging_customer_gate;'+'\n'
+             r'    ~^staging\.newworldcargo\.com:PUT:/api/v1/files/'+file_id+r'/content$ $nwc_staging_customer_gate;'+'\n'
+             r'    ~^staging\.newworldcargo\.com:POST:/api/v1/files/'+file_id+r'/complete$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/(notifications|profile|shipment-drafts)(?:\?.*)?$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/shipments/[1-9][0-9]*/proof-of-delivery(-document)?$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:PATCH:/api/v1/notifications/[a-fA-F0-9-]+/read$ $nwc_staging_customer_gate;'+'\n'
@@ -107,7 +112,22 @@ def render(source, address):
         rules = rules.replace('$nwc_staging_customer_gate;', 'off;')
     block = m[0]
     block = re.sub(r'default\s+["\']NWC Staging["\']\s*;', 'default $nwc_staging_extra;', block)
-    return clean[:m.start()]+rules+block+clean[m.end():], var
+    rendered = clean[:m.start()]+rules+block+clean[m.end():]
+    # The host default permits large administrative imports. Limit Customer uploads separately.
+    anchor = '    location / { try_files $uri $uri/ /index.php?$query_string; }'
+    if anchor in rendered and 'location /api/v1/files/' not in rendered:
+        require(rendered.count(anchor) == 1, 'Expected one staging Laravel front controller.')
+        limits = '''    location /api/v1/files/ {
+        client_max_body_size 32k;
+        try_files $uri /index.php?$query_string;
+    }
+    location ~ ^/api/v1/files/[0-9a-f-]+/content$ {
+        client_max_body_size 20m;
+        try_files $uri /index.php?$query_string;
+    }
+'''
+        rendered = rendered.replace(anchor, limits + anchor)
+    return rendered, var
 
 def original(source):
     # Normalise a previous managed deployment for reconfiguration or IP rotation.
@@ -231,7 +251,7 @@ def migration_report():
         if line.startswith(('PENDING ','PASS Registered','FAIL Registered','FAIL Migration')): print(line)
     require(p.returncode==0, 'Review migration status first. No migrations were applied.')
 
-def request(path, body=None, token=None, csrf=None, browser=False):
+def request(path, body=None, token=None, csrf=None, browser=False, method=None):
     # Connect only to the local TLS virtual host. Never follow redirects.
     import socket
     conn = http.client.HTTPSConnection(HOST,timeout=15,context=ssl.create_default_context())
@@ -241,7 +261,7 @@ def request(path, body=None, token=None, csrf=None, browser=False):
     if token: headers['Authorization']='Bearer '+token
     if csrf: headers['X-CSRF-Token']=csrf
     try:
-        conn.request('GET' if body is None else 'POST',path,None if body is None else json.dumps(body),headers)
+        conn.request(method or ('GET' if body is None else 'POST'),path,None if body is None else json.dumps(body),headers)
         r=conn.getresponse()
         raw=r.read(65536)
         if browser:
@@ -278,6 +298,11 @@ def probe():
     print('PASS Basic protection on dispatch location')
     status,_,challenge=request(BASE+'mobile/dispatch/assignments/1/location/live/watch',{})
     require(status==401 and 'NWC Staging' in challenge, 'Expected Basic protection on live dispatch')
+    file_id='00000000-0000-4000-8000-000000000001'
+    for verb,suffix in [('POST','upload-intents'), ('PUT',file_id+'/content'), ('POST',file_id+'/complete')]:
+        status,data,challenge=request(BASE+'files/'+suffix,{},method=verb)
+        require(status==401 and not challenge and isinstance(data,dict),'Expected Customer JSON guard for '+suffix)
+        print('PASS Customer upload guard', verb, suffix.split('/')[-1])
     checks=[('session',None,401)]
     checks += [('mobile/customer/assignments/1/location/live/'+op,{},401) for op in ('watch','snapshot','unwatch')]
     checks += [('mobile/'+role+'/assignments/1/location/live/'+op,{},401)

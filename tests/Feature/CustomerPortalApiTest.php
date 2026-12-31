@@ -587,10 +587,11 @@ class CustomerPortalApiTest extends TestCase
         $csrf = $login->json('meta.mobileSession.csrfToken');
         $headers = ['X-NWC-Mobile-Client' => '1', 'Authorization' => 'Bearer ' . $token, 'X-CSRF-Token' => $csrf];
 
+        $photo = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
         $intent = $this->withHeaders($headers)->postJson('/api/v1/files/upload-intents', [
-            'fileName' => 'avatar.jpg',
-            'contentType' => 'image/jpeg',
-            'sizeBytes' => 5,
+            'fileName' => 'avatar.png',
+            'contentType' => 'image/png',
+            'sizeBytes' => strlen($photo),
             'purpose' => 'profile-photo',
         ]);
         $intent->assertCreated()->assertJsonPath('data.requiresPortalAuth', true);
@@ -601,13 +602,55 @@ class CustomerPortalApiTest extends TestCase
             'HTTP_AUTHORIZATION' => 'Bearer ' . $token,
             'HTTP_X_NWC_MOBILE_CLIENT' => '1',
             'HTTP_X_CSRF_TOKEN' => $csrf,
-            'CONTENT_TYPE' => 'image/jpeg',
-        ], 'photo')->assertNoContent();
+            'CONTENT_TYPE' => 'image/png',
+        ], $photo)->assertNoContent();
         $this->withHeaders($headers)->postJson('/api/v1/files/' . $fileId . '/complete')
             ->assertStatus(202)->assertJsonPath('data.fileId', $fileId);
         $profile = $this->withHeaders($headers)->patchJson('/api/v1/profile', ['avatarFileId' => $fileId]);
         $profile->assertOk();
         $this->assertStringEndsWith('/api/v1/files/' . $fileId . '/download', $profile->json('data.avatar'));
+    }
+
+    public function test_mobile_upload_requires_owner_csrf_valid_bytes_and_single_completion(): void
+    {
+        $disk = Storage::fake(config('filesystems.portal_disk', config('filesystems.default', 'local')));
+        $login = function ($email) {
+            [$user] = $this->createCustomer($email);
+            $result = $this->withHeader('X-NWC-Mobile-Client', '1')->postJson('/api/v1/auth/login', [
+                'identifier'=>$email, 'password'=>'password',
+            ])->assertOk();
+            return ['X-NWC-Mobile-Client'=>'1', 'Authorization'=>'Bearer '.$result->json('meta.mobileSession.token'),
+                'X-CSRF-Token'=>$result->json('meta.mobileSession.csrfToken')];
+        };
+        $owner = $login('upload-owner@example.test');
+        $other = $login('upload-other@example.test');
+        $bytes = "%PDF-1.4\n%%EOF\n";
+        $meta = ['fileName'=>'proof.pdf', 'contentType'=>'application/pdf',
+            'sizeBytes'=>strlen($bytes), 'purpose'=>'shipment-evidence'];
+        $path = '/api/v1/files/';
+        $this->withHeaders($owner)->postJson($path.'upload-intents', ['purpose'=>'profile-photo']+$meta)->assertStatus(415);
+        $intent = $this->withHeaders($owner)->postJson($path.'upload-intents', $meta)->assertCreated();
+        $id = $intent->json('data.fileId');
+        $file = DB::table('customer_portal_files')->where('file_id',$id)->first();
+        $put = fn ($h,$body) => $this->call('PUT', $path.$id.'/content', [], [], [], [
+            'HTTP_ACCEPT'=>'application/json', 'HTTP_AUTHORIZATION'=>$h['Authorization'],
+            'HTTP_X_NWC_MOBILE_CLIENT'=>'1', 'HTTP_X_CSRF_TOKEN'=>$h['X-CSRF-Token'],
+            'CONTENT_TYPE'=>'application/pdf',
+        ], $body);
+        $put(['X-CSRF-Token'=>'invalid']+$owner,$bytes)->assertStatus(419);
+        $put($other,$bytes)->assertNotFound();
+        $put($owner,'short')->assertUnprocessable();
+        $put($owner,str_repeat('x',strlen($bytes)))->assertStatus(415);
+        $disk->assertMissing($file->storage_key);
+        $disk->put($file->storage_key, 'short');
+        $this->withHeaders($owner)->postJson($path.$id.'/complete')->assertUnprocessable();
+        $put($owner,$bytes)->assertNoContent();
+        $this->withHeaders($other)->postJson($path.$id.'/complete')->assertNotFound();
+        foreach ([1,2] as $i) {
+            $this->withHeaders($owner)->postJson($path.$id.'/complete')->assertStatus(202);
+            $this->assertDatabaseHas('customer_portal_files',['file_id'=>$id,'revision'=>2,'status'=>'scan_pending']);
+        }
+        $put($owner,$bytes)->assertNotFound();
     }
 
     public function test_customer_can_only_list_owned_shipments()

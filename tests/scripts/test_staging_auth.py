@@ -68,6 +68,17 @@ class StagingRunnerTest(unittest.TestCase):
             key = host+':'+method+':/api/v1/'+path
             return next((value for pattern, value in rules if re.match(pattern, key)), None)
 
+        file_id = 'e81189ec-0f65-45ad-8220-31c19edb9eda'
+        for method,path in [('POST','files/upload-intents'), ('PUT',f'files/{file_id}/content'),
+                            ('POST',f'files/{file_id}/complete')]:
+            self.assertEqual('$nwc_staging_customer_gate', gate(method, path))
+            self.assertIsNone(gate(method, path, 'newworldcargo.com'))
+            self.assertIsNone(gate('GET', path))
+            self.assertIsNone(gate(method, path+'?test=1'))
+            self.assertIsNone(gate(method, path+'/extra'))
+        self.assertIsNone(gate('PUT','files/invalid/content'))
+        self.assertIsNone(gate('POST',f'files/{file_id}/content'))
+        self.assertIsNone(gate('GET',f'files/{file_id}/download'))
         for role in ('customer', 'agent', 'driver'):
             expected = '$nwc_staging_customer_gate' if role == 'customer' else 'off'
             thread = f'mobile/{role}/conversations'
