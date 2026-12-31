@@ -7,7 +7,8 @@ use Modules\Cargo\Services\Mobile\CollectionPlanner;
 
 final class MatchingRound extends Command
 {
-    protected $signature = 'nwc:matching {action : ready, courier, observe, shift, roster, plan or route}
+    protected $signature = 'nwc:matching {action : ready, courier, observe, shift, roster, plan, route, preview, begin, leg, leg-action or round-action}
+        {--operation= : Approved action for the supplied route or leg ID}
         {--key= : Stable command ID for a write} {--id= : Opaque driver or route ID for a read}
         {--rehearsal : Use the isolated verification tenant}';
     protected $description = 'Run private NWC collection planning. Writes take one approved JSON document on stdin.';
@@ -17,7 +18,7 @@ final class MatchingRound extends Command
         try {
             $engine = new CollectionPlanner($this->option('rehearsal'));
             $action = $this->argument('action');
-            if (in_array($action, ['observe','shift','plan','courier'], true)) {
+            if (in_array($action, ['observe','shift','plan','courier','preview','begin','leg-action','round-action'], true)) {
                 if (stream_isatty(STDIN)) throw new \InvalidArgumentException('JSON_STDIN_REQUIRED');
                 $body = stream_get_contents(STDIN, 16385);
                 if (strlen($body) > 16384) throw new \InvalidArgumentException('BODY_LIMIT');
@@ -27,6 +28,13 @@ final class MatchingRound extends Command
             $result = match ($action) {
                 'courier' => $this->option('rehearsal') ? throw new \InvalidArgumentException('INVALID_TENANT')
                     : app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class)->observe($input),
+                'preview' => $engine->truckPreview($input),
+                'begin' => $engine->beginLeg($input,(string)$this->option('key'),$this->option('id')),
+                'leg' => $engine->leg((string)$this->option('id')),
+                'leg-action' => $engine->legAction((string)$this->option('id'),(string)$this->option('operation'),
+                    $input,(string)$this->option('key')),
+                'round-action' => $engine->roundAction((string)$this->option('id'),(string)$this->option('operation'),
+                    $input,(string)$this->option('key')),
                 'ready' => $engine->ready(),
                 'route' => $engine->route((string) $this->option('id')),
                 'roster' => $engine->roster((string) $this->option('id')),
@@ -34,7 +42,10 @@ final class MatchingRound extends Command
                 default => throw new \InvalidArgumentException('INVALID_ACTION'),
             };
             $this->line(json_encode($result, JSON_THROW_ON_ERROR));
-            return empty($result['reason']) ? 0 : 2;
+            if ($action === 'preview') return in_array(0,array_column($result,'shortlist_count'),true) ? 2 : 0;
+            return !empty($result['reason']) || in_array($result['state'] ?? '', [
+                'NO_FEASIBLE_MATCH','SEARCH_LIMIT_REACHED','exhausted','discrepancy'
+            ],true) ? 2 : 0;
         } catch (\Throwable $e) {
             $this->error(preg_match('/^[A-Z_]{2,64}$/D', $e->getMessage()) ? $e->getMessage() : 'MATCHING_FAILED');
             return 1;

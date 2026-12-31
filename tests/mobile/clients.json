@@ -2,7 +2,7 @@
   "agent": {
     "repo": "Greenwebb/ncw-agents",
     "branch": "feature/mobile-staging-api",
-    "sha": "5150b6f7a2f2a93978c772e7586d630b024c9b13",
+    "sha": "f53670b53042e68d4010c54b74233e116f86373d",
     "files": {
       "src/infrastructure/auth/dispatch.js": "edf86de2ff887b12fd10b115b685a5ff97c50775fbd79b22b7c558a7556993cb",
       "src/infrastructure/auth/work-dashboard.js": "8a0faa39b8575dd0483191455678945ce17a26aecd2550576dc2410e191a08c1",
@@ -16,7 +16,7 @@
   "driver": {
     "repo": "Greenwebb/nwc-driver",
     "branch": "feature/mobile-staging-api",
-    "sha": "832ee0e7c5b9642212afcfee973754c3f50ca120",
+    "sha": "2d98d1562eec6129bf86bf5f8584fcf4d87d01cf",
     "files": {
       "src/infrastructure/auth/dispatch.js": "edf86de2ff887b12fd10b115b685a5ff97c50775fbd79b22b7c558a7556993cb",
       "src/infrastructure/auth/work-dashboard.js": "8a0faa39b8575dd0483191455678945ce17a26aecd2550576dc2410e191a08c1",
@@ -30,7 +30,7 @@
   "customer": {
     "repo": "georgemunganga/new-world-cargo-mobile",
     "branch": "feature/mobile-staging-api",
-    "sha": "2648cd934ca18af8a5611699665c14110ed61a81",
+    "sha": "601c137eeba8f65360d4ea5e75aae799df70868c",
     "files": {
       "src/domain/auth/auth-flow.ts": "aab5ecdccb9367ded9cc70c982d84ff61ee0866a9d756e565a0914d779d7bc2c",
       "src/infrastructure/laravel/laravel-billing-actions-adapter.ts": "33479f8e92e25ac555f68d3314d97b6af4dbd406eebc12161cc0142b1ae2a266",

@@ -48,6 +48,34 @@ class CollectionPlannerTest extends TestCase
         Http::assertNotSent(fn ($r) => $r->url() !== 'http://127.0.0.1:9087/v1/plans');
     }
 
+    public function test_truck_preview_scopes_the_fleet_and_rejects_unsupported_manifests(): void
+    {
+        $planner = new CollectionPlanner;
+        $pins = ['pickup'=>['lat'=>-15.31,'lon'=>28.25],'destination'=>['lat'=>-15.4,'lon'=>28.32]];
+        $manifest = $pins + ['reference'=>'parcel','scenario'=>'customer_customer','branch'=>9,'mass_g'=>7000];
+        Http::fake(fn () => Http::response(['state'=>'ranked','search_complete'=>true,'candidates'=>[['id'=>'T']]]));
+        $this->assertSame('T',$planner->truckPreview($manifest)[0]['recommended']);
+        Http::assertSent(function ($request) use ($pins) {
+            $body = json_decode($request->body(),true);
+            return $request->url() === 'http://127.0.0.1:9087/v1/plans' && $body['capability'] === 'truck_9'
+                && $body['assignment_mode'] === 'employee_auto' && $body['profile'] === 'dispatch.delivery'
+                && $body['pickup'] === $pins['pickup'] && $body['destination'] === $pins['destination']
+                && $body['external_ref'] !== 'parcel';
+        });
+        foreach ([['scenario'=>'multi_customer'],['destination'=>['lat'=>100,'lon'=>28]],['phone'=>'private'],
+            ['mass_g'=>0],['warehouse'=>$pins['pickup']],['branch'=>0]] as $bad) {
+            try { $planner->truckPreview($bad+$manifest); $this->fail('Bad input accepted'); }
+            catch (\InvalidArgumentException $e) { $this->assertNotEmpty($e->getMessage()); }
+        }
+        foreach ([fn () => $planner->beginLeg($manifest,'a'),
+            fn () => $planner->legAction(str_repeat('b',32),'pickup',[],'b'),
+            fn () => $planner->roundAction(str_repeat('b',32),'publish',[],'c')] as $call) {
+            try { $call(); $this->fail('Scenario writer exposed'); }
+            catch (\RuntimeException $e) { $this->assertSame('SCENARIO_WRITES_DISABLED',$e->getMessage()); }
+        }
+        Http::assertSentCount(1);
+    }
+
     public function test_staging_only_with_no_tenant_fallback(): void
     {
         Http::fake();

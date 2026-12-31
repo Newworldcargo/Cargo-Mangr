@@ -9,6 +9,8 @@ use RuntimeException;
 /** Private staging matching client. The engine is the sole route optimizer. */
 final class CollectionPlanner
 {
+    use TruckDispatch;
+
     private const HOST = 'http://127.0.0.1:9087';
     private const ID = '/^[A-Za-z0-9_-]{1,96}$/D';
     private array $credentials;
@@ -87,7 +89,7 @@ final class CollectionPlanner
         foreach ($trucks as $truck) {
             self::fields($truck, ['id','vehicle','position','observed_at','online','verified','capability','capacity_g','completed','jobs']);
             self::fields($truck['position'] ?? [], ['lat','lon']);
-            if (($truck['capability'] ?? '') !== 'nwc_truck' || !is_bool($truck['verified'] ?? null)
+            if (!preg_match('/^(nwc_truck|truck_[1-9][0-9]*)$/D', $truck['capability'] ?? '') || !is_bool($truck['verified'] ?? null)
                 || !is_bool($truck['online'] ?? null)) throw new InvalidArgumentException('INVALID_TRUCK');
         }
         return $this->frame($trucks, $key);
@@ -121,6 +123,11 @@ final class CollectionPlanner
             'capability'=>$capability, 'pickup'=>$from, 'destination'=>$to,
             'mass_g'=>$grams, 'radius_m'=>config('nwc_matching.radius_m'),
         ], $ref);
+        return self::ranking($reply);
+    }
+
+    private static function ranking(array $reply): array
+    {
         if (($reply['search_complete'] ?? null) !== true) throw new RuntimeException('INCOMPLETE_SEARCH');
         if (($reply['state'] ?? '') === 'NO_FEASIBLE_MATCH') return [];
         $rows = $reply['candidates'] ?? null;
@@ -208,6 +215,12 @@ final class CollectionPlanner
             $route['sequence'] = array_map(static fn (array $stop) =>
                 array_intersect_key($stop, ['agent'=>true, 'finish_at'=>true]), $route['sequence']);
         }
-        return array_intersect_key($route, array_flip(['id','version','office','state','reason','driver','vehicle','sequence','return_at']));
+        if (isset($route['pending'])) {
+            $route['pending'] = ['return_at'=>$route['pending']['return_at'],
+                'sequence'=>array_map(static fn (array $stop) => array_intersect_key($stop,['agent'=>true,'finish_at'=>true]),
+                    $route['pending']['sequence'])];
+        }
+        return array_intersect_key($route, array_flip(['id','version','office','state','reason','driver','vehicle',
+            'sequence','return_at','pending','next_stop','load_g','load_l']));
     }
 }
