@@ -4,7 +4,9 @@
 <div class="container py-4">
     <a href="{{ route('users.index') }}">← Users</a>
     <h1 class="mt-3">App access</h1>
-    <a href="{{ route('users.applications') }}">Review mobile applications</a>
+    @if(Route::has('users.applications'))
+        <a href="{{ route('users.applications') }}">Review mobile applications</a>
+    @endif
     <p>Find an existing login. App access leaves account type, password and dispatch permissions unchanged.</p>
     @if(session('access_saved'))<div class="alert alert-success">Access decision saved.</div>@endif
     @foreach($errors->all() as $error)<div class="alert alert-danger" role="alert">{{ $error }}</div>@endforeach

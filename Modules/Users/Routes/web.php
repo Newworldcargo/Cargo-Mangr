@@ -30,6 +30,8 @@ if (\Illuminate\Support\Facades\Schema::hasTable('translations') && check_module
                     ->whereNumber('id')->name('users.applications.document');
                 Route::get('mobile-applications', 'MobileApplicationController@index')->name('users.applications');
                 Route::post('mobile-applications/{id}', 'MobileApplicationController@review')->whereNumber('id')->name('users.applications.review');
+            }
+            if (\App\Support\MobileRelease::accessAdmin()) {
                 Route::match(['get', 'post'], 'mobile-access', 'MobileAccessController@index')->name('users.mobile-access');
                 Route::post('mobile-access/{id}/{app}', 'MobileAccessController@store')
                     ->where(['id' => '[0-9]+', 'app' => 'agent|driver'])->name('users.mobile-access.store');
@@ -52,6 +54,8 @@ if (\Illuminate\Support\Facades\Schema::hasTable('translations') && check_module
                 ->whereNumber('id')->name('users.applications.document');
             Route::get('mobile-applications', 'MobileApplicationController@index')->name('users.applications');
             Route::post('mobile-applications/{id}', 'MobileApplicationController@review')->whereNumber('id')->name('users.applications.review');
+        }
+        if (\App\Support\MobileRelease::accessAdmin()) {
             Route::match(['get', 'post'], 'mobile-access', 'MobileAccessController@index')->name('users.mobile-access');
             Route::post('mobile-access/{id}/{app}', 'MobileAccessController@store')
                 ->where(['id' => '[0-9]+', 'app' => 'agent|driver'])->name('users.mobile-access.store');

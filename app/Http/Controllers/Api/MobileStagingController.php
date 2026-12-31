@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Api;
 
 use App\Models\User;
+use App\Support\MobileRelease;
+use Modules\Users\Services\OperatorSessions;
 use Modules\Users\Services\MobileAccess;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\Request;
@@ -18,8 +20,8 @@ final class MobileStagingController
 {
     private function guard(string $role): void
     {
-        abort_unless(app()->environment('staging', 'testing') && in_array($role, ['agent', 'driver'], true), 404);
-        abort_if(app()->environment('staging') && in_array(config('cache.default'), ['null', 'array'], true), 503);
+        abort_unless(MobileRelease::sessions() && in_array($role, ['agent', 'driver'], true), 404);
+        abort_if(!app()->environment('testing') && in_array(config('cache.default'), ['null', 'array'], true), 503);
     }
 
     public function __construct(private MobileAccess $access)
@@ -48,7 +50,10 @@ final class MobileStagingController
             return response()->json(['message' => 'Invalid credentials or access unavailable for this app.'], 401);
         }
 
-        return response()->json(['data' => StagingDeviceGrant::issueOperational($role, $user, $version)])
+        $session = app()->environment('production')
+            ? OperatorSessions::issue($role, $user, $version)
+            : StagingDeviceGrant::issueOperational($role, $user, $version);
+        return response()->json(['data' => $session])
             ->header('Cache-Control', 'no-store');
     }
 
@@ -61,6 +66,7 @@ final class MobileStagingController
 
     public function forgot(Request $request, string $role)
     {
+        abort_unless(app()->environment('staging', 'testing'), 404);
         $this->guard($role);
         $input = $request->validate(['identifier' => 'required|string|max:255']);
         $user = $this->recoveryUser($input['identifier'], $role);
@@ -76,6 +82,7 @@ final class MobileStagingController
 
     public function reset(Request $request, string $role)
     {
+        abort_unless(app()->environment('staging', 'testing'), 404);
         $this->guard($role);
         $input = $request->validate([
             'identifier' => 'required|string|max:255',
@@ -116,9 +123,11 @@ final class MobileStagingController
     {
         $this->guard($role);
         $token = (string) $request->bearerToken();
-        $grant = StagingDeviceGrant::lookup($role, $token);
+        $grant = app()->environment('production')
+            ? OperatorSessions::lookup($role, $token)
+            : StagingDeviceGrant::lookup($role, $token);
         $session = $grant ? ['id' => $grant->user_id, 'version' => (int) $grant->access_version,
-            'binding' => $grant->password_binding] : Cache::get($this->key($role, $token));
+            'binding' => $grant->password_binding] : (app()->environment('production') ? null : Cache::get($this->key($role, $token)));
         $user = $session ? User::find($session['id']) : null;
         if (!$user || $this->access->version($user, $role) !== ($session['version'] ?? 0)
             || !hash_equals($session['binding'], hash('sha256', $user->password))) {
@@ -131,6 +140,10 @@ final class MobileStagingController
     public function logout(Request $request, string $role)
     {
         $this->guard($role);
+        if (app()->environment('production')) {
+            OperatorSessions::revoke($role, (string) $request->bearerToken());
+            return response()->noContent();
+        }
         $key = $this->key($role, (string) $request->bearerToken());
         StagingDeviceGrant::revoke($role, (string) $request->bearerToken());
         Cache::forget($key);

@@ -52,7 +52,7 @@
                     </div>
                     <!--end::Card title-->
 
-                    @if (app()->environment('staging', 'testing') && (int) auth()->user()->role === 1 && !session()->has('impersonator_id'))
+                    @if (\App\Support\MobileRelease::accessAdmin() && (int) auth()->user()->role === 1 && !session()->has('impersonator_id'))
                         <a class="btn btn-outline-primary" href="{{ route('users.mobile-access') }}">App access</a>
                     @endif
                     <!--begin::Add user button-->

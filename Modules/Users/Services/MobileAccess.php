@@ -3,6 +3,7 @@
 namespace Modules\Users\Services;
 
 use App\Models\User;
+use App\Support\MobileRelease;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Modules\Cargo\Entities\Branch;
@@ -19,7 +20,7 @@ final class MobileAccess
 
     public function authorize(User $actor): void
     {
-        abort_unless(app()->environment('staging', 'testing'), 404);
+        abort_unless(MobileRelease::accessAdmin(), 404);
         abort_unless($this->branches->isTopAdmin($actor) && !$this->impersonation->isActive(), 403);
     }
 
@@ -75,8 +76,12 @@ final class MobileAccess
     /** Null denies access. Zero identifies the original staging fixture policy. */
     public function version(?User $user, string $app): ?int
     {
-        if (!app()->environment('staging', 'testing') || !$user || !$user->verified
+        if (!MobileRelease::accessAdmin() || !$user || !$user->verified
             || !in_array($app, ['agent', 'driver'], true)) {
+            return null;
+        }
+        // Password-only operator clients cannot satisfy a privileged or MFA login.
+        if (app()->environment('production') && ((int) $user->role === User::ADMIN || $user->two_factor_secret)) {
             return null;
         }
         $event = $this->latest($user->id, $app);
@@ -93,6 +98,7 @@ final class MobileAccess
             return $event->granted && $this->profile($user, $app, (int) $event->branch_id) === (int) $event->profile_id
                 ? (int) $event->id : null;
         }
+        if (app()->environment('production')) return null;
         if (!in_array((int) $user->role, [2, 4, 5], true)
             || !in_array((string) $user->id, config('mobile_staging.'.$app, []), true)) {
             return null;
@@ -209,7 +215,7 @@ final class MobileAccess
                 'profile_id' => $profile, 'branch_id' => $branch, 'actor_id' => $actor->id,
                 'reason' => $data['reason'], 'created_at' => now(),
             ]);
-            if ($grant) {
+            if ($grant && app()->environment('staging', 'testing')) {
                 MobileApplications::granted($target, $app, $actor->id, $reviewed);
             }
         }, 3);

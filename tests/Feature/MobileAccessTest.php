@@ -335,4 +335,78 @@ class MobileAccessTest extends TestCase
         $this->postJson($this->endpoint('driver'), $this->input())->assertStatus(422);
         $this->assertDatabaseCount('drivers', 0);
     }
+
+    public function test_production_session_rollout_is_separate_from_preview_and_admin_only_mode(): void
+    {
+        $this->user->update(['role'=>2]);
+        config(['mobile_staging.agent'=>[(string)$this->user->id]]);
+        $qa = $this->login('agent')->assertOk()->json('data.access_token');
+        $this->app['env'] = 'production';
+        config(['app.debug'=>false, 'app.url'=>'https://admin.example.test',
+            'mobile_release.origin'=>'https://admin.example.test', 'cache.default'=>'file',
+            'mobile_release.access_admin'=>true, 'mobile_release.operator_sessions'=>false]);
+        $access = app(MobileAccess::class);
+        $this->assertNull($access->version($this->user, 'agent'));
+        $this->login('agent')->assertNotFound();
+        $access->decide($this->admin, $this->user->id, 'agent', $this->input());
+        config(['mobile_release.operator_sessions'=>true]);
+        $me = fn ($token, $role='agent') => $this->getJson("/api/v1/mobile/$role/auth/me", ['Authorization'=>'Bearer '.$token]);
+        $me($qa)->assertUnauthorized();
+        $token = $this->login('agent')->assertOk()->json('data.access_token');
+        $this->assertDatabaseCount('mobile_operator_sessions', 1);
+        $me($token)->assertOk();
+        $me($token,'driver')->assertUnauthorized();
+        $this->postJson('/api/v1/mobile/agent/auth/password/forgot',[])->assertNotFound();
+        $this->assertFalse(\Modules\CustomerPortalApi\Services\Portal\StagingDeviceGrant::enabled());
+        config(['app.debug'=>true]);
+        $me($token)->assertNotFound();
+        config(['app.debug'=>false, 'mobile_release.origin'=>'https://other.example.test']);
+        $me($token)->assertNotFound();
+        config(['mobile_release.origin'=>config('app.url')]);
+        $this->postJson('/api/v1/mobile/agent/auth/logout', [], ['Authorization'=>'Bearer '.$token])->assertNoContent();
+        $me($token)->assertUnauthorized();
+        $this->assertDatabaseCount('mobile_operator_sessions', 0);
+    }
+
+    public function test_production_grants_expire_and_obey_role_changes(): void
+    {
+        $this->app['env'] = 'production';
+        config(['app.debug'=>false, 'app.url'=>'https://admin.example.test',
+            'mobile_release.origin'=>'https://admin.example.test', 'cache.default'=>'file',
+            'mobile_release.access_admin'=>true, 'mobile_release.operator_sessions'=>true]);
+        $access = app(MobileAccess::class);
+        $access->decide($this->admin, $this->user->id, 'driver', $this->input());
+        $token = $this->login('driver')->assertOk()->json('data.access_token');
+        $me = fn () => $this->getJson('/api/v1/mobile/driver/auth/me', ['Authorization'=>'Bearer '.$token]);
+        $me()->assertOk();
+        DB::table('mobile_operator_sessions')->update(['expires_at'=>now()->subMinute()]);
+        $me()->assertUnauthorized();
+        $second = $this->login('driver')->assertOk()->json('data.access_token');
+        $access->decide($this->admin, $this->user->id, 'driver',
+            ['version'=>$access->latest($this->user->id,'driver')->id,'action'=>'revoke'] + $this->input());
+        $this->getJson('/api/v1/mobile/driver/auth/me', ['Authorization'=>'Bearer '.$second])->assertUnauthorized();
+    }
+
+    public function test_production_upgrades_without_the_preview_onboarding_tables(): void
+    {
+        $this->app['env'] = 'production';
+        $migration = require database_path('migrations/2026_12_31_000011_mobile_operator_sessions.php');
+        $migration->down();
+        \Illuminate\Support\Facades\Schema::drop('mobile_applications');
+        \Illuminate\Support\Facades\Schema::drop('staging_mobile_grants');
+        \Illuminate\Support\Facades\Schema::table('mobile_access_events', fn ($t) => $t->dropColumn('partner_organization'));
+        $migration->up();
+        config(['app.debug'=>false, 'app.url'=>'https://admin.example.test',
+            'mobile_release.origin'=>'https://admin.example.test', 'cache.default'=>'file',
+            'mobile_release.access_admin'=>true, 'mobile_release.operator_sessions'=>true]);
+        $access = app(MobileAccess::class);
+        $access->decide($this->admin, $this->user->id, 'agent', $this->input());
+        $this->assertNotNull($access->version($this->user, 'agent'));
+        $this->user->two_factor_secret = 'test';
+        $this->assertNull($access->version($this->user, 'agent'));
+        $this->user->refresh();
+        $token = $this->login('agent')->assertOk()->json('data.access_token');
+        $this->user->update(['password'=>bcrypt('replacement')]);
+        $this->getJson('/api/v1/mobile/agent/auth/me', ['Authorization'=>'Bearer '.$token])->assertUnauthorized();
+    }
 }
