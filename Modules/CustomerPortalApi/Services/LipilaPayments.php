@@ -253,6 +253,9 @@ class LipilaPayments
             }
             $invoice->update(['status' => 'completed', 'receipt_number' => $number]);
             $shipment->update(['paid' => 1]);
+            if ($network = MobileMoney::reportedNetwork($intent, $data)) {
+                $intent->billing_snapshot = array_merge($intent->billing_snapshot ?? [], ['confirmed_network' => $network]);
+            }
             $intent->update(['status' => 'succeeded', 'settled_at' => now(), 'receipt_id' => $receipt->id, 'checkout_url' => null, 'revision' => $intent->revision + 1]);
             app(AuditLogService::class)->createLog('lipila_payment_confirmed', $receipt, null, [], [
                 'intent_id' => $intent->intent_id, 'amount' => $receipt->amount, 'currency' => $intent->currency,

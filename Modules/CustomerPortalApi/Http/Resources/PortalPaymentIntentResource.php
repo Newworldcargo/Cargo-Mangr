@@ -2,13 +2,14 @@
 
 namespace Modules\CustomerPortalApi\Http\Resources;
 
+use Modules\CustomerPortalApi\Services\MobileMoney;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 class PortalPaymentIntentResource extends JsonResource
 {
     public function toArray($request)
     {
-        return [
+        return MobileMoney::details($this->resource) + [
             'id' => (string) $this->intent_id,
             'invoiceId' => (string) $this->invoice_id,
             'status' => $this->status,

@@ -8,9 +8,36 @@ Use https://staging.newworldcargo.com/api/v1 with JSON, the app's bearer token a
 
 1. Read GET /payments/invoices/{invoice}/intent on entry and after a lost response. Resume any existing attempt. Only an absent or failed attempt permits a new collection.
 2. On Pay read GET /payments/invoices/{invoice}/checkout. Require the displayed invoiceId, ZMW, the exact positive amount.amountMinor and mobile-money in methods. A quote alone is insufficient. Empty methods means payment is unavailable. On staging the mobile checkout amount is cached for five minutes for this session and invoice. Recheck the price on a new screen or after expiry. A 422 means refresh and obtain fresh consent. A 503 means the provider is unavailable.
-3. POST /payments/intents once with invoiceId, method mobile-money, phone and a UUID idempotencyKey. Do not send an amount or restart an unresolved attempt. Replays of the same key and details return the original attempt. Mobile checkout excludes card and USD. Existing staff and browser checkout remain separate.
+3. POST /payments/intents once with invoiceId, method mobile-money, phone, the selected network when known and a UUID idempotencyKey. Do not send an amount or restart an unresolved attempt. Replays of the same key and details return the original attempt. Mobile checkout excludes card and USD. Existing staff and browser checkout remain separate.
 4. Poll only with GET /payments/intents/{id} or the latest-attempt GET above. Status reads may reconcile a provider result. They never initiate a collection. Match invoiceId, method, amount and currency. Require succeeded and GET /invoices/{invoice} reporting paid before exporting GET /invoices/{invoice}/receipt-document. A receipt before confirmation returns 409. Never mark review or processing as paid.
 5. GET /wallet and GET /wallet/transactions remain readable. The server refuses POST /wallet/top-ups for all customer clients. The staging proxy deliberately keeps this unsupported write out of the public route list. Wallet is not a valid invoice payment method.
+
+### Mobile money and the network selection
+
+The [Customer billing adapter](https://github.com/georgemunganga/new-world-cargo-mobile/blob/24b89f16ed2851a038355d00ad0c2f780676658f/src/infrastructure/laravel/laravel-billing-actions-adapter.ts) currently sends the phone but omits the network on invoice payment. In confirmInvoicePayment, pass the payer's explicit choice from mobileMoney.provider as `network`. Do not send an untouched default as a selection. The network on a saved method is a prefill choice, not proof of the network used.
+
+Checkout includes `mobileMoneyNetworks` with `airtel`, `mtn` and `zamtel` when mobile money is available. Preserve the existing method and amount checks. The new field is optional for older clients. Omit it if unknown. An unsupported or empty selection returns 422. Example request for POST /payments/intents
+
+```json
+{
+  "invoiceId": 123,
+  "method": "mobile-money",
+  "network": "airtel",
+  "phone": "+260970000000",
+  "idempotencyKey": "10000000-0000-4000-8000-000000000001"
+}
+```
+
+Generate a fresh UUID per new payment. Keep the same network and details on a retry. Changes to the selection do not authorize a second collection. Recover the previous attempt first.
+
+| API field | Mobile use |
+| --- | --- |
+| paymentChannel | Online mobile-money intents return `online`. An offline transfer can use the same network. |
+| selectedNetwork | Payer or cashier selection, possibly null. The existing intent network field retains its original meaning. |
+| confirmedNetwork | A recognized network from authenticated status data or a [signed provider callback](https://docs.lipila.dev/docs/billing/webhook.html) matching a successful collection. May arrive after settlement. |
+| paymentMethodLabel | Display this on Bills, history and receipt views. Examples include “Mobile money” and “Mobile money · Airtel”. Never display the gateway name as the payment method. |
+
+Read these additional fields on mobile-money intents and on paid invoices with a matching active online receipt. Prefer the returned label over a hardcoded string. Keep existing labels for offline records. Preserve `method`, `provider` and the invoice's legacy `paymentMethod` for compatibility. Network selection, phone prefixes and gateway brand must never determine settlement or reclassify manual payments. The original amount, currency, ownership and receipt checks remain in force.
 
 ## FIN-02 · Performance in the Agent and Driver apps
 

@@ -2,6 +2,7 @@
 
 namespace Modules\CustomerPortalApi\Http\Controllers\Api\V1;
 
+use Modules\CustomerPortalApi\Services\MobileMoney;
 use Illuminate\Http\Request;
 use App\Models\Transxn;
 use Modules\CustomerPortalApi\Http\Resources\InvoiceResource;
@@ -39,8 +40,9 @@ class InvoiceController extends PortalController
 
         $invoices = $query->limit(100)->get();
 
-        return $this->success($request, $invoices->map(function ($invoice) use ($request) {
-            return (new InvoiceResource($invoice))->resolve($request);
+        $payments = MobileMoney::forInvoices($invoices);
+        return $this->success($request, $invoices->map(function ($invoice) use ($request, $payments) {
+            return (new InvoiceResource($invoice))->resolve($request) + $payments->get($invoice->id, []);
         })->values()->all());
     }
 
@@ -59,6 +61,7 @@ class InvoiceController extends PortalController
             return $this->problem($request, 'NOT_FOUND', 'Invoice not found.', 404);
         }
 
-        return $this->success($request, (new InvoiceResource($model))->resolve($request));
+        return $this->success($request, (new InvoiceResource($model))->resolve($request)
+            + MobileMoney::forInvoices(collect([$model]))->get($model->id, []));
     }
 }

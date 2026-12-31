@@ -2,6 +2,7 @@
 
 namespace Modules\CustomerPortalApi\Http\Controllers\Api\V1;
 
+use Modules\CustomerPortalApi\Services\MobileMoney;
 use Illuminate\Http\Request;
 use Modules\Cargo\Services\Mobile\OperatorPurchaseVerifier;
 use Modules\CustomerPortalApi\Services\StagingCollection;
@@ -51,6 +52,11 @@ class LipilaWebhookController extends Controller
                     if ($status === 'pending') return response()->json(['received' => false], 503);
                 } else {
                     $result = $intent ? $payments->refresh($intent, true) : $supplierPayments->refresh($supplierAttempt, true);
+                    if ($intent && $result->status === 'succeeded') {
+                        $body = json_decode($request->getContent(), true);
+                        $eventData = $body['data'] ?? $body;
+                        if (is_array($eventData)) MobileMoney::recordNotification($result, $eventData);
+                    }
                     if (!in_array($result->status, ['succeeded', 'failed', 'review'], true)) return response()->json(['received' => false], 503);
                 }
                 \Illuminate\Support\Facades\DB::table('payment_webhook_events')->where('id', $event->id)->update(['processed_at' => now(), 'updated_at' => now()]);

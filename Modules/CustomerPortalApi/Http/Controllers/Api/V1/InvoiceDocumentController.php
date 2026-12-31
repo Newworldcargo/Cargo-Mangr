@@ -2,6 +2,7 @@
 
 namespace Modules\CustomerPortalApi\Http\Controllers\Api\V1;
 
+use Modules\CustomerPortalApi\Services\MobileMoney;
 use App\Models\Transxn;
 use Illuminate\Http\Request;
 
@@ -51,7 +52,8 @@ class InvoiceDocumentController extends PortalController
         $receiptNumber = $model->receipt_number ?: ('INV-' . $model->id);
         $amount = $this->money((float) $model->total, $model->currency ?: 'USD');
         $paidAt = $model->updated_at ? $model->updated_at->format('M j, Y g:i A') : 'Payment confirmed';
-        $method = optional($model->nwcReceipt)->method_of_payment ?: 'Recorded payment';
+        $payment = MobileMoney::forInvoices(collect([$model]))->get($model->id);
+        $method = $payment['paymentMethodLabel'] ?? (optional($model->nwcReceipt)->method_of_payment ?: 'Recorded payment');
 
         $content = $this->html('Payment receipt', '
             <div class="badge">PAYMENT RECEIVED</div>

@@ -2,6 +2,7 @@
 
 namespace Modules\CustomerPortalApi\Http\Controllers\Api\V1;
 
+use Modules\CustomerPortalApi\Services\MobileMoney;
 use Illuminate\Http\Request;
 use Modules\CustomerPortalApi\Services\StagingCollection;
 use Illuminate\Support\Facades\Cache;
@@ -62,6 +63,7 @@ class PaymentController extends PortalController
             'invoiceId' => (string) $bill->id,
             'amount' => ['currency' => $currency, 'amountMinor' => \Modules\CustomerPortalApi\Services\PaymentAttemptGuard::minorUnits($bill->total) ?? 0],
             'methods' => $methods,
+            'mobileMoneyNetworks' => in_array('mobile-money', $methods, true) ? array_keys(MobileMoney::NETWORKS) : [],
             'message' => $methods ? null : (!$ready ? 'Online payments are currently unavailable. Please contact your branch.'
                 : ($shipment->paid ? 'This shipment is already paid.' : 'Please contact your branch to confirm the remaining bill.')),
         ]);
@@ -104,6 +106,10 @@ class PaymentController extends PortalController
             $input['idempotencyKey'] = $request->header('Idempotency-Key', $request->input('idempotencyKey'));
             $rules = ['idempotencyKey' => [$mobile ? 'required' : 'nullable', 'uuid']]
                 + LipilaGateway::collectionInputRules($request->input('method') === 'card' ? 'card' : 'mobile-money');
+            if ($mobile && array_key_exists('network', $input)) {
+                if (is_string($input['network'])) $input['network'] = strtolower(trim($input['network']));
+                $rules['network'] = ['required', 'string', 'in:'.implode(',', array_keys(MobileMoney::NETWORKS))];
+            }
             $rules['restartIntentId'] = ['sometimes', 'required', 'uuid'];
             $rules['restartAcknowledged'] = [$request->has('restartIntentId') ? 'required' : 'sometimes', 'accepted'];
             $validation = Validator::make($input, $rules);

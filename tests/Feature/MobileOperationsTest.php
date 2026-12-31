@@ -346,7 +346,8 @@ class MobileOperationsTest extends TestCase
         if ($live) {
             $settled = true;
             $url = '/api/v1/payments/lipila/webhook';
-            $event = ['referenceId' => $created->json('data.id')];
+            $event = ['referenceId' => $created->json('data.id'), 'type' => 'Collection',
+                'status' => 'Successful', 'amount' => $price, 'currency' => 'ZMW', 'paymentType' => $priced ? 'ZamtelKwacha' : 'ZamtelMoney'];
             $this->postJson($url, $event)->assertUnauthorized();
             $this->assertDatabaseCount('shipment_payment_receipts', 0);
             if ($priced) {
@@ -369,6 +370,9 @@ class MobileOperationsTest extends TestCase
             Http::assertSent(fn ($request) => $request->url() === 'https://blz.lipila.io/api/v1/collections/mobile-money');
         }
         $trace['intent'] = $this->getJson($base.'/intent')->assertOk()->assertJsonPath('data.status', 'succeeded')->json('data');
+        $this->assertSame($live ? 'zamtel' : null, $trace['intent']['confirmedNetwork']);
+        $this->assertSame($live ? 'Mobile money · Zamtel' : 'Mobile money', $trace['intent']['paymentMethodLabel']);
+        $this->assertNull($trace['intent']['selectedNetwork']);
         $trace['invoice'] = $this->getJson('/api/v1/invoices/'.$bill->id)->assertOk()->assertJsonPath('data.status', 'paid')->json('data');
         $this->fund($this->terms('agent',['mode'=>'fixed','fee'=>500,'commission_bps'=>1000]),1000);
         $this->terms('driver',['mode'=>'exempt','engagement'=>'internal','minimum'=>0,'commission'=>250]);
@@ -1069,6 +1073,68 @@ class MobileOperationsTest extends TestCase
         $this->send('agent','GET','wallet')->assertJsonPath('data.reservedMinor',0)->assertJsonPath('data.availableMinor',100)
             ->assertJsonPath('data.pendingCommissionMinor',250);
         $this->assertDatabaseCount('operator_entries',3);
+    }
+
+    public function test_mobile_money_network_selection_is_distinct_from_confirmed_collection(): void
+    {
+        $this->withToken($this->tokens['customer'])->withHeader('X-CSRF-Token', $this->csrf);
+        $bill = \App\Models\Transxn::create(['shipment_id' => $this->shipment->id, 'receipt_number' => 'NET-1',
+            'total' => 100, 'currency' => 'ZMW', 'status' => 'pending']);
+        $this->configureLiveCollections();
+        $path = '/api/v1/payments/intents';
+        $input = ['invoiceId' => $bill->id, 'method' => 'mobile-money', 'phone' => '+260977000000',
+            'idempotencyKey' => (string) \Illuminate\Support\Str::uuid()];
+        Http::fake(fn ($request) => Http::response(['referenceId' => $request['referenceId'],
+            'status' => 'Successful', 'type' => 'Collection', 'amount' => '100.00', 'currency' => 'ZMW',
+            'paymentType' => 'AirtelMoney']));
+        $this->getJson("/api/v1/payments/invoices/$bill->id/checkout")->assertOk()
+            ->assertJsonPath('data.mobileMoneyNetworks', ['airtel', 'mtn', 'zamtel']);
+        foreach (['bank', 'Lipila', ['mtn'], ''] as $invalid) {
+            $this->postJson($path, ['network' => $invalid] + $input)->assertUnprocessable();
+        }
+        Http::assertNothingSent();
+        foreach (['MTN', 'mtn'] as $network) {
+            $this->postJson($path, ['network' => $network] + $input)->assertCreated()
+                ->assertJsonPath('data.network', 'mtn')->assertJsonPath('data.selectedNetwork', 'mtn')
+                ->assertJsonPath('data.confirmedNetwork', 'airtel')->assertJsonPath('data.paymentChannel', 'online')
+                ->assertJsonPath('data.paymentMethodLabel', 'Mobile money · Airtel')
+                ->assertJsonPath('data.method', 'mobile-money')->assertJsonPath('data.provider', 'lipila');
+        }
+        $this->postJson($path, ['network' => 'Zamtel'] + $input)->assertUnprocessable();
+        $this->getJson('/api/v1/invoices')->assertOk()->assertJsonPath('data.0.confirmedNetwork', 'airtel');
+        $this->getJson("/api/v1/invoices/$bill->id")->assertOk()->assertJsonPath('data.paymentMethodLabel', 'Mobile money · Airtel');
+        $document = $this->getJson("/api/v1/invoices/$bill->id/receipt-document")->assertOk()
+            ->assertJsonPath('data.mimeType', 'text/html;charset=utf-8')->json('data.content');
+        $this->assertStringContainsString('Mobile money · Airtel', $document);
+        $this->assertStringNotContainsString('Lipila mobile money', $document);
+        $this->assertDatabaseHas('shipment_payment_receipts', ['method_of_payment' => 'Lipila mobile money']);
+        $this->assertDatabaseCount('shipment_payment_receipts', 1);
+        $this->assertCount(1, Http::recorded(fn ($request) => $request->method() === 'POST'));
+    }
+
+    public function test_mobile_money_network_does_not_infer_a_carrier_from_an_offline_method_or_a_phone(): void
+    {
+        $intent = new \Modules\CustomerPortalApi\Models\PortalPaymentIntent([
+            'method' => 'mobile-money', 'provider' => 'lipila', 'status' => 'succeeded',
+            'billing_snapshot' => ['network' => 'mtn'], 'intent_id' => 'sample', 'amount_minor' => 100, 'currency' => 'ZMW']);
+        $service = \Modules\CustomerPortalApi\Services\MobileMoney::class;
+        $event = ['referenceId' => 'sample', 'type' => 'Collection', 'amount' => 1,
+            'currency' => 'ZMW', 'status' => 'Successful', 'paymentType' => 'MTNMoney'];
+        $this->assertSame('mtn', $service::reportedNetwork($intent, $event));
+        foreach (['amount' => 10, 'type' => 'Disbursement', 'currency' => 'USD', 'status' => 'Pending',
+            'referenceId' => 'another', 'paymentType' => 'MobileMoney'] as $key => $value) {
+            $this->assertNull($service::reportedNetwork($intent, [$key => $value] + $event));
+        }
+        $this->assertSame('Mobile money', $service::details($intent)['paymentMethodLabel']);
+        $this->assertNull($service::details($intent)['confirmedNetwork']);
+        $bill = \App\Models\Transxn::create(['shipment_id' => $this->shipment->id, 'total' => 1,
+            'currency' => 'ZMW', 'receipt_number' => 'OFFLINE', 'status' => 'completed']);
+        \App\Models\NwcReceipt::create(['shipment_id' => $this->shipment->id, 'receipt_number' => 'OFFLINE',
+            'method_of_payment' => 'airtel', 'bill_kwacha' => 1, 'payment_currency' => 'ZMW']);
+        $data = $this->withToken($this->tokens['customer'])->getJson('/api/v1/invoices/'.$bill->id)
+            ->assertOk()->assertJsonPath('data.paymentMethod', 'airtel')->json('data');
+        $this->assertArrayNotHasKey('paymentChannel', $data);
+        $this->assertArrayNotHasKey('confirmedNetwork', $data);
     }
 
     public function test_phase_three_customer_wallet_is_read_only_and_checkout_is_price_bound(): void
