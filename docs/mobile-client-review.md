@@ -14,7 +14,7 @@ All three use `feature/mobile-staging-api`. These revisions describe GitHub sour
 
 The replay harness runs each app's recovery service with in-memory device storage and Laravel fixtures for signed and manual pricing. It simulates a lost response after each acceptance, collection, release, receipt, presentation and customer confirmation. The next service instance can inspect the reminder without another POST. Switching accounts hides it. Clearing it requires a checked record and explicit acknowledgement.
 
-Customer now checks the exact owner confirmation using the saved assignment and original revision. A 404 permits a read-only dashboard and shipment proof check. Shipment evidence alone cannot verify an assignment. Both operators support batch activity review, incident reports and authorized return offers. Device acceptance remains open.
+Customer now checks the exact owner confirmation using the saved assignment and original revision. The replay covers the exact response and fallback in batch and single-record checks. A 404 permits a read-only dashboard and shipment proof check. Shipment evidence alone cannot verify an assignment. Both operators support batch activity review, incident reports and authorized return offers. Device acceptance remains open.
 
 ### Local checks across the four repositories
 

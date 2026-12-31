@@ -4,7 +4,7 @@ namespace Modules\Cargo\Http\Controllers;
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Modules\Cargo\Services\Mobile\{Conversation, Dispatch, LocalDeliveryBill};
+use Modules\Cargo\Services\Mobile\{BranchCount, Conversation, Dispatch, LocalDeliveryBill};
 use Modules\CustomerPortalApi\Services\Portal\StagingDeviceGrant;
 use Modules\Users\Services\ImpersonationService;
 use Illuminate\Routing\Controller;
@@ -48,16 +48,19 @@ class DispatchController extends Controller
                 : collect();
             $events = $job ? DB::table('mobile_dispatch_events')->where('assignment_id',$job->id)->orderBy('revision')->get() : [];
             $active = $job && $job->active_shipment && !Dispatch::expired($job);
-            $canOffer = !$active && $cleared && $item->captain && $service->eligible($item)
+            $count = BranchCount::context($request->user(), $item, $job);
+            $countCleared = !$count || !$count['last'] || ($count['last']->state === 'signed'
+                && $count['last']->expected == $count['expected']);
+            $canOffer = $countCleared && !$active && $cleared && $item->captain && $service->eligible($item)
                 && $item->status_id != Shipment::RECIVED_STATUS && Dispatch::eligible()->whereKey($id)->exists();
             $agents = $canOffer ? DB::table('mobile_access_events as g')->join('users as u','u.id','=','g.user_id')
                 ->whereIn('g.id',DB::table('mobile_access_events')->where('app','agent')->selectRaw('MAX(id)')->groupBy('user_id'))
                 ->where('g.branch_id',$item->branch_id)->where('g.granted',true)->where('u.verified',true)
                 ->where('u.id','!=',$item->captain->user_id)->orderBy('u.name')->get(['u.name','u.id']) : [];
             return response()->view('cargo::adminLte.pages.dispatch.mobile',compact('item','booking','bill','canIssue',
-                'chat','threads','incident','ownership','canReviewIncident','cleared','job','events','earnings','active','canOffer','agents'))->header('Cache-Control','private, no-store');
+                'chat','threads','incident','ownership','canReviewIncident','cleared','job','count','events','earnings','active','canOffer','agents'))->header('Cache-Control','private, no-store');
         }
-        $data = $request->validate(['search' => ['nullable', 'string', 'max:100'], 'assignment' => ['nullable', $mobileEnabled ? 'in:all,assigned,unassigned,incidents,late_incidents,support,overdue' : 'in:all,assigned,unassigned']]);
+        $data = $request->validate(['search' => ['nullable', 'string', 'max:100'], 'assignment' => ['nullable', $mobileEnabled ? 'in:all,assigned,unassigned,incidents,late_incidents,support,overdue,handovers' : 'in:all,assigned,unassigned']]);
         $staff = $request->user();
         $top = $branches->isTopAdmin($staff);
         $incidents = null;
@@ -108,6 +111,14 @@ class DispatchController extends Controller
                 if (($data['assignment'] ?? '') === 'assigned') $query->whereNotNull('captain_id')->where('captain_id', '>', 0);
                 if (($data['assignment'] ?? '') === 'unassigned') $query->where(fn ($q) => $q->whereNull('captain_id')->orWhere('captain_id', 0));
             });
+        if ($filter === 'handovers') {
+            abort_unless($canReviewSupport, 403);
+            $queue = BranchCount::queue();
+            if (!$top) $queue->whereIn('s.branch_id', $allowed);
+            $entries->joinSub($queue, 'counts', 'counts.shipment_id', '=', 'shipment_dispatch_entries.shipment_id')
+                ->select('shipment_dispatch_entries.*', 'counts.state as count_state')
+                ->orderByRaw("CASE WHEN counts.state = 'discrepancy' THEN 0 ELSE 1 END")->orderBy('counts.started');
+        }
         if ($incidents && in_array($filter, ['incidents', 'late_incidents'], true)) {
             $deadlines = (clone $incidents)->when($filter === 'late_incidents', fn ($q) => $q->where('i.review_by', '<=', now()))
                 ->select(['a.dispatch_id', 'i.review_by']);
@@ -155,7 +166,7 @@ class DispatchController extends Controller
         abort_unless($service->canManage($request->user(), $shipment), 403);
         if ($request->has('mobile_action')) {
             abort_unless(StagingDeviceGrant::enabled() && !app(ImpersonationService::class)->isActive(),403);
-            $action = $request->validate(['mobile_action'=>'required|in:bill,offer,incident,ownership,conversation'])['mobile_action'];
+            $action = $request->validate(['mobile_action'=>'required|in:bill,offer,incident,ownership,conversation,branch_count'])['mobile_action'];
             if ($action === 'conversation') {
                 $input = $request->validate(['assignment' => 'required|integer|min:1'] + Conversation::rules(true));
                 $receipt = DB::transaction(fn () => app(Conversation::class)->staff(
@@ -163,7 +174,25 @@ class DispatchController extends Controller
                 return redirect()->route('shipments.dispatch.index', ['mobile'=>$shipment->id, 'thread'=>$input['assignment']])
                     ->with('dispatch_message', 'Conversation updated. Receipt '.$receipt['receipt']);
             }
-            if ($action === 'ownership') {
+            if ($action === 'branch_count') {
+                $data = $request->validate([
+                    'assignment'=>'required|integer|min:1', 'version'=>'required|integer|min:0',
+                    'operation'=>'required|in:open,close,accept,sign',
+                    'reference'=>'required|string|max:80', 'counted'=>'required|integer|min:0|max:2147483647',
+                    'rack'=>['required','string','regex:~^[A-Za-z0-9][A-Za-z0-9_./-]{0,39}$~D'],
+                    'shift'=>'required|string|max:50', 'note'=>'nullable|string|max:300',
+                ]);
+                try {
+                    $state = BranchCount::record($request->user(), $shipment->id, $data);
+                } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+                    if ($request->expectsJson() || !in_array($e->getStatusCode(), [409,422], true)) throw $e;
+                    return redirect()->route('shipments.dispatch.index', ['mobile'=>$shipment->id])
+                        ->withErrors(['count'=>$e->getStatusCode() === 409
+                            ? 'The shipment or count changed. Review the current record.'
+                            : 'Check the parcel, shift and count. Include a reason for any discrepancy, recount or sign-off.']);
+                }
+                $message = $state === 'discrepancy' ? 'Discrepancy recorded. Recount before continuing.' : 'Branch count recorded.';
+            } elseif ($action === 'ownership') {
                 $data = $request->validate([
                     'assignment' => 'required|integer|min:1', 'revision' => 'required|integer|min:1',
                     'incident' => 'required|integer|min:1', 'version' => 'required|integer|min:0',
@@ -199,6 +228,7 @@ class DispatchController extends Controller
                 } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
                     if ($request->expectsJson() || $e->getStatusCode() !== 409) throw $e;
                     $message = match ($e->getMessage()) {
+                        'BRANCH_COUNT_PENDING' => 'Finish branch reconciliation before sending a new offer.',
                         'TERMS_REVIEW' => 'An operator needs an approved float plan for this membership.',
                         'FLOAT_REQUIRED' => 'An operator needs more float to accept this job.',
                         'DAILY_CONFIRMATION' => 'An operator must confirm daily access before dispatch.',

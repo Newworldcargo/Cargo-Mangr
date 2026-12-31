@@ -200,9 +200,10 @@ async function verifyRestart(open, id, receipt, status) {
   assert.equal(pending.length, 1);
   assert.equal(pending[0].id, id);
   await assert.rejects(resumed.finish(pending[0], true));
-  const batch = await resumed.checkAll();
-  assert.equal(batch.length, 1);
-  const [review] = batch;
+  const [batch] = await resumed.checkAll();
+  const review = await resumed.check(id);
+  assert.deepEqual({ ...batch.result }, { ...review.result });
+  await assert.rejects(resumed.finish(batch.record, true));
   assert.equal(review.result.status, status);
   const evidence = status === 'shipment_evidence' ? review.result.evidence : review.result;
   assert.equal(evidence.receipt, receipt);
@@ -232,6 +233,7 @@ async function operatorRestart(role, clock, item, trace, step) {
     });
     const { deliveryRecovery } = load(role, 'delivery-recovery.js', {
       require(name) {
+        if (name === './delivery-exceptions') return load(role, 'delivery-exceptions.js');
         if (name === './dispatch') return load(role, 'dispatch.js', { Date: clock });
         assert.equal(name, './delivery-journal');
         return load(role, 'delivery-journal.js');
@@ -247,20 +249,21 @@ async function operatorRestart(role, clock, item, trace, step) {
   assert.equal(writes, 1);
 }
 
-async function customerRestart(trace, proof, deliveryEvidence) {
+async function customerRestart(trace, proof, deliveryEvidence, exact) {
   const SecureStore = deviceStore();
   let writes = 0;
   function open(id = trace.profileId) {
     const client = {
       async get(url) {
         if (url === '/api/v1/profile') return { data: { id } };
+        if (url === '/api/v1/mobile/customer/assignments/' + proof.id + '/confirmation?revision=' + proof.revision) {
+          if (exact) return { data: trace.confirmation };
+          throw Object.assign(Error('Missing'), { options: { status: 404 } });
+        }
         if (url === '/api/v1/mobile/customer/dashboard')
           return { data: writes ? trace.completedDashboard : trace.dashboard };
-        {
-          assert.equal(url, '/api/v1/mobile/customer/assignments/' + proof.id + '/confirmation?revision=' + proof.revision);
-          return { data: trace.confirmation };
-        }
-
+        assert.equal(url, '/api/v1/shipments/' + proof.shipmentId + '/proof-of-delivery');
+        return { data: trace.evidence };
       },
       async post(url, body) {
         assert.equal(url, '/api/v1/mobile/customer/assignments/' + proof.id + '/confirm');
@@ -278,9 +281,9 @@ async function customerRestart(trace, proof, deliveryEvidence) {
     return service(() => false);
   }
   await assert.rejects((await open()).submit(proof, true), /App closed/);
-  await verifyRestart(open, proof.id, trace.receipts[0].receipt, 'confirmed');
+  await verifyRestart(open, proof.id, trace.receipts[0].receipt, exact ? 'confirmed' : 'shipment_evidence');
   assert.equal(writes, 1);
-  console.log('PASS six operator restarts and customer', 'confirmation', 'without repeated writes');
+  console.log('PASS customer recovery without repeated writes', exact ? 'exact receipt' : 'shipment evidence');
 }
 
 async function testDelivery(pricing) {
@@ -406,7 +409,8 @@ async function testDelivery(pricing) {
   const proofUrl = '/api/v1/shipments/' + proof.shipmentId + '/proof-of-delivery';
   calls.push(['get', proofUrl, trace.evidence], ['get', documentUrl, trace.proofDocument], ['get', proofUrl, null]);
   const deliveryEvidence = load('customer', 'delivery-evidence.ts', { apiClient }, 'deliveryEvidence');
-  await customerRestart(trace, proof, deliveryEvidence);
+  await customerRestart(trace, proof, deliveryEvidence, true);
+  await customerRestart(trace, proof, deliveryEvidence, false);
   const files = [];
   const download = load('customer', 'customer-document-export.ts', {
     apiClient, deliveryEvidence, featureFlags: { useLaravelShipments: true },

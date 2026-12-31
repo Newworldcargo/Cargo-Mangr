@@ -13,7 +13,7 @@ FILTER = '|'.join([
     'test_native_booking_enters_staff_review', 'test_mobile_saved_methods_and_operator_contracts',
     'PortalSavedMethodTest', 'test_phase_three_customer_wallet_is_read_only_and_checkout_is_price_bound',
     'test_float_top_up_mismatch_cannot_create_credit', 'test_mobile_conversation_adapter_replay',
-    'test_booking_pin_is_scoped_to_the_active_driver_stop', 'test_incident_review_projection',
+    'test_booking_pin_is_scoped_to_the_active_driver_stop', 'test_incident_review_projection', 'test_branch_count_',
     'test_customer_confirmation_lookup_requires_exact_owned_transition',
 ])
 
@@ -37,8 +37,8 @@ def main():
     for role in clients:
         parser.add_argument('--' + role, type=Path, default=ROOT.parent / ('staging-' + role))
     paths = vars(parser.parse_args())
-    confirmation = paths.pop('integration')
-    if confirmation:
+    integration = paths.pop('integration')
+    if integration:
         overrides = json.loads((ROOT / 'tests/mobile/integration-adapters.json').read_text(encoding='utf8'))
         for role, files in overrides.items():
             clients[role]['files'].update(files)
@@ -54,7 +54,7 @@ def main():
                    CACHE_DRIVER='array', SESSION_DRIVER='array')
         subprocess.run(['php', 'vendor/phpunit/phpunit/phpunit', '--filter', FILTER],
                        cwd=ROOT, env=env, check=True)
-        flags = ['--integration'] if confirmation else []
+        flags = ['--integration'] if integration else []
         subprocess.run(['node', 'tests/mobile/adapters.cjs', str(target), str(fixture), *flags],
                        cwd=ROOT, check=True)
 

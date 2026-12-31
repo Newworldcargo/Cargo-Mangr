@@ -57,6 +57,22 @@ Use **Dispatch → Overdue incidents** for open physical incidents whose origina
 
 Deploy the additive `2026_12_31_000008_mobile_incident_ownership` migration before the new Dispatch code. Preserve this history on rollback. Reconcile open claims with branch managers before reverting to a version that ignores ownership. No mobile build or new mobile request is required.
 
+## OPS-03 · Branch shift handover
+
+This optional pilot covers a single local delivery after the custodian has tendered it and staff have recorded physical branch receipt. It uses **Dispatch → Mobile delivery → Branch handover**. The **Branch handovers** filter lists unfinished counts, discrepancies first. No additional mobile call or migration in the apps is needed.
+
+1. The staff member who received the parcel scans or enters its printed reference, opening shift reference, rack and piece count. Start only when an incoming colleague and a separate supervisor are available. An untouched receipt follows the existing offer process.
+2. That holder counts again at shift close. The parcel remains with the outgoing holder while acceptance is pending. A new mobile offer is blocked from the first count until sign-off.
+3. Different incoming staff verify the same parcel, rack and total with a new shift reference. A matching count transfers responsibility. This is also the new shift's opening count.
+4. An independent supervisor verifies the reference, rack and total again and records a reason. The supervisor must have dispatch access and manage-shipments permission or be a top administrator. Neither shift holder may sign. All actions exclude the assignment's customer, Agent and Driver, including when those people also hold staff roles. Impersonation is blocked.
+5. The signed record permits another handover or the usual checked mobile offer. It never issues an offer automatically.
+
+Expected pieces are the sum of positive whole package quantities. Missing, fractional or changed totals require investigation. A discrepancy needs a note and leaves the holder unchanged. Recount at the same step, explain the correction and verify the rack. Refresh after an interruption or a 409. An older form cannot overwrite a later count. The last 20 entries appear on the current return, with older observations retained in the audit table.
+
+The process covers confirmed mobile returns only. It does not adjust stock levels, payments or legacy international shipment workflows. If the holder becomes unavailable or the shipment record changes mid-count, escalate to branch management. There is no automatic override. Rehearse a short count, wrong rack and stale double submission with three staff accounts on staging.
+
+Apply the additive `2026_12_31_000009_mobile_branch_counts` migration before deploying the service and views. Before rolling back, reconcile all unfinished counts and preserve the audit table. Older versions do not enforce the offer hold.
+
 ## Customer boundaries
 
 Customer support and operator incidents are separate. A Customer support case does not confirm delivery, trigger an automatic hold or change custody. A customer disputing receipt should withhold confirmation and contact support.
