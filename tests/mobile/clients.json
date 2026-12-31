@@ -42,7 +42,8 @@
       "src/infrastructure/laravel/customer-delivery-recovery.ts": "2fff5badf9320c3e9f2b13236d0af1f7bb076f9210e229a23802eee9505e6e14",
       "src/infrastructure/laravel/delivery-journal.ts": "fbc4fed59b8d4d4164f6ca43b3b3a8368aa0893f99590290e5a0688a88477467",
       "src/infrastructure/laravel/delivery-conversations.ts": "af519ffcb8621356f7f0d17e0cceb1ce9ca0bd9480926330e7535758af947a18",
-      "src/infrastructure/laravel/invoice-payment-recovery.ts": "40ebb1208a94b989ce9575a054564bfe0ef2f8ba61afa44f3ff2eacfea93b58c"
+      "src/infrastructure/laravel/invoice-payment-recovery.ts": "40ebb1208a94b989ce9575a054564bfe0ef2f8ba61afa44f3ff2eacfea93b58c",
+      "src/infrastructure/storage/invoice-payment-store.ts": "56b2637b10d4e053e645f13c52d80c0ddeb0ec19098994105174cacf33185fde"
     }
   }
 }

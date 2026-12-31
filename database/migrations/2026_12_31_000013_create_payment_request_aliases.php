@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\Schema;
 return new class extends Migration {
     public function up(): void
     {
-        if (Schema::hasTable('portal_payment_request_aliases')) return;
+        if (Schema::hasTable('customer_portal_payment_request_aliases') || Schema::hasTable('portal_payment_request_aliases')) return;
         Schema::create('portal_payment_request_aliases', function (Blueprint $table) {
             $table->unsignedBigInteger('client_id');
             $table->uuid('request_key');

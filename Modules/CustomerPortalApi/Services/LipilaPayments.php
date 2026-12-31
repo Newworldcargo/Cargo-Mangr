@@ -20,23 +20,13 @@ class LipilaPayments
 
     public function __construct(private LipilaGateway $gateway) {}
 
-    public function byRequest(int $clientId, string $key): ?PortalPaymentIntent
-    {
-        $direct = PortalPaymentIntent::where('client_id', $clientId)->where('request_key', $key)->first();
-        if ($direct) return $direct;
-
-        return PortalPaymentIntent::where('customer_portal_payment_intents.client_id', $clientId)->join('portal_payment_request_aliases as a', 'a.payment_intent_id', '=', 'customer_portal_payment_intents.id')
-            ->where('a.client_id', $clientId)->where('a.request_key', $key)
-            ->first(['customer_portal_payment_intents.*', 'a.request_fingerprint as alias_fingerprint']);
-    }
-
     public function create(Transxn $invoice, int $clientId, array $input, ?int $initiatedBy = null, ?int $reviewedMinor = null): PortalPaymentIntent
     {
         $input = $this->validateInput($input);
         if (!$this->gateway->ready()) throw ValidationException::withMessages(['payment' => 'Online payments are currently unavailable.']);
         $requestKey = $input['idempotencyKey'] ?? null;
         if ($initiatedBy === null && isset($input['restartIntentId'])
-            && !($requestKey && $this->byRequest($clientId, $requestKey))) {
+            && !($requestKey && app(PaymentRequestLookup::class)->find($clientId, $requestKey))) {
             $previous = PortalPaymentIntent::where('intent_id', $input['restartIntentId'])
                 ->where('client_id', $clientId)->where('invoice_id', $invoice->id)->first();
             abort_unless($previous && (int) $invoice->shipment->client_id === $clientId, 404);
@@ -69,11 +59,8 @@ class LipilaPayments
             abort_unless((int) $shipment->client_id === $clientId, 404);
             if ((int) $invoice->shipment_id !== (int) $shipment->id) abort(409, 'The bill changed. Please refresh.');
             if ($requestKey) {
-                $replay = $this->byRequest($clientId, $requestKey);
-                if ($replay) {
-                    if (!hash_equals((string) ($replay->alias_fingerprint ?? $replay->request_fingerprint), $fingerprint)) throw ValidationException::withMessages(['idempotencyKey' => 'This payment request was already used with different details.']);
-                    return $replay;
-                }
+                $replay = app(PaymentRequestLookup::class)->find($clientId, $requestKey, $fingerprint);
+                if ($replay) return $replay;
             }
             $existing = app(PaymentAttemptGuard::class)->unresolved($shipment->id);
             $restarting = isset($input['restartIntentId']);
@@ -92,14 +79,10 @@ class LipilaPayments
                     throw ValidationException::withMessages(['invoiceId' => 'Another payment for this shipment is still being checked. Please contact your branch.']);
                 }
                 if (!$restarting) {
-                    // Client and shipment locks serialize aliases with new collections.
-                    if ($requestKey) {
-                        DB::table('portal_payment_request_aliases')->insert([
-                            'client_id' => $clientId, 'request_key' => $requestKey,
-                            'payment_intent_id' => $existing->id, 'request_fingerprint' => $fingerprint,
-                            'created_at' => now(),
-                        ]);
-                    }
+                    // A second device can submit while the first collection is
+                    // unresolved. Bind its UUID in the same transaction so a
+                    // lost response or a later replay cannot create a new charge.
+                    if ($requestKey) app(PaymentRequestLookup::class)->bindExisting($clientId, $requestKey, $fingerprint, $existing);
                     return $existing;
                 }
             }

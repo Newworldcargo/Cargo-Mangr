@@ -739,10 +739,10 @@ class LipilaPaymentsTest extends TestCase
             $this->getJson($url.$key)->assertOk()->assertJsonPath('data.id', $intent->intent_id);
         }
         $this->getJson($url.\Illuminate\Support\Str::uuid())->assertOk()->assertJsonPath('data', null);
-        $this->getJson($url.'bad')->assertNotFound();
-        $this->getJson('/api/v1/payments/invoices/99999/requests/'.$alias)->assertOk()->assertJsonPath('data', null);
+        $this->getJson($url.'bad')->assertStatus(422);
+        $this->getJson('/api/v1/payments/invoices/99999/requests/'.$alias)->assertNotFound();
         $intent->update(['client_id'=>9999]);
-        $this->getJson($url.$alias)->assertOk()->assertJsonPath('data', null);
+        $this->getJson($url.$alias)->assertStatus(422);
         $this->assertCount(1, Http::recorded(fn ($request) => $request->method() === "POST"));
     }
 
@@ -764,6 +764,90 @@ class LipilaPaymentsTest extends TestCase
         $this->assertSame($intent->id, $service->create($invoice, $invoice->shipment->client_id, $input)->id);
         try { $service->create($invoice, $invoice->shipment->client_id, array_replace($input, ['phone' => '260970000002'])); $this->fail('Changed details must be rejected.'); }
         catch (\Illuminate\Validation\ValidationException $e) { $this->assertArrayHasKey('idempotencyKey', $e->errors()); }
+        Http::assertNothingSent();
+    }
+
+    public function test_legacy_payment_request_bindings_survive_upgrade_and_conflicts_stop_migration(): void
+    {
+        $invoice = $this->invoice();
+        $this->pending();
+        $intent = $this->start($invoice);
+        $legacy = 'portal_payment_request_aliases';
+        if (!\Illuminate\Support\Facades\Schema::hasTable($legacy)) {
+            \Illuminate\Support\Facades\Schema::create($legacy, function ($table) {
+                $table->unsignedBigInteger('client_id');
+                $table->uuid('request_key');
+                $table->unsignedBigInteger('payment_intent_id');
+                $table->char('request_fingerprint', 64);
+                $table->timestamp('created_at');
+            });
+        }
+        $key = (string) \Illuminate\Support\Str::uuid();
+        $binding = ['client_id'=>$intent->client_id, 'request_key'=>$key,
+            'payment_intent_id'=>$intent->id, 'request_fingerprint'=>str_repeat('a',64)];
+        \Illuminate\Support\Facades\DB::table($legacy)->insert($binding + ['created_at'=>now()]);
+        $migration = require database_path('migrations/2026_12_31_000014_reconcile_payment_request_aliases.php');
+        $migration->up();
+        $migration->up();
+        $this->assertDatabaseCount('customer_portal_payment_request_aliases',1);
+        $this->assertDatabaseHas('customer_portal_payment_request_aliases',$binding + ['invoice_id'=>$invoice->id]);
+        $this->getJson("/api/v1/payments/invoices/{$invoice->id}/requests/$key")
+            ->assertOk()->assertJsonPath('data.id',$intent->intent_id);
+        \Illuminate\Support\Facades\DB::table($legacy)->where('request_key',$key)
+            ->update(['request_fingerprint'=>str_repeat('b',64)]);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Payment request history requires reconciliation.');
+        $migration->up();
+    }
+
+    public function test_request_recovery_uses_exact_key_not_the_latest_failed_or_pending_intent(): void
+    {
+        $invoice = $this->invoice(); $this->pending();
+        $service = app(LipilaPayments::class);
+        $client = (int) $invoice->shipment->client_id;
+        $firstKey = (string) \Illuminate\Support\Str::uuid();
+        $secondKey = (string) \Illuminate\Support\Str::uuid();
+        $input = ['method' => 'mobile-money', 'phone' => '260970000001', 'idempotencyKey' => $firstKey];
+        $first = $service->create($invoice, $client, $input);
+        $this->complete($first, ['status' => 'Failed']);
+        Http::swap(new \Illuminate\Http\Client\Factory()); $this->pending();
+        $second = $service->create($invoice, $client, array_replace($input, ['idempotencyKey' => $secondKey]));
+        $url = '/api/v1/payments/invoices/' . $invoice->id . '/requests/';
+        $this->getJson($url . $firstKey)->assertOk()->assertJsonPath('data.id', $first->intent_id)->assertJsonPath('data.status', 'failed');
+        $this->getJson($url . $secondKey)->assertOk()->assertJsonPath('data.id', $second->intent_id);
+        $this->getJson($url . (string) \Illuminate\Support\Str::uuid())->assertOk()->assertJsonPath('data', null);
+        $this->getJson($url . 'not-a-uuid')->assertStatus(422);
+        $otherBill = Transxn::create(['shipment_id' => $invoice->shipment_id, 'receipt_number' => 'REC-OTHER-KEY', 'total' => 100, 'currency' => 'ZMW', 'status' => 'pending']);
+        $this->getJson('/api/v1/payments/invoices/' . $otherBill->id . '/requests/' . $firstKey)->assertOk()->assertJsonPath('data', null);
+        $other = User::create(['name' => 'Other', 'email' => 'other-request-key@example.test', 'password' => bcrypt('test'), 'role' => 4, 'verified' => true]);
+        Client::create(['user_id' => $other->id, 'code' => 2, 'name' => 'Other', 'email' => $other->email, 'responsible_mobile' => '000']);
+        $this->actingAs($other, 'web')->getJson($url . $firstKey)->assertNotFound();
+        $this->actingAs($other, 'web')->getJson($url . (string) \Illuminate\Support\Str::uuid())->assertNotFound();
+        $this->assertCount(1, Http::recorded(fn ($request) => $request->method() === 'POST'));
+    }
+
+    public function test_deduplicated_request_key_remains_bound_after_original_failure(): void
+    {
+        $invoice = $this->invoice(); $this->pending();
+        $service = app(LipilaPayments::class);
+        $client = (int) $invoice->shipment->client_id;
+        $firstKey = (string) \Illuminate\Support\Str::uuid();
+        $aliasKey = (string) \Illuminate\Support\Str::uuid();
+        $input = ['method' => 'mobile-money', 'phone' => '260970000001', 'idempotencyKey' => $firstKey];
+        $first = $service->create($invoice, $client, $input);
+        $aliasInput = array_replace($input, ['idempotencyKey' => $aliasKey]);
+        $this->assertSame($first->id, $service->create($invoice, $client, $aliasInput)->id);
+        $this->assertDatabaseCount('customer_portal_payment_intents', 1);
+        $this->assertDatabaseHas('customer_portal_payment_request_aliases', ['client_id' => $client, 'request_key' => $aliasKey, 'payment_intent_id' => $first->id]);
+        $this->assertCount(1, Http::recorded(fn ($request) => $request->method() === 'POST'));
+        $this->complete($first, ['status' => 'Failed']);
+        Http::swap(new \Illuminate\Http\Client\Factory()); Http::fake();
+        $this->getJson('/api/v1/payments/invoices/' . $invoice->id . '/requests/' . $aliasKey)
+            ->assertOk()->assertJsonPath('data.id', $first->intent_id)->assertJsonPath('data.status', 'failed');
+        $this->assertSame($first->id, $service->create($invoice, $client, $aliasInput)->id);
+        try { $service->create($invoice, $client, array_replace($aliasInput, ['phone' => '260970000002'])); $this->fail('Changed alias details must be rejected.'); }
+        catch (\Illuminate\Validation\ValidationException $e) { $this->assertArrayHasKey('idempotencyKey', $e->errors()); }
+        $this->assertDatabaseCount('customer_portal_payment_intents', 1);
         Http::assertNothingSent();
     }
 

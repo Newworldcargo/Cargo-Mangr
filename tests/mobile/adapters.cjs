@@ -329,7 +329,7 @@ async function testDelivery(pricing) {
     return { data };
   };
   const apiClient = { get: transport('get'), post: transport('post'), patch: transport('patch') };
-  const billing = load('customer', 'laravel-billing-actions-adapter.ts',
+  const openBilling = () => load('customer', 'laravel-billing-actions-adapter.ts',
     { apiClient, invoicePaymentStore, mobileEnv: { apiBaseUrl: 'https://test.invalid' },
       createInvoicePaymentRecovery: load('customer', 'invoice-payment-recovery.ts', {}, 'createInvoicePaymentRecovery'),
     }, 'laravelBillingActionsRepository');
@@ -338,8 +338,10 @@ async function testDelivery(pricing) {
     invoice: { id: String(trace.id), amount: { amount: trace.invoice.total.amountMinor / 100, currencyCode: 'ZMW' } },
     requestId: trace.payment.idempotencyKey, session: { accountId: '1' },
   };
-  assert.equal((await billing.confirmInvoicePayment(input)).state, 'delayed');
-  assert.equal((await billing.confirmInvoicePayment({ ...input, checkOnly: true })).state, 'confirmed');
+  assert.equal((await openBilling().confirmInvoicePayment(input)).state, 'delayed');
+  assert.equal(JSON.parse(savedMarker).requestId, input.requestId);
+  assert.equal((await openBilling().confirmInvoicePayment({ ...input, checkOnly: true })).state, 'confirmed');
+  assert.equal(savedMarker, null);
 
   const clock = class extends Date { static now() { return trace.clock; } };
   assert.equal(trace.steps.length, 6);

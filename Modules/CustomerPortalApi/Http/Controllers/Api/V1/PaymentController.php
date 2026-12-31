@@ -16,6 +16,7 @@ use Modules\CustomerPortalApi\Http\Resources\PortalPaymentIntentResource;
 use Modules\CustomerPortalApi\Models\PortalPaymentIntent;
 use Modules\CustomerPortalApi\Services\LipilaGateway;
 use Modules\CustomerPortalApi\Services\LipilaPayments;
+use Modules\CustomerPortalApi\Services\PaymentRequestLookup;
 
 class PaymentController extends PortalController
 {
@@ -203,21 +204,27 @@ class PaymentController extends PortalController
         return $this->success($request, (new PortalPaymentIntentResource($model))->resolve($request));
     }
 
-    public function requestIntent(Request $request, $invoice, $requestKey)
-    {
-        abort_unless(Str::isUuid($requestKey), 404);
-        $client = $this->customerContext->requireClient();
-        $model = app(LipilaPayments::class)->byRequest($client->id, $requestKey);
-        if (!$model || (string) $model->invoice_id !== $invoice) return $this->success($request, null);
-
-        return $this->showIntent($request, $model->intent_id);
-    }
-
     public function latestIntent(Request $request, $invoice)
     {
         $model = PortalPaymentIntent::where('invoice_id', $invoice)
             ->where('client_id', $this->customerContext->requireClient()->id)->latest('id')->first();
         if (!$model) return $this->success($request, null);
+        return $this->showIntent($request, $model->intent_id);
+    }
+
+    // Read-only recovery by the exact client-generated UUID. A missing
+    // request does not prove a timed-out POST will never arrive.
+    public function requestIntent(Request $request, $invoice, string $requestKey)
+    {
+        $client = $this->customerContext->requireClient();
+        if (!Transxn::whereKey($invoice)->whereHas('shipment', fn ($query) => $query->where('client_id', $client->id))->exists()) {
+            return $this->problem($request, 'NOT_FOUND', 'Invoice not found.', 404);
+        }
+        if (!Str::isUuid($requestKey)) return $this->problem($request, 'VALIDATION_FAILED', 'Invalid payment request.', 422);
+        $model = app(PaymentRequestLookup::class)->find((int) $client->id, $requestKey);
+        if (!$model || (string) $model->invoice_id !== (string) $invoice) {
+            return $this->success($request, null);
+        }
         return $this->showIntent($request, $model->intent_id);
     }
 

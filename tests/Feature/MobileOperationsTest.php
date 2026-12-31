@@ -571,6 +571,7 @@ class MobileOperationsTest extends TestCase
         }
         $trace['intent'] = $this->getJson($base.'/requests/'.$trace['payment']['idempotencyKey'])
             ->assertOk()->assertJsonPath('data.status', 'succeeded')->json('data');
+        $this->assertSame($created->json('data.id'), $trace['intent']['id']);
         $this->getJson($base.'/intent')->assertOk()->assertJsonPath('data.id', $trace['intent']['id']);
         $this->assertSame($live ? 'zamtel' : null, $trace['intent']['confirmedNetwork']);
         $this->assertSame($live ? 'Mobile money · Zamtel' : 'Mobile money', $trace['intent']['paymentMethodLabel']);
@@ -2230,6 +2231,8 @@ class MobileOperationsTest extends TestCase
         $this->postJson($url, ['idempotencyKey'=>$alias] + $input, ['Idempotency-Key'=>$alias])
             ->assertCreated()->assertJsonPath('data.id', $id);
         $exact = '/api/v1/payments/invoices/'.$bill->id.'/requests/'.$alias;
+        $requestStatus = '/api/v1/payments/invoices/'.$bill->id.'/requests/'.$input['idempotencyKey'];
+        $this->getJson($requestStatus)->assertOk()->assertJsonPath('data.id',$id)->assertJsonPath('data.status','processing');
         $resolved = $this->getJson($exact)->assertOk()->assertJsonPath('data.id', $id)->json('data');
         if ($path = getenv('NWC_MOBILE_FIXTURES')) {
             file_put_contents($path.'.intent', json_encode($resolved, JSON_THROW_ON_ERROR));
@@ -2240,6 +2243,7 @@ class MobileOperationsTest extends TestCase
         $this->getJson($url.'/'.$id)->assertOk()->assertJsonPath('data.status','succeeded');
         $this->getJson($latest)->assertOk()->assertJsonPath('data.status','succeeded');
         $this->getJson($exact)->assertOk()->assertJsonPath('data.status','succeeded');
+        $this->getJson($requestStatus)->assertOk()->assertJsonPath('data.id',$id)->assertJsonPath('data.status','succeeded');
         $this->getJson('/api/v1/invoices/'.$bill->id)->assertOk()->assertJsonPath('data.status','paid');
         $this->getJson($receipt)->assertOk()->assertSee('105.00');
         $this->assertDatabaseCount('shipment_payment_receipts',1);
