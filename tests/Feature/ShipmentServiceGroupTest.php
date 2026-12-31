@@ -86,11 +86,11 @@ class ShipmentServiceGroupTest extends TestCase
         $id = $this->payment('LOCAL-ONE', 'local');
         foreach (['cash_payment' => 30, 'airtel' => 70] as $method => $amount) {
             DB::table('shipment_payment_receipts')->insert(['shipment_id' => $id,
-                'method_of_payment' => $method, 'currency' => 'ZMW', 'amount' => $amount, 'refunded' => false]);
+                'receipt_number' => 'LOCAL-ONE-'.$method, 'status' => 'active', 'method_of_payment' => $method, 'currency' => 'ZMW', 'amount' => $amount, 'refunded' => false]);
         }
         $this->payment('LEGACY-ONE', null, 'sea');
         Transxn::where('shipment_id', $id)->update(['created_at' => now()->subMinute(), 'refunded_at' => now(), 'refunded_amount' => 10]);
-        $filters = ['shipment_service' => 'local'];
+        $filters = ['shipment_service' => 'local', 'payment_channel' => 'offline'];
         $service = app(NwcReportService::class);
         $staff = User::create(['name' => 'Staff', 'email' => 'staff-service@example.test',
             'password' => bcrypt('test'), 'role' => User::STAFF]);
@@ -100,17 +100,23 @@ class ShipmentServiceGroupTest extends TestCase
         $summary = $service->summarize($rows, now(), now());
         $this->assertSame(1, $summary['service_totals']['local']['rows']);
         $this->assertEquals(100, $summary['service_totals']['local']['bill_kwacha']);
+        $this->assertSame(1, $summary['channel_totals']['offline']['rows']);
+        $this->assertEquals(100, $summary['channel_totals']['offline']['bill_kwacha']);
         Storage::fake('local');
         $export = $service->generateExcel($rows, $summary);
         $sheet = IOFactory::load(Storage::disk('local')->path($export['path']))->getActiveSheet();
         $this->assertSame('Local delivery', $sheet->getCell('T2')->getValue());
+        $this->assertSame('Offline', $sheet->getCell('U2')->getValue());
+        $this->assertCount(0, $service->getReportData(['payment_channel' => 'online'], $admin));
         $this->get(route('reports.nwc.index', $filters))->assertOk()->assertSee('LOCAL-ONE')->assertDontSee('LEGACY-ONE')
-            ->assertSee('shipment_service=local');
+            ->assertSee('shipment_service=local')->assertSee('payment_channel=offline');
         $this->get(route('transxn.index', $filters))->assertOk()->assertSee('LOCAL-ONE')->assertDontSee('LEGACY-ONE')
             ->assertViewHas('refundedTotals', fn ($totals) => $totals['todate'] > 0);
         $this->get(route('transxn.index', ['shipment_service' => 'international']))->assertOk()
             ->assertSee('LEGACY-ONE')->assertDontSee('LOCAL-ONE')
             ->assertViewHas('refundedTotals', fn ($totals) => $totals['todate'] == 0);
+        $this->getJson(route('reports.nwc.index', ['payment_channel' => 'airtel']))->assertStatus(422);
+        $this->getJson(route('transxn.index', ['reconciliation' => 'bad']))->assertStatus(422);
         $this->getJson(route('reports.nwc.index', ['shipment_service' => 'invalid']))->assertStatus(422);
     }
 }

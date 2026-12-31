@@ -28,18 +28,40 @@ $client = 4;
 <div class="d-flex justify-content-end mb-4">
     @include('adminLte.components.operational-scope-filter', [
         'scopeFilterAction' => route('transxn.index'),
-        'scopeFilterClearUrl' => route('transxn.index', ['shipment_service' => $shipmentService]),
-        'scopeFilterHidden' => ['shipment_service' => $shipmentService],
+        'scopeFilterClearUrl' => route('transxn.index', ['shipment_service' => $shipmentService, 'payment_channel' => $channel, 'reconciliation' => $check]),
+        'scopeFilterHidden' => ['shipment_service' => $shipmentService, 'payment_channel' => $channel, 'reconciliation' => $check],
         'scopeFilterSelfLabel' => 'Only my transactions',
     ])
 </div>
-<nav class="d-flex flex-wrap gap-2 mb-4" aria-label="Shipment service">
-    @foreach(['' => 'All services'] + \App\Services\ShipmentServiceGroup::LABELS as $key => $label)
-        <a href="{{ route('transxn.index', request()->only(['branch_id', 'user_id', 'scope']) + ['shipment_service' => $key ?: null]) }}"
-           class="btn btn-sm {{ ($shipmentService ?? '') === $key ? 'btn-primary' : 'btn-light' }}"
-           @if(($shipmentService ?? '') === $key) aria-current="page" @endif>{{ $label }}</a>
+<form method="get" action="{{ route('transxn.index') }}" class="d-flex flex-wrap gap-3 align-items-end mb-4">
+    @foreach(request()->only(['branch_id', 'user_id', 'scope']) as $field => $value)
+        @if(is_scalar($value))
+            <input type="hidden" name="{{ $field }}" value="{{ $value }}">
+        @endif
     @endforeach
-</nav>
+    @foreach([
+        ['shipment_service', 'Shipment service', 'All services', \App\Services\ShipmentServiceGroup::LABELS, $shipmentService],
+        ['payment_channel', 'Payment channel', 'All channels', \App\Services\PaymentReconciliation::CHANNELS, $channel],
+        ['reconciliation', 'Reconciliation', 'All transactions', \App\Services\PaymentReconciliation::CHECKS, $check],
+    ] as [$field, $title, $all, $options, $current])
+        <label class="mb-0">
+            <small class="d-block text-muted mb-1">{{ $title }}</small>
+            <select class="form-select form-select-sm" name="{{ $field }}">
+                <option value="">{{ $all }}</option>
+                @foreach($options as $key => $label)
+                    <option value="{{ $key }}" {{ $current === $key ? 'selected' : '' }}>{{ $label }}</option>
+                @endforeach
+            </select>
+        </label>
+    @endforeach
+    <button class="btn btn-sm btn-primary" type="submit">Apply</button>
+    @if($shipmentService || $channel || $check)
+        <a class="btn btn-sm btn-light" href="{{ route('transxn.index', request()->only(['branch_id','user_id','scope'])) }}">Clear filters</a>
+    @endif
+</form>
+@if($check)
+    <p class="small text-muted mb-3">Totals cover settled payments and refunds on matching invoices. Each Lipila attempt appears in the receipt history.</p>
+@endif
 <!-- Transaction Summary Cards -->
 <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4 mb-6">
     @can('view-total-to-date-transactions')
@@ -135,7 +157,29 @@ $client = 4;
                 <tr>
                     <td class="px-4 py-2">{{ $index + 1 }}</td>
                     <td class="px-4 py-2 font-medium text-gray-800">{{ $txn->id }}</td>
-                    <td class="px-4 py-2 font-medium text-gray-800">{{ $txn->receipt_number }}</td>
+                    <td class="px-4 py-2 font-medium text-gray-800">{{ $txn->receipt_number }}
+                        <small class="block text-gray-500">{{ \App\Services\PaymentReconciliation::CHANNELS[$txn->payment_channel] }}</small>
+                        @if(isset($attempts[$txn->id]))
+                            @if($attempts[$txn->id]->contains('status', 'Needs review'))
+                                <small class="block text-red-700">Review before taking payment</small>
+                            @elseif($attempts[$txn->id]->contains('status', 'Pending'))
+                                <small class="block text-yellow-700">Awaiting confirmation</small>
+                            @endif
+                            <details class="mt-1 text-xs">
+                                <summary class="cursor-pointer text-blue-700">Lipila history ({{ $attempts[$txn->id]->count() }})</summary>
+                                @foreach($attempts[$txn->id] as $attempt)
+                                    <div class="border-top py-2">
+                                        <strong>{{ $attempt['status'] }}</strong> · {{ $attempt['method'] }} · {{ $attempt['amount'] }}
+                                        <div>{{ $attempt['created'] }}</div>
+                                        <div class="text-break">{{ $attempt['reference'] }}</div>
+                                        @if($attempt['checked'])<div>Last checked {{ $attempt['checked'] }}</div>@endif
+                                        @if($attempt['cash_override'])<div>Cash override authorized</div>@endif
+                                        @if($attempt['superseded'])<div>Replaced by a later attempt</div>@endif
+                                    </div>
+                                @endforeach
+                            </details>
+                        @endif
+                    </td>
                     <td class="px-4 py-2 font-medium text-gray-800">{{ $txn->shipment?->code }}
                         <small class="block text-gray-500">{{ \App\Services\ShipmentServiceGroup::LABELS[$txn->shipment_service] }}</small>
                     </td>
@@ -156,7 +200,8 @@ $client = 4;
                         @elseif($txn->isCompleted())
                             <span class="text-xs px-2 py-1 rounded-full bg-green-100 text-green-700">Completed</span>
                         @else
-                            <span class="text-xs px-2 py-1 rounded-full bg-gray-100 text-gray-700">{{ ucfirst($txn->status) }}</span>
+                            <span class="text-xs px-2 py-1 rounded-full bg-gray-100 text-gray-700">{{ ucfirst(str_replace('_', ' ', $txn->status)) }}</span>
+                            @if($txn->shipment?->paid)<small class="block text-gray-500">Shipment paid</small>@endif
                         @endif
                     </td>
                     <td class="px-4 py-2">{{ $txn->created_at->format('d M Y') }}</td>

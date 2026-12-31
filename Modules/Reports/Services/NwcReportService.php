@@ -2,6 +2,7 @@
 
 namespace Modules\Reports\Services;
 
+use App\Services\PaymentReconciliation;
 use App\Services\ShipmentServiceGroup;
 use App\Models\Transxn;
 use App\Models\User;
@@ -62,7 +63,8 @@ class NwcReportService
 
         $groups = new ShipmentServiceGroup();
         $groups->filter($transactions, $filters['shipment_service'] ?? null);
-        $groups->withGroup($transactions);
+        PaymentReconciliation::filter($transactions, $filters['payment_channel'] ?? null);
+        PaymentReconciliation::withChannel($groups->withGroup($transactions));
 
         if ($viewer) {
             $this->transactionScope->apply($transactions, $viewer);
@@ -163,6 +165,7 @@ class NwcReportService
 
                 $results->push([
                     'shipment_service' => $transaction->shipment_service,
+                    'payment_channel' => $transaction->payment_channel,
                     'date' => $transaction->created_at ?? now(),
                     'receipt_number' => $transaction->receipt_number,
                     'hawb_number' => optional($shipment)->code,
@@ -231,6 +234,7 @@ class NwcReportService
 
                 $results->push([
                     'shipment_service' => $transaction->shipment_service,
+                    'payment_channel' => $transaction->payment_channel,
                     'date' => $transaction->created_at ?? now(),
                     'receipt_number' => $transaction->receipt_number,
                     'hawb_number' => optional($shipment)->code,
@@ -397,14 +401,18 @@ class NwcReportService
      */
     public function summarize(Collection $rows, Carbon $start, Carbon $end): array
     {
+        $subtotals = fn (string $field, string $fallback) => $rows
+            ->groupBy(fn ($row) => $row[$field] ?? $fallback)
+            ->map(fn ($group) => [
+                'rows' => $group->count(),
+                'bill_kwacha' => $group->sum('bill_kwacha'),
+                'bill_usd' => $group->sum('bill_usd'),
+            ])->all();
+
         $totals = [
             'total_rows' => $rows->count(),
-            'service_totals' => $rows->groupBy(fn ($row) => $row['shipment_service'] ?? 'unclassified')
-                ->map(fn ($group) => [
-                    'rows' => $group->count(),
-                    'bill_kwacha' => $group->sum('bill_kwacha'),
-                    'bill_usd' => $group->sum('bill_usd'),
-                ])->all(),
+            'service_totals' => $subtotals('shipment_service', 'unclassified'),
+            'channel_totals' => $subtotals('payment_channel', 'unverified'),
             'total_rate' => $rows->filter(fn ($row) => $row['rate'] !== null)->sum('rate'),
             'total_bill_usd' => $rows->filter(fn ($row) => $row['bill_usd'] !== null)->sum('bill_usd'),
             'total_bill_kwacha' => $rows->filter(fn ($row) => $row['bill_kwacha'] !== null)->sum('bill_kwacha'),
@@ -469,6 +477,7 @@ class NwcReportService
             'R1' => 'Other',
             'S1' => 'Collection Branch',
             'T1' => 'Shipment service',
+            'U1' => 'Payment channel',
         ];
 
         foreach ($headers as $cell => $value) {
@@ -497,6 +506,7 @@ class NwcReportService
             $sheet->setCellValue("R{$rowPointer}", $row['other_payment']);
             $sheet->setCellValue("S{$rowPointer}", $row['collection_branch_name'] ?? 'Legacy / unassigned');
             $sheet->setCellValue("T{$rowPointer}", ShipmentServiceGroup::LABELS[$row['shipment_service'] ?? 'unclassified']);
+            $sheet->setCellValue("U{$rowPointer}", PaymentReconciliation::CHANNELS[$row['payment_channel'] ?? 'unverified']);
             $rowPointer++;
         }
 
@@ -518,7 +528,7 @@ class NwcReportService
         $sheet->setCellValue("F" . ($summaryStartRow + 1), $summary['average_rate']);
 
         $sheet->setAutoFilter($sheet->calculateWorksheetDimension());
-        foreach (range('A', 'T') as $columnID) {
+        foreach (range('A', 'U') as $columnID) {
             $sheet->getColumnDimension($columnID)->setAutoSize(true);
         }
 

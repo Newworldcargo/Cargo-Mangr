@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\PaymentReconciliation;
 use App\Services\ShipmentServiceGroup;
 use Illuminate\Http\Request;
 use App\Models\Transxn;
@@ -72,9 +73,15 @@ class TransxnController extends Controller
 
         $groups = new ShipmentServiceGroup();
         $shipmentService = ShipmentServiceGroup::fromRequest($request);
-        $scopeQuery = fn ($query) => $groups->filter(
-            $this->applyGlobalScope($this->transactionScope->apply($query, $viewer), $selectedScope),
-            $shipmentService
+        $channel = PaymentReconciliation::channel($request);
+        $check = PaymentReconciliation::check($request);
+        $scopeQuery = fn ($query) => PaymentReconciliation::filter(
+            $groups->filter(
+                $this->applyGlobalScope($this->transactionScope->apply($query, $viewer), $selectedScope),
+                $shipmentService
+            ),
+            $channel,
+            $check
         );
 
         $periods = [
@@ -98,7 +105,8 @@ class TransxnController extends Controller
         ))
             ->orderBy('created_at', 'desc')
             ->limit(500);
-        $transactions = $listingQuery->get();
+        $transactions = PaymentReconciliation::withChannel($listingQuery)->get();
+        $attempts = PaymentReconciliation::history($transactions);
 
         foreach ($transactions as $t) {
             $displayCurrency = $t->currency ?: $branchCurrency;
@@ -114,7 +122,7 @@ class TransxnController extends Controller
 
         $adminTheme = env('ADMIN_THEME', 'adminLte');
 
-        return view('cargo::' . $adminTheme . '.pages.transxns.index', compact('transactions', 'totals', 'refundedTotals', 'branchCurrency', 'scopeOptions', 'selectedScope', 'shipmentService'));
+        return view('cargo::' . $adminTheme . '.pages.transxns.index', compact('transactions', 'totals', 'refundedTotals', 'branchCurrency', 'scopeOptions', 'selectedScope', 'shipmentService', 'channel', 'check', 'attempts'));
     }
 
     private function applyGlobalScope($query, array $scope)

@@ -13,6 +13,7 @@
             'method' => null,
             'cargo_type' => null,
             'shipment_service' => null,
+            'payment_channel' => null,
             'hawb_number' => null,
             'date' => null,
             'bill_order' => null,
@@ -34,6 +35,7 @@
             'method' => $filters['method'],
             'cargo_type' => $filters['cargo_type'],
             'shipment_service' => $filters['shipment_service'],
+            'payment_channel' => $filters['payment_channel'],
             'hawb_number' => $filters['hawb_number'],
             'date' => $filters['date'],
             'bill_order' => $filters['bill_order'],
@@ -69,7 +71,7 @@
                 'scopeFilterAction' => route('reports.nwc.index'),
                 'scopeFilterClearUrl' => route('reports.nwc.index', request()->except(['branch_id', 'user_id', 'scope'])),
                 'scopeFilterSelfLabel' => 'Only my transactions',
-                'scopeFilterHidden' => collect(['start_date', 'end_date', 'cashier', 'method', 'cargo_type', 'shipment_service', 'hawb_number', 'date', 'bill_order'])
+                'scopeFilterHidden' => collect(['start_date', 'end_date', 'cashier', 'method', 'cargo_type', 'shipment_service', 'payment_channel', 'hawb_number', 'date', 'bill_order'])
                     ->mapWithKeys(fn ($field) => [$field => $filters[$field]])->all(),
             ])
         </div>
@@ -233,6 +235,17 @@
                                 </select>
                             </div>
                             <div class="col-lg-2 col-md-3 col-sm-6">
+                                <label for="payment_channel" class="form-label fw-semibold text-muted small">Payment channel</label>
+                                <select id="payment_channel" name="payment_channel" class="form-select form-select-sm border-0 bg-light">
+                                    <option value="">All channels</option>
+                                    @foreach(\App\Services\PaymentReconciliation::CHANNELS as $key => $label)
+                                        @if($key !== 'none')
+                                            <option value="{{ $key }}" {{ $filters['payment_channel'] === $key ? 'selected' : '' }}>{{ $label }}</option>
+                                        @endif
+                                    @endforeach
+                                </select>
+                            </div>
+                            <div class="col-lg-2 col-md-3 col-sm-6">
                                 <label for="shipment_service" class="form-label fw-semibold text-muted small">Shipment service</label>
                                 <select id="shipment_service" name="shipment_service" class="form-select form-select-sm border-0 bg-light">
                                     <option value="">All services</option>
@@ -296,15 +309,21 @@
                 <div class="d-flex justify-content-between align-items-center mb-3">
                     <div>
                         <h5 class="card-title mb-1">Report Details</h5>
-                        @foreach(\App\Services\ShipmentServiceGroup::LABELS as $key => $label)
-                            @if(isset($summary['service_totals'][$key]))
-                                @php $subtotal = $summary['service_totals'][$key]; @endphp
-                                <div class="small text-muted">
-                                    <strong>{{ $label }}</strong> · {{ number_format($subtotal['rows']) }} {{ Str::plural('shipment', $subtotal['rows']) }}
-                                    · ZMW {{ number_format($subtotal['bill_kwacha'], 2) }} / USD {{ number_format($subtotal['bill_usd'], 2) }}
+                        <div class="d-flex flex-wrap gap-3">
+                            @foreach(['service_totals' => \App\Services\ShipmentServiceGroup::LABELS, 'channel_totals' => \App\Services\PaymentReconciliation::CHANNELS] as $group => $labels)
+                                <div>
+                                    @foreach($labels as $key => $label)
+                                        @if(isset($summary[$group][$key]))
+                                            @php $subtotal = $summary[$group][$key]; @endphp
+                                            <div class="small text-muted">
+                                                <strong>{{ $label }}</strong> · {{ number_format($subtotal['rows']) }} {{ Str::plural('shipment', $subtotal['rows']) }}
+                                                · ZMW {{ number_format($subtotal['bill_kwacha'], 2) }} / USD {{ number_format($subtotal['bill_usd'], 2) }}
+                                            </div>
+                                        @endif
+                                    @endforeach
                                 </div>
-                            @endif
-                        @endforeach
+                            @endforeach
+                        </div>
                         @if($filters['cashier'] || $filters['method'] || $filters['cargo_type'])
                             <div class="small text-muted">
                                 @if($filters['cashier'])
@@ -343,7 +362,7 @@
                     <div id="shareEmailForm" class="collapse mb-3">
                         <form class="row g-2 align-items-end" method="POST" action="{{ route('reports.nwc.share-email') }}">
                             @csrf
-                            @foreach(['start_date', 'end_date', 'cashier', 'method', 'cargo_type', 'shipment_service', 'hawb_number', 'date', 'bill_order', 'branch_id', 'user_id'] as $hiddenField)
+                            @foreach(['start_date', 'end_date', 'cashier', 'method', 'cargo_type', 'shipment_service', 'payment_channel', 'hawb_number', 'date', 'bill_order', 'branch_id', 'user_id'] as $hiddenField)
                                 <input type="hidden" name="{{ $hiddenField }}" value="{{ $filters[$hiddenField] }}">
                             @endforeach
                             @if(request('scope') === 'self')<input type="hidden" name="scope" value="self">@endif
@@ -364,7 +383,7 @@
                     <div id="shareWhatsappForm" class="collapse mb-3">
                         <form class="row g-2 align-items-end" method="POST" action="{{ route('reports.nwc.share-whatsapp') }}">
                             @csrf
-                            @foreach(['start_date', 'end_date', 'cashier', 'method', 'cargo_type', 'shipment_service', 'hawb_number', 'date', 'bill_order', 'branch_id', 'user_id'] as $hiddenField)
+                            @foreach(['start_date', 'end_date', 'cashier', 'method', 'cargo_type', 'shipment_service', 'payment_channel', 'hawb_number', 'date', 'bill_order', 'branch_id', 'user_id'] as $hiddenField)
                                 <input type="hidden" name="{{ $hiddenField }}" value="{{ $filters[$hiddenField] }}">
                             @endforeach
                             @if(request('scope') === 'self')<input type="hidden" name="scope" value="self">@endif
@@ -419,7 +438,9 @@
                                 <td>{{ $row['rate'] !== null ? number_format($row['rate'], 4) : '—' }}</td>
                                 <td>{{ $row['bill_usd'] !== null ? number_format($row['bill_usd'], 2) : '—' }}</td>
                                 <td>{{ $row['bill_kwacha'] !== null ? number_format($row['bill_kwacha'], 2) : '—' }}</td>
-                                <td>{{ $row['method_of_payment'] }}</td>
+                                <td>{{ $row['method_of_payment'] }}
+                                    <small class="d-block text-muted">{{ \App\Services\PaymentReconciliation::CHANNELS[$row['payment_channel']] }}</small>
+                                </td>
                                 <td>{{ $row['cashier_name'] ?? 'N/A' }}</td>
                                 <td>{{ $row['collection_branch_name'] ?? 'Legacy / unassigned' }}</td>
                                 @php

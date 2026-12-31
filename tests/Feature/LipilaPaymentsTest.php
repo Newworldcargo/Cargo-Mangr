@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Services\PaymentReconciliation;
 use App\Models\User;
 use App\Models\Transxn;
 use App\Models\ShipmentPaymentReceipt;
@@ -580,6 +581,101 @@ class LipilaPaymentsTest extends TestCase
         $this->getJson($url)->assertOk()->assertJsonPath('data.methods', []);
         Transxn::create(['shipment_id' => $invoice->shipment_id, 'receipt_number' => 'REC-NEW', 'total' => 120, 'currency' => 'ZMW', 'status' => 'pending']);
         $this->getJson($url)->assertOk()->assertJsonPath('data.methods', []);
+    }
+
+    public function test_payment_reconciliation_tracks_failure_then_recovery_without_reissuing_a_charge(): void
+    {
+        $invoice = $this->invoice();
+        $this->pending();
+        $first = $this->start($invoice);
+        $matches = fn ($key) => PaymentReconciliation::filter(Transxn::query(), null, $key)->count();
+        $this->assertSame(1, $matches('pending'));
+        $this->assertSame(1, $matches('outstanding'));
+        $this->assertSame(0, $matches('follow_up'));
+        $this->complete($first, ['status' => 'Failed']);
+        $this->assertSame(1, $matches('follow_up'));
+        $this->assertSame(0, ShipmentPaymentReceipt::count());
+
+        Http::swap(new \Illuminate\Http\Client\Factory());
+        $this->pending();
+        $replacement = $this->start($invoice);
+        $this->assertSame(0, $matches('follow_up'));
+        $this->complete($replacement);
+        $this->assertSame(0, $matches('outstanding'));
+        $this->assertSame(0, $matches('follow_up'));
+        $this->assertSame(1, $matches('failed'));
+        $this->assertSame(1, $matches('succeeded'));
+        $this->assertSame(1, PaymentReconciliation::filter(Transxn::query(), 'online')->count());
+        $this->assertSame(0, PaymentReconciliation::filter(Transxn::query(), 'offline')->count());
+        $this->assertSame(1, ShipmentPaymentReceipt::count());
+
+        $admin = User::create(['name' => 'Admin', 'role' => User::ADMIN, 'verified' => true,
+            'email' => 'finance@example.test', 'password' => bcrypt('test')]);
+        \Illuminate\Support\Facades\DB::table('currencies')->where('code', 'USD')->update(['default' => 1]);
+        $this->actingAs($admin);
+        $this->get(route('transxn.index', ['payment_channel' => 'online', 'reconciliation' => 'failed']))
+            ->assertOk()->assertSee('Lipila history (2)')->assertSee($replacement->intent_id)
+            ->assertSee($first->intent_id)->assertDontSee('260972827372');
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => $request->method() === 'GET');
+
+        ShipmentPaymentReceipt::query()->update(['amount' => 90]);
+        $this->assertSame(1, PaymentReconciliation::filter(Transxn::query(), 'unverified')->count());
+        $invoice->shipment->update(['client_id' => 999]);
+        $this->assertSame(0, $matches('failed'));
+        $this->assertTrue(PaymentReconciliation::history(collect([$invoice]))->isEmpty());
+    }
+
+    public function test_payment_reconciliation_handles_mixed_refunded_and_voided_receipts(): void
+    {
+        $invoice = $this->invoice();
+        $this->pending();
+        $intent = $this->start($invoice);
+        $this->complete($intent);
+        $channel = fn () => PaymentReconciliation::withChannel(Transxn::query()->select('transxns.id'))->first()->payment_channel;
+        $extra = ShipmentPaymentReceipt::create(['shipment_id' => $invoice->shipment_id,
+            'method_of_payment' => 'airtel', 'currency' => 'ZMW', 'amount' => 10, 'status' => 'active',
+            'refunded' => false, 'receipt_number' => $invoice->receipt_number.'-2']);
+        $this->assertSame('mixed', $channel());
+        $extra->update(['receipt_number' => 'DIFFERENT']);
+        $this->assertSame('unverified', $channel());
+        $extra->update(['status' => 'voided_duplicate']);
+        $this->assertSame('online', $channel());
+        ShipmentPaymentReceipt::whereKey($intent->fresh()->receipt_id)->update(['refunded' => true]);
+        $invoice->update(['status' => 'refunded']);
+        $this->assertSame('online', $channel());
+        $this->assertSame(1, PaymentReconciliation::filter(Transxn::query(), 'online', 'refund')->count());
+        $invoice->update(['status' => 'voided_duplicate']);
+        $this->assertSame('none', $channel());
+        $this->assertSame(1, PaymentReconciliation::filter(Transxn::query(), null, 'duplicate')->count());
+    }
+
+    public function test_payment_reconciliation_excludes_replaced_invoices_from_follow_up(): void
+    {
+        $invoice = $this->invoice();
+        $this->pending();
+        $this->complete($this->start($invoice), ['status' => 'Failed']);
+        $new = Transxn::create(['shipment_id' => $invoice->shipment_id, 'receipt_number' => 'REVISED',
+            'total' => 120, 'currency' => 'ZMW', 'status' => 'pending']);
+        $this->assertSame([$new->id], PaymentReconciliation::filter(Transxn::query(), null, 'outstanding')->pluck('id')->all());
+        $this->assertSame(0, PaymentReconciliation::filter(Transxn::query(), null, 'follow_up')->count());
+        $this->assertSame(1, PaymentReconciliation::filter(Transxn::query(), null, 'failed')->count());
+    }
+
+    public function test_payment_reconciliation_keeps_cash_separate_from_a_late_online_success(): void
+    {
+        $invoice = $this->invoice();
+        $this->pending();
+        $intent = $this->start($invoice);
+        $intent->update(['cash_override_at' => now()]);
+        ShipmentPaymentReceipt::create(['shipment_id' => $invoice->shipment_id, 'amount' => 100,
+            'receipt_number' => $invoice->receipt_number.'-1', 'status' => 'active', 'refunded' => false,
+            'currency' => 'ZMW', 'method_of_payment' => 'cash_payment']);
+        $invoice->update(['status' => 'completed']);
+        $this->complete($intent);
+        $this->assertSame(1, PaymentReconciliation::filter(Transxn::query(), 'offline', 'review')->count());
+        $this->assertSame(0, PaymentReconciliation::filter(Transxn::query(), 'online')->count());
+        $this->assertSame(1, ShipmentPaymentReceipt::count());
     }
 
     public function test_confirmed_failure_allows_a_new_attempt_but_does_not_create_receipts(): void

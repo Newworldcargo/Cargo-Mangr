@@ -2,6 +2,7 @@
 
 namespace Modules\Reports\Http\Controllers;
 
+use App\Services\PaymentReconciliation;
 use App\Services\ShipmentServiceGroup;
 use App\Http\Controllers\Controller;
 
@@ -35,6 +36,7 @@ class NwcReportController extends Controller
 
         $filters = [
             'shipment_service' => ShipmentServiceGroup::fromRequest($request),
+            'payment_channel' => PaymentReconciliation::channel($request),
             'start_date' => $start->toDateString(),
             'end_date' => $end->toDateString(),
             'cashier' => $request->filled('cashier') ? trim((string) $request->input('cashier')) : null,
@@ -50,6 +52,7 @@ class NwcReportController extends Controller
         $pageRowLimit = 500;
         $baseRows = $this->reportService->getReportData([
             'shipment_service' => $filters['shipment_service'],
+            'payment_channel' => $filters['payment_channel'],
             'start_date' => $filters['start_date'],
             'end_date' => $filters['end_date'],
             'branch_id' => $filters['branch_id'],
@@ -124,6 +127,7 @@ class NwcReportController extends Controller
 
         $filters = [
             'shipment_service' => ShipmentServiceGroup::fromRequest($request),
+            'payment_channel' => PaymentReconciliation::channel($request),
             'start_date' => $start->toDateString(),
             'end_date' => $end->toDateString(),
             'branch_id' => $selectedScope['selectedBranchId'],
@@ -169,6 +173,7 @@ class NwcReportController extends Controller
 
         $filters = [
             'shipment_service' => ShipmentServiceGroup::fromRequest($request),
+            'payment_channel' => PaymentReconciliation::channel($request),
             'start_date' => $start->toDateString(),
             'end_date' => $end->toDateString(),
             'branch_id' => $selectedScope['selectedBranchId'],
@@ -227,6 +232,7 @@ class NwcReportController extends Controller
 
         $filters = [
             'shipment_service' => ShipmentServiceGroup::fromRequest($request),
+            'payment_channel' => PaymentReconciliation::channel($request),
             'start_date' => $start->toDateString(),
             'end_date' => $end->toDateString(),
             'branch_id' => $selectedScope['selectedBranchId'],
