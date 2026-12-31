@@ -797,6 +797,74 @@ class MobileOperationsTest extends TestCase
         $this->assertEquals(Shipment::DELIVERED_STATUS, $s->fresh()->status_id);
     }
 
+    public function test_incident_review_enforces_branch_and_excludes_assignment_participants(): void
+    {
+        $this->acceptedJob();
+        $this->reportIssue('agent', 'pickup_failed', 3)->assertOk();
+        DB::table('mobile_delivery_incidents')->update(['review_by'=>now()->subMinute()]);
+        $queue = route('shipments.dispatch.index', ['assignment'=>'late_incidents']);
+        $store = route('shipments.dispatch.store', $this->shipment->id);
+        $claim = ['mobile_action'=>'ownership', 'assignment'=>$this->id, 'revision'=>4,
+            'incident'=>DB::table('mobile_delivery_incidents')->value('id'), 'operation'=>'claim', 'version'=>0];
+        $group = DB::table('permission_groups')->insertGetId(['name'=>'review-test']);
+        \Spatie\Permission\Models\Permission::firstOrCreate(['name'=>'manage-dispatch', 'guard_name'=>'web'],
+            ['permission_group_id'=>$group]);
+        $staff = User::create(['role'=>User::STAFF, 'verified'=>true, 'name'=>'Other branch',
+            'email'=>'other-branch@example.test', 'password'=>bcrypt('fixture')]);
+        \Modules\Cargo\Entities\Staff::create(['code'=>999, 'user_id'=>$staff->id, 'branch_id'=>9999, 'responsible_mobile'=>'000']);
+        $staff->givePermissionTo('manage-dispatch');
+        $this->actingAs($staff)->get($queue)->assertOk()->assertDontSee('BOX-1')->assertDontSee('1 overdue incident');
+        $this->postJson($store, $claim)->assertForbidden();
+        foreach ([$this->customer, $this->agent, $this->driver] as $participant) {
+            $participant->role = User::ADMIN;
+            $this->actingAs($participant)->postJson($store, $claim)->assertForbidden();
+        }
+        $this->assertDatabaseCount('mobile_incident_ownership', 0);
+    }
+
+    public function test_incident_review_ownership_is_versioned_and_keeps_custody_and_deadline(): void
+    {
+        $this->acceptedJob();
+        $this->reportIssue('agent', 'pickup_failed', 3)->assertOk();
+        $queue = route('shipments.dispatch.index', ['assignment'=>'late_incidents']);
+        $screen = route('shipments.dispatch.index', ['mobile'=>$this->shipment->id]);
+        $store = route('shipments.dispatch.store', $this->shipment->id);
+        $this->actingAs($this->admin)->get($queue)->assertOk()->assertDontSee('BOX-1');
+        DB::table('mobile_delivery_incidents')->update(['review_by'=>now()->subMinute()]);
+        $case = DB::table('mobile_delivery_incidents')->first();
+        $this->get($queue)->assertOk()->assertSee('BOX-1')->assertSee('1 overdue incident')->assertSee('Unclaimed');
+        $this->get($screen)->assertOk()->assertSee('Claim review');
+        $base = ['mobile_action'=>'ownership', 'assignment'=>$this->id, 'revision'=>4, 'incident'=>$case->id];
+        $claim = $base + ['operation'=>'claim', 'version'=>0];
+        $other = User::create(['role'=>1, 'verified'=>true, 'name'=>'Second manager',
+            'email'=>'second@example.test', 'password'=>bcrypt('fixture')]);
+        $this->actingAs($this->driver)->postJson($store, $claim)->assertForbidden();
+        $this->actingAs($this->admin)->postJson($store, $claim)->assertRedirect();
+        $this->get($queue)->assertOk()->assertSee('Yours');
+        $this->get($screen)->assertOk()->assertSee('Release review');
+        $version = DB::table('mobile_incident_ownership')->max('id');
+        $this->actingAs($other)->postJson($store, $claim)->assertStatus(409);
+        $this->get($screen)->assertOk()->assertSee('Take over review')->assertDontSee('Record decision');
+        $this->postJson($store, ['mobile_action'=>'incident', 'assignment'=>$this->id, 'revision'=>4,
+            'decision'=>'reassign', 'note'=>'Stale review'])->assertStatus(409);
+        $takeover = $base + ['operation'=>'takeover', 'version'=>$version];
+        $this->postJson($store, $takeover)->assertUnprocessable();
+        $this->postJson($store, $takeover + ['note'=>'Shift change'])->assertRedirect();
+        $this->get($screen)->assertOk()->assertSee('Shift change')->assertSee('Record decision');
+        $this->decideIssue('reassign', 4)->assertStatus(409);
+        $release = $base + ['operation'=>'release', 'note'=>'End of shift'];
+        $this->actingAs($other)->postJson($store, $release + ['version'=>$version])->assertStatus(409);
+        $this->postJson($store, $release + ['version'=>DB::table('mobile_incident_ownership')->max('id')])->assertRedirect();
+        $this->get($queue)->assertOk()->assertSee('Unclaimed');
+        $this->assertDatabaseCount('mobile_incident_ownership', 3);
+        $this->assertDatabaseHas('mobile_assignments', ['id'=>$this->id, 'revision'=>4, 'state'=>'assigned']);
+        $this->assertDatabaseHas('mobile_delivery_incidents', ['id'=>$case->id, 'review_by'=>$case->review_by, 'status'=>'review']);
+        $this->assertDatabaseMissing('mobile_dispatch_events', ['assignment_id'=>$this->id, 'revision'=>5]);
+        $this->decideIssue('reassign', 4)->assertRedirect();
+        $this->get($queue)->assertOk()->assertDontSee('BOX-1')->assertDontSee('1 overdue incident');
+        $this->postJson($store, $claim)->assertStatus(409);
+    }
+
     public function test_incident_reassignment_requires_staff_and_a_fresh_offer(): void
     {
         $this->acceptedJob();

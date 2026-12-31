@@ -5,6 +5,11 @@
     <div class="d-flex align-items-center justify-content-between mb-4">
         <div class="d-flex align-items-center flex-wrap">
             <h1 class="h4 mb-0">Dispatch</h1>
+            @if($lateIncidents)
+                <a class="btn btn-sm btn-light-warning ml-3" href="{{ route('shipments.dispatch.index', ['assignment'=>'late_incidents']) }}">
+                    {{ $lateIncidents }} overdue {{ $lateIncidents === 1 ? 'incident' : 'incidents' }}
+                </a>
+            @endif
             @if($overdue)
                 <a class="btn btn-sm btn-light-warning ml-3" href="{{ route('shipments.dispatch.index', ['assignment'=>'overdue']) }}">
                     {{ $overdue }} overdue {{ $overdue === 1 ? 'request' : 'requests' }}
@@ -15,11 +20,12 @@
     </div>
     <form method="GET" class="d-flex flex-wrap align-items-end mb-4" style="gap:12px">
         <div><label for="dispatch-search">Shipment or recipient</label><input class="form-control" id="dispatch-search" name="search" value="{{ request('search') }}" maxlength="100" type="search"></div>
-        <div><label for="dispatch-assignment">Driver assignment</label><select class="form-control" id="dispatch-assignment" name="assignment">
+        <div><label for="dispatch-assignment">Dispatch filter</label><select class="form-control" id="dispatch-assignment" name="assignment">
             @foreach(['all' => 'All assignments', 'unassigned' => 'Unassigned', 'assigned' => 'Assigned'] as $value => $label)
                 <option value="{{ $value }}" @selected(request('assignment', 'all') === $value)>{{ $label }}</option>
             @endforeach
             @if($canReviewSupport)
+                <option value="late_incidents" @selected(request('assignment') === 'late_incidents')>Overdue incidents</option>
                 <option value="support" @selected(request('assignment') === 'support')>Open support</option>
                 <option value="overdue" @selected(request('assignment') === 'overdue')>Overdue support</option>
             @endif
@@ -52,6 +58,9 @@
                         @endif
                     </td>
                     <td>@if($mobileEnabled && $service->canManage(auth()->user(), $item))
+                        @if($review = $incidentOwners->get($item->id))
+                            <div class="small mb-1">Review · {{ $review->owner_id ? ($review->owner_id == auth()->id() ? 'Yours' : 'Claimed') : 'Unclaimed' }}</div>
+                        @endif
                         @foreach($reviews->get($item->id, []) as $case)
                             <a class="btn btn-sm btn-light-warning" href="{{ route('shipments.dispatch.index',['mobile'=>$item->id,'thread'=>$case->open_assignment]) }}">
                                 {{ now()->gte($case->review_by) ? 'Overdue support' : 'Support' }} #{{ $case->open_assignment }}

@@ -4,17 +4,52 @@
         <span class="badge badge-warning mb-2">{{ ucfirst(str_replace('_', ' ', $incident->status)) }}</span>
     </div>
     <p>Custody · {{ ucfirst($incident->custodian ?? 'Awaiting collection') }}. Delivery actions are paused.</p>
-    @if($incident->status === 'review')
-        <p>Review by {{ $incident->review_by }} ({{ config('app.timezone') }}).</p>
+    @unless($canReviewIncident)
+        <p class="mb-0">Another dispatch manager must review this incident.</p>
     @else
+    @php($latest = $ownership->first())
+    @php($owner = $latest?->owner_id)
+    @php($mine = $owner == auth()->id())
+    <div class="d-flex flex-wrap justify-content-between mb-3">
+        <span>Reviewer · {{ !$owner ? 'Unclaimed' : ($mine ? 'You' : ($latest->actor_name ?? 'Staff #'.$owner)) }}</span>
+        <span class="{{ now()->gte($incident->review_by) ? 'text-danger' : 'text-muted' }}">Review by {{ $incident->review_by }} ({{ config('app.timezone') }})</span>
+    </div>
+    <form class="mb-3" action="{{ route('shipments.dispatch.store', $item->id) }}" method="POST">
+        @csrf
+        <input type="hidden" name="mobile_action" value="ownership">
+        <input type="hidden" name="assignment" value="{{ $job->id }}">
+        <input type="hidden" name="incident" value="{{ $incident->id }}">
+        <input type="hidden" name="version" value="{{ $latest->id ?? 0 }}">
+        <input type="hidden" name="revision" value="{{ $job->revision }}">
+        @if($owner)
+            <label class="d-block">Reason for changing reviewer
+                <input class="form-control" name="note" minlength="5" maxlength="300" required>
+            </label>
+        @endif
+        <button class="btn btn-sm btn-light-primary" name="operation" value="{{ !$owner ? 'claim' : ($mine ? 'release' : 'takeover') }}">
+            {{ !$owner ? 'Claim review' : ($mine ? 'Release review' : 'Take over review') }}
+        </button>
+    </form>
+    @if($latest)
+        <details class="mb-3">
+            <summary>Recent reviewer changes</summary>
+            @foreach($ownership as $change)
+                <div class="small mt-2">{{ $change->created_at }} · {{ $change->actor_name ?? 'Staff #'.$change->actor_id }} · {{ ucfirst($change->action) }} {{ $change->note }}</div>
+            @endforeach
+        </details>
+    @endif
+    @if($incident->status !== 'review')
         <p>{{ $incident->decision_note }}</p>
     @endif
     @if($incident->status === 'return_authorized')
         <p class="mb-0">Waiting for the {{ $incident->custodian }} to scan the parcel at the branch.</p>
+    @elseif($owner && !$mine)
+        <p class="mb-0">Take over this review before recording a decision.</p>
     @else
         <form action="{{ route('shipments.dispatch.store', $item->id) }}" method="POST">
             @csrf
             <input type="hidden" name="mobile_action" value="incident">
+            <input type="hidden" name="version" value="{{ $latest->id ?? 0 }}">
             <input type="hidden" name="assignment" value="{{ $job->id }}">
             <input type="hidden" name="revision" value="{{ $job->revision }}">
             @if($incident->status === 'tendered')
@@ -41,4 +76,5 @@
             @endif
         </form>
     @endif
+    @endunless
 </div></div>

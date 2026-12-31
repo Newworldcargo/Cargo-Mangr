@@ -36,6 +36,17 @@ Use **Dispatch → Open incidents → Mobile delivery**. Existing branch and man
 - After collection, authorize return, wait for the custodian's scan, then scan the parcel on physical receipt at the branch. This closes the assignment and restores branch stock. Reissue through the usual checked offer flow.
 - Each step records an actor and receipt. The review deadline starts at the initial report. Wait for Finance to reconcile disputed money separately. A hold preserves reserved float. Closing without delivery releases the reservation and creates no delivery fee, commission, payout or refund. Existing daily charges are unchanged.
 
+### Incident review ownership
+
+Use **Dispatch → Overdue incidents** for open physical incidents whose original deadline has passed. The counter covers the manager's accessible branches, independent of the search text. The open and overdue manager queues show the earliest deadline first. Conversation support remains a separate queue. Refresh to see changes.
+
+- **Claim review** assigns the current manager. Unclaimed cases retain the existing decision workflow. Once claimed, only the reviewer can decide until another eligible manager takes over or the reviewer releases the case.
+- **Release review** and **Take over review** require a short internal reason. Never enter customer contacts or payment details. The latest ten reviewer changes appear on the open case. The audit table retains earlier changes. No reviewer notes go to the mobile apps.
+- A claim does not change the custodian, deadline, assignment revision or wallet. An authorized return still requires both physical scans. The owner stays assigned while waiting for a return. A replacement manager can take over even if the previous reviewer has lost access.
+- The server checks branch permissions, excludes job participants and impersonation, and serializes changes against the incident. A 409 means refresh before acting. A previous decision receipt remains valid after an identical retry.
+
+Deploy the additive `2026_12_31_000008_mobile_incident_ownership` migration before the new Dispatch code. Preserve this history on rollback. Reconcile open claims with branch managers before reverting to a version that ignores ownership. No mobile build or new mobile request is required.
+
 ## Customer boundaries
 
 Customer support and operator incidents are separate. A Customer support case does not confirm delivery, trigger an automatic hold or change custody. A customer disputing receipt should withhold confirmation and contact support.

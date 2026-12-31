@@ -76,18 +76,66 @@ trait HandlesDeliveryIncidents
         return $event;
     }
 
+    // Keep ownership separate from custody. Changing the reviewer must never
+    // advance the assignment revision or invalidate an operator's return scan.
+    public function changeIncidentOwner(User $actor, int $shipment, array $input): void
+    {
+        abort_unless(StagingDeviceGrant::enabled() && !app(ImpersonationService::class)->isActive(), 403);
+        DB::transaction(function () use ($actor, $shipment, $input) {
+            [$job] = $this->incidentReviewContext($actor, $shipment, $input['assignment']);
+            abort_unless($job->active_shipment && $job->revision == $input['revision'], 409);
+            $this->lockShipment($job, false);
+            $case = DB::table('mobile_delivery_incidents')->where('open_assignment', $job->id)
+                ->lockForUpdate()->find($input['incident']);
+            abort_unless($case, 409);
+            $last = $this->incidentOwner($case->id);
+            abort_unless(($last->id ?? 0) == $input['version'], 409, 'Review ownership changed. Refresh the incident.');
+            $owner = $last->owner_id ?? null;
+            $action = $input['operation'];
+            abort_unless(match ($action) {
+                'claim' => !$owner,
+                'release' => $owner == $actor->id,
+                'takeover' => $owner && $owner != $actor->id,
+                default => false,
+            }, 409);
+
+            DB::table('mobile_incident_ownership')->insert([
+                'incident_id' => $case->id, 'actor_id' => $actor->id,
+                'owner_id' => $action === 'release' ? null : $actor->id,
+                'action' => $action, 'note' => $input['note'] ?? null, 'created_at' => now(),
+            ]);
+        }, 3);
+    }
+
+    private function incidentOwner(int $incident): ?object
+    {
+        return DB::table('mobile_incident_ownership')->where('incident_id', $incident)
+            ->latest('id')->lockForUpdate()->first();
+    }
+
+    public static function independentReviewer(User $actor, object $job): bool
+    {
+        return $actor->id != $job->customer_id && !DB::table('mobile_access_events')
+            ->whereIn('id', [$job->agent_grant, $job->driver_grant])->where('user_id', $actor->id)->exists();
+    }
+
+    private function incidentReviewContext(User $actor, int $shipment, int $assignment): array
+    {
+        $job = DB::table('mobile_assignments')->where('shipment_id', $shipment)
+            ->lockForUpdate()->find($assignment);
+        abort_unless($job, 404);
+        $s = Shipment::lockForUpdate()->findOrFail($shipment);
+        abort_unless(app(ShipmentDispatchService::class)->canManage($actor, $s), 403);
+        abort_unless(self::independentReviewer($actor, $job), 403);
+        return [$job, $s];
+    }
+
     public function reviewIncident(User $actor, int $shipment, array $input): object
     {
         abort_unless(StagingDeviceGrant::enabled() && !app(ImpersonationService::class)->isActive(), 403);
         return DB::transaction(function () use ($actor, $shipment, $input) {
-            $job = DB::table('mobile_assignments')->where('shipment_id', $shipment)
-                ->lockForUpdate()->find($input['assignment']);
-            abort_unless($job, 404);
+            [$job, $s] = $this->incidentReviewContext($actor, $shipment, $input['assignment']);
             $decision = $input['decision'];
-            $s = Shipment::lockForUpdate()->findOrFail($shipment);
-            abort_unless(app(ShipmentDispatchService::class)->canManage($actor, $s), 403);
-            $operators = DB::table('mobile_access_events')->whereIn('id', [$job->agent_grant, $job->driver_grant]);
-            abort_if($actor->id == $job->customer_id || $operators->where('user_id', $actor->id)->exists(), 403);
             if ($decision === 'receive_return') self::scan($s, $input['reference']);
             $prior = DB::table('mobile_dispatch_events')->where('assignment_id', $job->id)
                 ->where('revision', $input['revision'] + 1)->where('actor', 'dispatch')->where('user_id', $actor->id)
@@ -97,6 +145,11 @@ trait HandlesDeliveryIncidents
             $s = $this->lockShipment($job, $decision === 'resume');
             $case = DB::table('mobile_delivery_incidents')->where('open_assignment', $job->id)->lockForUpdate()->first();
             abort_unless($case && $case->status === ($decision === 'receive_return' ? 'tendered' : 'review'), 409);
+            $last = $this->incidentOwner($case->id);
+            abort_if($last?->owner_id && $last->owner_id != $actor->id, 409, 'Take over this review before deciding.');
+            if (isset($input['version'])) {
+                abort_unless(($last->id ?? 0) == $input['version'], 409, 'Refresh the incident before deciding.');
+            }
             $next = $job->state;
             $changes = ['updated_at' => now(), 'status' => $decision, 'open_assignment' => null];
             if ($decision !== 'receive_return') $changes['decision_note'] = $input['note'];

@@ -38,6 +38,11 @@ class DispatchController extends Controller
             $thread = $selection['thread'] ?? $threads->first();
             $chat = $thread ? app(Conversation::class)->staff($request->user(), $id, $thread, $selection) : null;
             $incident = $job ? DB::table('mobile_delivery_incidents')->where('open_assignment', $job->id)->first() : null;
+            $canReviewIncident = $incident && Dispatch::independentReviewer($request->user(), $job);
+            $ownership = $canReviewIncident ? DB::table('mobile_incident_ownership as h')
+                ->leftJoin('users as u', 'u.id', '=', 'h.actor_id')
+                ->where('h.incident_id', $incident->id)->orderByDesc('h.id')
+                ->limit(10)->get(['h.*', 'u.name as actor_name']) : collect();
             $earnings = $job && $branches->isTopAdmin($request->user())
                 ? DB::table('operator_work_terms')->where('assignment_id',$job->id)->orderBy('role')->get()
                 : collect();
@@ -50,15 +55,23 @@ class DispatchController extends Controller
                 ->where('g.branch_id',$item->branch_id)->where('g.granted',true)->where('u.verified',true)
                 ->where('u.id','!=',$item->captain->user_id)->orderBy('u.name')->get(['u.name','u.id']) : [];
             return response()->view('cargo::adminLte.pages.dispatch.mobile',compact('item','booking','bill','canIssue',
-                'chat','threads','incident','cleared','job','events','earnings','active','canOffer','agents'))->header('Cache-Control','private, no-store');
+                'chat','threads','incident','ownership','canReviewIncident','cleared','job','events','earnings','active','canOffer','agents'))->header('Cache-Control','private, no-store');
         }
-        $data = $request->validate(['search' => ['nullable', 'string', 'max:100'], 'assignment' => ['nullable', $mobileEnabled ? 'in:all,assigned,unassigned,incidents,support,overdue' : 'in:all,assigned,unassigned']]);
+        $data = $request->validate(['search' => ['nullable', 'string', 'max:100'], 'assignment' => ['nullable', $mobileEnabled ? 'in:all,assigned,unassigned,incidents,late_incidents,support,overdue' : 'in:all,assigned,unassigned']]);
         $staff = $request->user();
         $top = $branches->isTopAdmin($staff);
+        $incidents = null;
+        $lateIncidents = 0;
         $support = null;
         $overdue = 0;
         $filter = $data['assignment'] ?? 'all';
         if ($mobileEnabled && ($top || ($staff->can('manage-dispatch') && !in_array((int) $staff->role, [4,5], true)))) {
+            $incidents = DB::table('mobile_delivery_incidents as i')
+                ->join('mobile_assignments as a', 'a.id', '=', 'i.open_assignment')
+                ->join('shipments as s', 's.id', '=', 'a.active_shipment')
+                ->join('shipment_dispatch_entries as queue', 'queue.id', '=', 'a.dispatch_id')
+                ->whereColumn('queue.shipment_id', 's.id')->whereColumn('a.shipment_id', 's.id')
+                ->whereColumn('a.branch_id', 's.branch_id')->whereColumn('a.client_id', 's.client_id');
             $support = DB::table('mobile_support_reviews as r')
                 ->join('mobile_assignments as a','a.id','=','r.open_assignment')
                 ->join('shipments as s','s.id','=','a.shipment_id')
@@ -67,19 +80,23 @@ class DispatchController extends Controller
                 ->whereColumn('a.branch_id','s.branch_id')->whereColumn('a.client_id','s.client_id')
                 ->whereColumn('c.user_id','a.customer_id')->where('c.is_archived',0);
             if (!$top) {
-                $support->whereIn('s.branch_id', $branches->branchIdsFor($staff)->intersect($branches->shipmentBranchIdsFor($staff)));
+                $allowed = $branches->branchIdsFor($staff)->intersect($branches->shipmentBranchIdsFor($staff));
+                $support->whereIn('s.branch_id', $allowed);
+                $incidents->whereIn('s.branch_id', $allowed);
             }
+            $lateIncidents = (clone $incidents)->where('i.review_by', '<=', now())->count();
             $overdue = (clone $support)->where('r.review_by','<=',now())->count();
         }
         $canReviewSupport = $support !== null;
         $supportFilter = in_array($filter, ['support','overdue'], true);
         abort_if($supportFilter && !$support, 403);
+        abort_if($filter === 'late_incidents' && !$incidents, 403);
         $entries = ShipmentDispatchEntry::with(['shipment.branch', 'shipment.captain'])
-            ->whereHas('shipment', function ($query) use ($request, $branches, $data) {
+            ->whereHas('shipment', function ($query) use ($request, $branches, $data, $incidents) {
                 if (!$branches->isTopAdmin($request->user())) {
                     $query->whereIn('branch_id', $branches->branchIdsFor($request->user()));
                 }
-                if (($data['assignment'] ?? '') === 'incidents') {
+                if (!$incidents && ($data['assignment'] ?? '') === 'incidents') {
                     $query->whereIn('shipments.id', DB::table('mobile_delivery_incidents as i')
                         ->join('mobile_assignments as a', 'a.id', '=', 'i.open_assignment')->select('a.active_shipment'));
                 }
@@ -91,6 +108,12 @@ class DispatchController extends Controller
                 if (($data['assignment'] ?? '') === 'assigned') $query->whereNotNull('captain_id')->where('captain_id', '>', 0);
                 if (($data['assignment'] ?? '') === 'unassigned') $query->where(fn ($q) => $q->whereNull('captain_id')->orWhere('captain_id', 0));
             });
+        if ($incidents && in_array($filter, ['incidents', 'late_incidents'], true)) {
+            $deadlines = (clone $incidents)->when($filter === 'late_incidents', fn ($q) => $q->where('i.review_by', '<=', now()))
+                ->select(['a.dispatch_id', 'i.review_by']);
+            $entries->joinSub($deadlines, 'incident_queue', 'incident_queue.dispatch_id', '=', 'shipment_dispatch_entries.id')
+                ->select('shipment_dispatch_entries.*')->orderBy('incident_queue.review_by');
+        }
         if ($supportFilter) {
             $deadlines = (clone $support)->when($filter === 'overdue', fn ($q) => $q->where('r.review_by','<=',now()))
                 ->groupBy('a.shipment_id')->selectRaw('a.shipment_id, MIN(r.review_by) as due_at');
@@ -98,8 +121,14 @@ class DispatchController extends Controller
                 ->select('shipment_dispatch_entries.*')->orderBy('support_queue.due_at');
         }
         $entries = $entries->orderBy('created_at')->orderBy('id')->paginate(25)->withQueryString();
-        $states = $reviews = collect();
+        $states = $reviews = $incidentOwners = collect();
         if ($mobileEnabled && $entries->count()) {
+            if ($incidents) {
+                $incidentOwners = $incidents->whereIn('a.shipment_id', $entries->pluck('shipment_id'))
+                    ->select('a.shipment_id')->addSelect(['owner_id' => DB::table('mobile_incident_ownership')
+                        ->whereColumn('incident_id', 'i.id')->latest('id')->limit(1)->select('owner_id')])
+                    ->get()->keyBy('shipment_id');
+            }
             if ($support) {
                 $reviews = $support->whereIn('a.shipment_id', $entries->pluck('shipment_id'))->orderBy('r.review_by')
                     ->get(['a.shipment_id','r.open_assignment','r.review_by','r.owner_id'])->groupBy('shipment_id');
@@ -110,7 +139,7 @@ class DispatchController extends Controller
                     ->select('review_by')->whereColumn('open_assignment','mobile_assignments.id')])->get()->keyBy('shipment_id');
         }
         breadcrumb([['name' => __('cargo::view.dashboard'), 'path' => fr_route('admin.dashboard')], ['name' => 'Dispatch']]);
-        return view('cargo::adminLte.pages.dispatch.index', compact('entries', 'service', 'mobileEnabled', 'states', 'reviews', 'overdue', 'canReviewSupport'));
+        return view('cargo::adminLte.pages.dispatch.index', compact('entries', 'service', 'mobileEnabled', 'states', 'reviews', 'overdue', 'canReviewSupport', 'lateIncidents', 'incidentOwners'));
     }
 
     public function drivers(Request $request, Shipment $shipment, ShipmentDispatchService $service)
@@ -126,7 +155,7 @@ class DispatchController extends Controller
         abort_unless($service->canManage($request->user(), $shipment), 403);
         if ($request->has('mobile_action')) {
             abort_unless(StagingDeviceGrant::enabled() && !app(ImpersonationService::class)->isActive(),403);
-            $action = $request->validate(['mobile_action'=>'required|in:bill,offer,incident,conversation'])['mobile_action'];
+            $action = $request->validate(['mobile_action'=>'required|in:bill,offer,incident,ownership,conversation'])['mobile_action'];
             if ($action === 'conversation') {
                 $input = $request->validate(['assignment' => 'required|integer|min:1'] + Conversation::rules(true));
                 $receipt = DB::transaction(fn () => app(Conversation::class)->staff(
@@ -134,9 +163,19 @@ class DispatchController extends Controller
                 return redirect()->route('shipments.dispatch.index', ['mobile'=>$shipment->id, 'thread'=>$input['assignment']])
                     ->with('dispatch_message', 'Conversation updated. Receipt '.$receipt['receipt']);
             }
-            if ($action === 'incident') {
+            if ($action === 'ownership') {
+                $data = $request->validate([
+                    'assignment' => 'required|integer|min:1', 'revision' => 'required|integer|min:1',
+                    'incident' => 'required|integer|min:1', 'version' => 'required|integer|min:0',
+                    'operation' => 'required|in:claim,release,takeover',
+                    'note' => 'required_unless:operation,claim|nullable|string|min:5|max:300',
+                ]);
+                app(Dispatch::class)->changeIncidentOwner($request->user(), $shipment->id, $data);
+                $message = 'Incident reviewer updated.';
+            } elseif ($action === 'incident') {
                 $data = $request->validate([
                     'assignment' => 'required|integer|min:1', 'revision' => 'required|integer|min:1|max:2147483647',
+                    'version' => 'sometimes|integer|min:0',
                     'decision' => 'required|in:resume,reassign,authorize_return,receive_return',
                     'note' => 'required_unless:decision,receive_return|string|min:5|max:300',
                     'reference' => 'required_if:decision,receive_return|string|max:80',

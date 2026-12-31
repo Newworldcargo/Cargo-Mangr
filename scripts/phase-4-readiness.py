@@ -12,6 +12,7 @@ SCOPE = [
     'database/migrations/2026_12_31_000005_mobile_activity_reads.php',
     'database/migrations/2026_12_31_000006_mobile_conversations.php',
     'database/migrations/2026_12_31_000007_mobile_message_reads.php',
+    'database/migrations/2026_12_31_000008_mobile_incident_ownership.php',
     'Modules/Cargo/Services/Mobile', 'Modules/Cargo/Http/Controllers/DispatchController.php',
     'Modules/Cargo/Services/ShipmentDispatchService.php', 'Modules/CustomerPortalApi',
     'app/Http/Controllers/Api/MobileOperationsController.php',
