@@ -44,12 +44,29 @@ class CollectionPlannerTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_readiness_checks_tenant_read_access_without_creating_data(): void
+    {
+        Http::fakeSequence()->push(['ready'=>true])->push(['code'=>'NOT_FOUND'],404)
+            ->push(['ready'=>true])->push(['code'=>'UNAUTHORIZED'],401);
+        $planner = new CollectionPlanner;
+        $this->assertSame(['ready'=>true,'tenant'=>'nwc_stage'], $planner->ready());
+        try {
+            $planner->ready();
+            $this->fail('Invalid credentials must fail readiness');
+        } catch (\RuntimeException $e) {
+            $this->assertSame(401, $e->getCode());
+        }
+        Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
+    }
+
     public function test_draft_preserves_go_order_and_redacts_raw_manifest(): void
     {
         $route = ['id'=>str_repeat('d',32), 'office'=>'hub', 'version'=>1, 'state'=>'draft',
             'visits'=>[['release_ref'=>'private']], 'sequence'=>[['agent'=>'B'],['agent'=>'A']],
             'return_at'=>'2030-01-01T10:00:00Z','driver'=>'T1','vehicle'=>'V1'];
-        Http::fake(fn () => Http::response($route,201));
+        $reply = $route;
+        $reply['sequence'][0]['position'] = ['lat'=>1,'lon'=>2];
+        Http::fake(fn () => Http::response($reply,201));
         $draft = (new CollectionPlanner)->plan($this->round, 'round-1');
         $this->assertSame($route['sequence'], $draft['sequence']);
         $this->assertArrayNotHasKey('visits', $draft);

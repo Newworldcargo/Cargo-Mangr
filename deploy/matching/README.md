@@ -46,3 +46,20 @@ Use the [NWC request format](https://github.com/Greenwebb/matching-engine/blob/b
 - Run python3 /path/to/deploy/matching/rehearse.py from the staging Laravel root to exercise a separate test tenant. The check creates isolated test observations, a shift and drafts, exercises replay, and closes the shift. No Laravel shipment, customer, payment or custody entry changes.
 
 Disable NWC_MATCHING_ENABLED and refresh cached configuration if used to stop new calls. The service retains the last recorded positions and route drafts in local storage and snapshots. Approve an appropriate data lifecycle before onboarding personal location data. Use a verified depot check-in for planning only with consent. The standing service is independent of the Laravel scheduler and does not poll phones.
+
+## Staging network and verification
+
+The Laravel service account has an outbound deny rule. On this VPS the persistent /etc/nwc-staging.nft rules include the following exception ahead of that deny. Check the current UID with `id -u nwc-staging` before provisioning another host. Do not duplicate the rule or flush the host firewall.
+
+```nft
+insert rule inet nwc_stage output meta skuid 997 oifname "lo" ip daddr 127.0.0.1 tcp dport 9087 accept
+```
+
+Validate with `nft -c -f /etc/nwc-staging.nft`. Apply only the scoped change. Remove that exception when retiring the service. Run these checks from /srv/nwc-staging/app after deployment or credential rotation.
+
+```sh
+runuser -u nwc-staging -- php8.3 artisan nwc:matching ready
+runuser -u nwc-staging -- python3 scripts/rehearse-matching.py
+```
+
+Install deploy/matching/rehearse.py as scripts/rehearse-matching.py in the staging release. Readiness checks Go health and authenticated staging route lookup without writes. Rehearsal exercises writes with separate credentials. Neither proves real fleet availability. The integration is invoked through the backend service or Artisan. No automatic dispatch trigger runs on booking or GPS updates. The v0.9 point-to-point matcher belongs to Ntumai. Do not submit NWC jobs under that product.

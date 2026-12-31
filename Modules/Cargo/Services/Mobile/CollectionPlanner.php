@@ -65,6 +65,14 @@ final class CollectionPlanner
         if (($this->request('planner', '/readyz')['ready'] ?? false) !== true) {
             throw new RuntimeException('MATCHING_NOT_READY');
         }
+        // A healthy process can still have stale tenant credentials after rotation.
+        try {
+            $this->route(str_repeat('0', 32));
+        } catch (RuntimeException $error) {
+            if ($error->getCode() !== 404 || $error->getMessage() !== 'NOT_FOUND') {
+                throw $error;
+            }
+        }
         return ['ready'=>true, 'tenant'=>$this->credentials['tenant']];
     }
 
@@ -156,6 +164,10 @@ final class CollectionPlanner
             throw new RuntimeException('INVALID_ENGINE_RESPONSE');
         }
         // Never forward GPS, release authorities or raw parcel manifests to the console.
+        if (isset($route['sequence'])) {
+            $route['sequence'] = array_map(static fn (array $stop) =>
+                array_intersect_key($stop, ['agent'=>true, 'finish_at'=>true]), $route['sequence']);
+        }
         return array_intersect_key($route, array_flip(['id','version','office','state','reason','driver','vehicle','sequence','return_at']));
     }
 }
