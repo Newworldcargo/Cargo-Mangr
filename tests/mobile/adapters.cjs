@@ -28,7 +28,10 @@ function testIncidentReview(role) {
   assert.equal(incidentReview.claimed, true);
   assert.equal(incidentReview.overdue, true);
   const parsed = manifestItem(role, item);
-  assert.deepEqual(parsed, manifestItem(role, legacy));
+  assert.deepEqual({ ...parsed, incidentReview: null }, { ...manifestItem(role, legacy) });
+  assert.deepEqual({ ...parsed.incidentReview }, {
+    claimed: true, overdue: true, reviewBy: incidentReview.reviewBy,
+  });
   assert.equal(parsed.actions.length, 0);
   assert.equal(incidentEvent(role, parsed, 'tender'), role === 'agent');
   console.log('PASS', role, 'incident hold and return authorization with and without review progress');
