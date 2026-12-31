@@ -15,6 +15,8 @@ use Modules\CustomerPortalApi\Services\Pricing\MobileBookingQuoteSigner;
 use Modules\CustomerPortalApi\Services\PortalBookingInput;
 use Modules\CustomerPortalApi\Http\Resources\ShipmentResource;
 use Modules\Cargo\Entities\Branch;
+use Modules\Cargo\Entities\Client;
+use Modules\Cargo\Entities\OnlineBookingRequest;
 use Modules\Cargo\Entities\Country;
 use Modules\Cargo\Entities\Package;
 use Modules\Cargo\Entities\PackageShipment;
@@ -37,6 +39,12 @@ class DraftQuoteController extends PortalController
 
     public function createDraft(Request $request)
     {
+        if ($this->accountMismatch($request)) return $this->accountConflict($request);
+        $key = $request->header('Idempotency-Key');
+        if ($key !== null && !preg_match('/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/Di', $key)) {
+            return $this->problem($request,'VALIDATION_FAILED','Invalid booking request identifier.',422);
+        }
+        $key = $key === null ? null : strtolower($key);
         $validator = Validator::make($request->all(), [
             'payload' => ['required', 'array'],
             'expiresAt' => ['sometimes', 'nullable', 'date'],
@@ -46,57 +54,113 @@ class DraftQuoteController extends PortalController
         }
 
         $client = $this->customerContext->requireClient();
-        $draft = PortalShipmentDraft::create([
-            'client_id' => $client->id,
-            'status' => 'draft',
-            'payload' => $request->input('payload'),
-            'expires_at' => $request->input('expiresAt'),
-            'revision' => 1,
-        ]);
-        return $this->success($request, (new ShipmentDraftResource($draft))->resolve($request), 201);
+        return DB::transaction(function () use ($request,$client,$key) {
+            if ($key !== null) {
+                // Serialize keyed creation even if both requests initially see no draft.
+                // The existing unique (client_id,idempotency_key) index is the final guard.
+                Client::whereKey($client->id)->lockForUpdate()->firstOrFail();
+                $existing = PortalShipmentDraft::where('client_id',$client->id)
+                    ->where('idempotency_key',$key)->first();
+                if ($existing) {
+                    if ($existing->status === 'deleted' || !self::samePayload($existing->payload,$request->input('payload'))) {
+                        return $this->problem($request,'IDEMPOTENCY_KEY_REUSED','Check the original booking request before retrying.',409);
+                    }
+                    return $this->success($request,$this->submissionState($existing,$request));
+                }
+            }
+            $draft = PortalShipmentDraft::create([
+                'client_id' => $client->id,
+                'status' => 'draft',
+                'payload' => $request->input('payload'),
+                'expires_at' => $request->input('expiresAt'),
+                'idempotency_key' => $key,
+                'revision' => 1,
+            ]);
+            return $this->success($request, $key === null
+                ? (new ShipmentDraftResource($draft))->resolve($request)
+                : $this->submissionState($draft,$request), 201);
+        },3);
     }
 
     public function showDraft(Request $request, $draft)
     {
+        if ($this->accountMismatch($request)) return $this->accountConflict($request);
         $model = $this->ownedDraft($draft);
         if (!$model) return $this->problem($request, 'NOT_FOUND', 'Draft not found.', 404);
         return $this->success($request, (new ShipmentDraftResource($model))->resolve($request));
     }
 
+    /** Read-only exact recovery, including a deleted tombstone or the linked booking.
+     * An absent key is NOT proof that an in-flight create cannot still commit. */
+    public function submissionByKey(Request $request, $key)
+    {
+        if ($this->accountMismatch($request)) return $this->accountConflict($request);
+        $model = PortalShipmentDraft::where('client_id',$this->customerContext->requireClient()->id)
+            ->where('idempotency_key',strtolower($key))->first();
+        if (!$model) return $this->success($request,null);
+        return $this->success($request,$this->submissionState($model,$request));
+    }
+
+    public function submissionByDraft(Request $request, $draft)
+    {
+        if ($this->accountMismatch($request)) return $this->accountConflict($request);
+        $model = PortalShipmentDraft::where('client_id',$this->customerContext->requireClient()->id)->whereKey($draft)->first();
+        if (!$model) return $this->problem($request,'NOT_FOUND','Booking request not found.',404);
+        return $this->success($request,$this->submissionState($model,$request));
+    }
+
     public function updateDraft(Request $request, $draft)
     {
-        $model = $this->ownedDraft($draft);
-        if (!$model) return $this->problem($request, 'NOT_FOUND', 'Draft not found.', 404);
-        if ($this->revisionConflict($request, $model)) return $this->problem($request, 'REVISION_CONFLICT', 'The draft has changed since it was loaded.', 409);
-
+        if ($this->accountMismatch($request)) return $this->accountConflict($request);
         $validator = Validator::make($request->all(), [
             'payload' => ['sometimes', 'array'],
             'expiresAt' => ['sometimes', 'nullable', 'date'],
         ]);
-        if ($validator->fails()) return $this->problem($request, 'VALIDATION_FAILED', 'Please correct the draft fields.', 422, $validator->errors()->toArray());
-
-        if ($request->has('payload')) $model->payload = $request->input('payload');
-        if ($request->has('expiresAt')) $model->expires_at = $request->input('expiresAt');
-        $model->revision = ((int) ($model->revision ?: 1)) + 1;
-        $model->save();
-        return $this->success($request, (new ShipmentDraftResource($model->fresh()))->resolve($request));
+        if ($validator->fails()) {
+            return $this->problem($request, 'VALIDATION_FAILED', 'Please correct the draft fields.', 422, $validator->errors()->toArray());
+        }
+        return DB::transaction(function () use ($request,$draft) {
+            $model = $this->ownedDraft($draft,true);
+            if (!$model) return $this->problem($request, 'NOT_FOUND', 'Draft not found.', 404);
+            if (!in_array($model->status,['draft','quoted'],true) || $this->revisionConflict($request, $model)) {
+                return $this->problem($request, 'REVISION_CONFLICT', 'The draft has changed since it was loaded.', 409);
+            }
+            if ($request->has('payload')) $model->payload = $request->input('payload');
+            if ($request->has('expiresAt')) $model->expires_at = $request->input('expiresAt');
+            $model->revision = ((int) ($model->revision ?: 1)) + 1;
+            $model->save();
+            return $this->success($request, (new ShipmentDraftResource($model))->resolve($request));
+        },3);
     }
 
     public function deleteDraft(Request $request, $draft)
     {
-        $model = $this->ownedDraft($draft);
-        if (!$model) return $this->problem($request, 'NOT_FOUND', 'Draft not found.', 404);
-        if ($this->revisionConflict($request, $model)) return $this->problem($request, 'REVISION_CONFLICT', 'The draft has changed since it was loaded.', 409);
-        $model->status = 'deleted';
-        $model->revision = ((int) ($model->revision ?: 1)) + 1;
-        $model->save();
-        return response()->noContent(204)->withHeaders(['X-Request-ID' => (string) $request->attributes->get('portal_request_id')]);
+        if ($this->accountMismatch($request)) return $this->accountConflict($request);
+        return DB::transaction(function () use ($request,$draft) {
+            $model = $this->ownedDraft($draft,true);
+            if (!$model) return $this->problem($request, 'NOT_FOUND', 'Draft not found.', 404);
+            if (!in_array($model->status,['draft','quoted'],true) || $this->revisionConflict($request, $model)) {
+                return $this->problem($request, 'REVISION_CONFLICT', 'The draft has changed since it was loaded.', 409);
+            }
+            $model->status = 'deleted';
+            $model->revision = ((int) ($model->revision ?: 1)) + 1;
+            $model->save();
+            return response()->noContent(204)->withHeaders(['X-Request-ID' => (string) $request->attributes->get('portal_request_id')]);
+        },3);
     }
 
     public function submitDraft(Request $request, $draft)
     {
+        if ($this->accountMismatch($request)) return $this->accountConflict($request);
         $model = $this->ownedDraft($draft);
-        if (!$model || !in_array($model->status, ['draft', 'quoted'], true)) return $this->problem($request, 'NOT_FOUND', 'Draft not found.', 404);
+        if (!$model) return $this->problem($request, 'NOT_FOUND', 'Draft not found.', 404);
+        // Replay the authoritative receipt even if the reviewed quote has since expired.
+        if ($model->status === 'submitted') {
+            $booking = $this->linkedBooking($model);
+            return $booking ? $this->success($request,$this->bookingReceipt($model,$booking,$request))
+                : $this->problem($request,'REVISION_CONFLICT','Booking receipt requires review.',409);
+        }
+        if (!in_array($model->status, ['draft', 'quoted'], true)) return $this->problem($request, 'NOT_FOUND', 'Draft not found.', 404);
         if ($this->revisionConflict($request, $model)) return $this->problem($request, 'REVISION_CONFLICT', 'This request has changed. Refresh it and try again.', 409);
 
         $payload = (array) $model->payload;
@@ -174,7 +238,7 @@ class DraftQuoteController extends PortalController
 
         try {
             $booking = app(OnlineBookingService::class)->createFromPortalDraft(
-                $model, $client, $branch, $payload, $cargoRows, $quote
+                $model, $client, $branch, $payload, $cargoRows, $quote, (int) ($model->revision ?: 1)
             );
         } catch (\DomainException $exception) {
             return $this->problem($request, 'REVISION_CONFLICT', $exception->getMessage(), 409);
@@ -183,7 +247,7 @@ class DraftQuoteController extends PortalController
             return $this->problem($request, 'ORDER_SUBMISSION_FAILED', 'We could not create your booking request. Your draft is still safe.', 500);
         }
 
-        return $this->success($request, (new OnlineBookingResource($booking))->resolve($request), 201);
+        return $this->success($request, $this->bookingReceipt($model,$booking,$request), $booking->wasRecentlyCreated ? 201 : 200);
     }
 
     private function locationProfile(string $text): array
@@ -286,14 +350,62 @@ class DraftQuoteController extends PortalController
         return $this->success($request, (new PortalQuoteResource($model))->resolve($request));
     }
 
-    private function ownedDraft($id)
+    private function ownedDraft($id, bool $lock = false)
     {
-        return PortalShipmentDraft::where('client_id', $this->customerContext->requireClient()->id)->whereKey($id)->where('status', '!=', 'deleted')->first();
+        $query = PortalShipmentDraft::where('client_id', $this->customerContext->requireClient()->id)->whereKey($id)->where('status', '!=', 'deleted');
+        return ($lock ? $query->lockForUpdate() : $query)->first();
+    }
+
+    private function linkedBooking(PortalShipmentDraft $draft)
+    {
+        return $draft->online_booking_id ? OnlineBookingRequest::where('client_id',$draft->client_id)
+            ->whereKey($draft->online_booking_id)->first() : null;
+    }
+
+    private function submissionState(PortalShipmentDraft $draft, Request $request): array
+    {
+        $state = (new ShipmentDraftResource($draft))->resolve($request);
+        if ($draft->status === 'deleted') $state['payload'] = null;
+        $state['submissionKey'] = $draft->idempotency_key;
+        $state['service'] = $draft->payload['service'] ?? null;
+        $booking = $draft->status === 'submitted' ? $this->linkedBooking($draft) : null;
+        $state['booking'] = $booking ? $this->bookingReceipt($draft,$booking,$request) : null;
+        return $state;
+    }
+
+    private function bookingReceipt(PortalShipmentDraft $draft, OnlineBookingRequest $booking, Request $request): array
+    {
+        return ['draftId'=>(string)$draft->id] + (new OnlineBookingResource($booking))->resolve($request);
+    }
+
+    private function accountMismatch(Request $request): bool
+    {
+        $expected = $request->header('X-NWC-Booking-Account');
+        return $expected !== null && (string) $this->customerContext->user()?->id !== $expected;
+    }
+
+    private function accountConflict(Request $request)
+    {
+        return $this->problem($request,'FORBIDDEN','The booking account has changed. Sign in again.',403);
+    }
+
+    private static function samePayload($left,$right): bool
+    {
+        // JSON object key order is irrelevant; array order is significant.
+        $canonical = function ($value) use (&$canonical) {
+            if (!is_array($value)) return $value;
+            if (!array_is_list($value)) ksort($value);
+            foreach ($value as $key=>$child) $value[$key]=$canonical($child);
+            return $value;
+        };
+        return json_encode($canonical($left)) === json_encode($canonical($right));
     }
 
     private function revisionConflict(Request $request, $model)
     {
         $expected = $request->header('If-Match');
-        return $expected !== null && $expected !== '' && (int) trim($expected, '"') !== (int) ($model->revision ?: 1);
+        if ($expected === null || $expected === '') return false;
+        return !preg_match('/^[1-9][0-9]*$/D',trim($expected, '"')) ||
+            (string) ($model->revision ?: 1) !== trim($expected, '"');
     }
 }

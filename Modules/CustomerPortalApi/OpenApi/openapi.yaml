@@ -684,6 +684,10 @@ paths:
       tags: [Shipments]
       security: [{cookieAuth: [], csrfHeader: []}]
       operationId: createShipmentDraft
+      description: With a UUID Idempotency-Key, creates at most one draft per customer and key. A conflicting payload or deleted key is rejected.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: false, schema: {type: string, format: uuid}}
+        - {name: X-NWC-Booking-Account, in: header, required: false, schema: {type: string}, description: Expected authenticated login user ID, not cargo client ID.}
       requestBody:
         required: true
         content:
@@ -691,7 +695,7 @@ paths:
             schema: {$ref: '#/components/schemas/ShipmentDraftInput'}
       responses:
         '201':
-          description: Shipment draft created.
+          description: Shipment draft created. Keyed requests include submission state.
           content:
             application/json:
               schema:
@@ -700,11 +704,24 @@ paths:
                   - type: object
                     properties:
                       data: {$ref: '#/components/schemas/ShipmentDraftDto'}
+        '200':
+          description: Existing keyed shipment draft, unchanged.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/ApiSuccess'}
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/BookingSubmissionState'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Problem'}
         '419': {$ref: '#/components/responses/CsrfMismatch'}
         '422': {$ref: '#/components/responses/ValidationFailed'}
   /shipment-drafts/{draft}:
     parameters:
       - {name: draft, in: path, required: true, schema: {type: integer}}
+      - {name: X-NWC-Booking-Account, in: header, required: false, schema: {type: string}}
     get:
       tags: [Shipments]
       security: [{cookieAuth: []}]
@@ -755,6 +772,86 @@ paths:
         '204': {description: Shipment draft deleted.}
         '409': {$ref: '#/components/responses/Problem'}
         '419': {$ref: '#/components/responses/CsrfMismatch'}
+  /shipment-drafts/requests/{key}:
+    get:
+      tags: [Shipments]
+      security: [{cookieAuth: []}]
+      operationId: findBookingSubmissionByKey
+      description: Exact authenticated customer key lookup. A null result is not proof that an in-flight create cannot commit; reuse only the original key.
+      parameters:
+        - {name: key, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-NWC-Booking-Account, in: header, required: false, schema: {type: string}}
+      responses:
+        '200':
+          description: Current draft state, linked receipt, tombstone, or null.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/ApiSuccess'}
+                  - type: object
+                    properties:
+                      data:
+                        oneOf:
+                          - {$ref: '#/components/schemas/BookingSubmissionState'}
+                          - {type: 'null'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /shipment-drafts/{draft}/submission:
+    get:
+      tags: [Shipments]
+      security: [{cookieAuth: []}]
+      operationId: findBookingSubmissionByDraft
+      parameters:
+        - {name: draft, in: path, required: true, schema: {type: integer}}
+        - {name: X-NWC-Booking-Account, in: header, required: false, schema: {type: string}}
+      responses:
+        '200':
+          description: Exact owner-scoped draft state, linked booking receipt or deleted tombstone.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/ApiSuccess'}
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/BookingSubmissionState'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/Problem'}
+  /shipment-drafts/{draft}/submit:
+    post:
+      tags: [Shipments]
+      security: [{cookieAuth: [], csrfHeader: []}]
+      operationId: submitShipmentDraft
+      description: Atomic booking creation and draft linkage. Repeating a submitted draft returns its existing receipt without another booking or price check.
+      parameters:
+        - {name: draft, in: path, required: true, schema: {type: integer}}
+        - {name: X-NWC-Booking-Account, in: header, required: false, schema: {type: string}}
+        - {name: If-Match, in: header, required: false, schema: {type: string}, description: Current reviewed draft revision (required by the upgraded mobile client).}
+      responses:
+        '201':
+          description: Booking receipt created.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/ApiSuccess'}
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/BookingSubmissionReceipt'}
+        '200':
+          description: Existing booking receipt returned unchanged in identity.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/ApiSuccess'}
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/BookingSubmissionReceipt'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
   /quotes:
     post:
       tags: [Shipments]
@@ -1175,6 +1272,34 @@ components:
             revision: {type: integer, minimum: 1}
             createdAt: {type: string, format: date-time, nullable: true}
             updatedAt: {type: string, format: date-time, nullable: true}
+    BookingSubmissionState:
+      type: object
+      required: [id, customerId, revision, status, submissionKey, service, payload, booking]
+      properties:
+        id: {type: string}
+        customerId: {type: string}
+        revision: {type: integer, minimum: 1}
+        status: {type: string, enum: [draft, quoted, submitted, deleted]}
+        submissionKey: {type: [string, 'null'], format: uuid}
+        service: {type: [string, 'null']}
+        payload: {type: [object, 'null'], additionalProperties: true}
+        onlineBookingId: {type: [string, 'null']}
+        booking:
+          oneOf:
+            - {$ref: '#/components/schemas/BookingSubmissionReceipt'}
+            - {type: 'null'}
+    BookingSubmissionReceipt:
+      type: object
+      required: [id, bookingId, draftId, customerId, service, reference, status]
+      properties:
+        id: {type: string}
+        bookingId: {type: string}
+        draftId: {type: string}
+        customerId: {type: string}
+        service: {type: string}
+        reference: {type: string}
+        status: {type: string}
+      additionalProperties: true
     QuoteInput:
       type: object
       required: [transportMode, deliveryOption, snapshot]

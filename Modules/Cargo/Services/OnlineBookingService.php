@@ -71,12 +71,18 @@ class OnlineBookingService
         Branch $branch,
         array $payload,
         array $cargoRows,
-        ?PortalQuote $quote
+        ?PortalQuote $quote,
+        int $expectedRevision
     ): OnlineBookingRequest {
-        return DB::transaction(function () use ($draft, $client, $branch, $payload, $cargoRows, $quote) {
-            $draft = PortalShipmentDraft::whereKey($draft->id)->lockForUpdate()->firstOrFail();
-            if (!in_array($draft->status, ['draft', 'quoted'], true) || $draft->online_booking_id) {
-                throw new \DomainException('This draft has already been submitted.');
+        return DB::transaction(function () use ($draft, $client, $branch, $payload, $cargoRows, $quote, $expectedRevision) {
+            $draft = PortalShipmentDraft::where('client_id',$client->id)->whereKey($draft->id)->lockForUpdate()->firstOrFail();
+            if ($draft->status === 'submitted' && $draft->online_booking_id) {
+                $existing = OnlineBookingRequest::where('client_id',$client->id)->whereKey($draft->online_booking_id)->first();
+                if ($existing) return $existing;
+            }
+            if (!in_array($draft->status, ['draft', 'quoted'], true) || $draft->online_booking_id ||
+                (int) ($draft->revision ?: 1) !== $expectedRevision) {
+                throw new \DomainException('This draft changed. Review the current booking before retrying.');
             }
             $form = (array) ($payload['form'] ?? []);
             $service = $this->normaliseService((string) ($payload['service'] ?? 'custom'));
@@ -122,7 +128,7 @@ class OnlineBookingService
             $draft->save();
 
             return $booking;
-        });
+        },3);
     }
 
     public function convertToShipment(OnlineBookingRequest $booking, User $processor): Shipment
