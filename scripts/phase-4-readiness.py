@@ -11,7 +11,7 @@ SCOPE = [
     'Modules/Cargo/Services/ShipmentDispatchService.php', 'Modules/CustomerPortalApi',
     'app/Http/Controllers/Api/MobileOperationsController.php',
     'app/Http/Controllers/Api/OperatorWalletController.php', 'routes/mobile-operations.php',
-    'config/lipila.php',
+    'config/lipila.php', 'app/Console/Commands/ReconcileMobileCollections.php',
 ]
 
 # Use effective Laravel configuration, including cached settings. No provider requests.

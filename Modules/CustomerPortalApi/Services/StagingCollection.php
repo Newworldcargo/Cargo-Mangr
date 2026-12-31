@@ -58,7 +58,7 @@ final class StagingCollection extends LipilaGateway
         abort_unless(DB::transactionLevel() && $minor > 0 && $this->ready(), 503);
         DB::table('staging_live_collections')->insert([
             'reference' => $reference, 'role' => $this->role, 'user_id' => $this->user,
-            'amount_minor' => $minor, 'created_at' => now(),
+            'amount_minor' => $minor, 'created_at' => now(), 'next_check_at' => now()->addMinute(),
         ]);
     }
 

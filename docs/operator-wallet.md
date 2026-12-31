@@ -33,6 +33,8 @@ Use the existing operational bearer token and /api/v1/mobile/{role} where role i
 
 ## Limits
 
-This staging implementation restricts purchases to the Lipila sandbox with a staging HTTPS callback configuration. No customer top-up endpoint or live payment credentials are used. Settlement verification is requested by the app. Unresolved payments need reconciliation before rollout. Commission is an estimate on acceptance and a pending entry on customer confirmation. No automatic payout, refund, salary processing or cross-wallet transfers. Fixed terms apply to the mobile dispatch workflow. Percentage terms require the local booking quote, including charges in that quote. Confirm the final commission basis before any live use.
+[Live mobile collections](mobile-phase-4.md#live-mobile-collections-on-staging) can charge real money on staging. Signed callbacks, app verification and scheduled recovery use the same provider status and locked purchase checks. A successful response may arrive while the app is closed. Refresh the wallet on resume and recheck pending purchases by ID. Review items must be reconciled before another purchase. Customer wallet top-ups remain unavailable.
 
-Per-operator terms support one charging model at a time, a daily cutoff, thresholds, purchase limits and separate commission rates. Branch defaults, scheduled changes, holidays, caps and automated settlement in the broader proposal are future work. Keep live collection disabled pending reconciliation and review.
+Commission is an estimate on acceptance and a pending entry on customer confirmation. No automatic payout, refund, salary processing or cross-wallet transfers. Fixed terms apply to the mobile dispatch workflow. Percentage terms require the local booking quote, including charges in that quote. Confirm the final commission basis before any live use.
+
+Per-operator terms support one charging model at a time, a daily cutoff, thresholds, purchase limits and separate commission rates. Branch defaults, scheduled changes, holidays, caps and automated settlement in the broader proposal are future work.

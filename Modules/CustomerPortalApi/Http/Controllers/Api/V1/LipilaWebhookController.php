@@ -3,6 +3,7 @@
 namespace Modules\CustomerPortalApi\Http\Controllers\Api\V1;
 
 use Illuminate\Http\Request;
+use Modules\Cargo\Services\Mobile\OperatorPurchaseVerifier;
 use Modules\CustomerPortalApi\Services\StagingCollection;
 use Illuminate\Routing\Controller;
 use Modules\CustomerPortalApi\Models\PortalPaymentIntent;
@@ -15,24 +16,25 @@ class LipilaWebhookController extends Controller
     public function __invoke(Request $request, LipilaGateway $gateway, LipilaPayments $payments, FcpOnlinePayments $supplierPayments)
     {
         $reference = $request->input('referenceId', $request->input('data.referenceId'));
+        $operator = false;
         if (StagingCollection::active()) {
             abort_unless(is_string($reference), 401);
             $gateway = StagingCollection::forReference($reference, 'customer');
             if (!$gateway) {
-                // Operator balances are credited only by authenticated wallet verification.
-                $operator = StagingCollection::forReference($reference, 'agent')
+                $operator = true;
+                $gateway = StagingCollection::forReference($reference, 'agent')
                     ?? StagingCollection::forReference($reference, 'driver');
-                abort_unless($operator && $operator->verifyWebhook($request), 401);
-                return response()->json(['received' => true]);
+                abort_unless($gateway, 401);
+            } else {
+                $payments = new LipilaPayments($gateway);
             }
-            $payments = new LipilaPayments($gateway);
         }
         abort_unless($gateway->verifyWebhook($request), 401);
         if (!is_string($reference)) return response()->json(['received' => false], 422);
-        $intent = PortalPaymentIntent::where('provider', 'lipila')->where('intent_id', $reference)->first();
-        if ($gateway instanceof StagingCollection) abort_unless($intent, 401);
-        $supplierAttempt = $intent ? null : \Illuminate\Support\Facades\DB::table('fcp_payment_attempts')->where('reference', $reference)->first();
-        if ($intent || $supplierAttempt) {
+        $intent = $operator ? null : PortalPaymentIntent::where('provider', 'lipila')->where('intent_id', $reference)->first();
+        if ($gateway instanceof StagingCollection) abort_unless($operator || $intent, 401);
+        $supplierAttempt = ($operator || $intent) ? null : \Illuminate\Support\Facades\DB::table('fcp_payment_attempts')->where('reference', $reference)->first();
+        if ($operator || $intent || $supplierAttempt) {
             $eventHash = hash('sha256', (string) $request->header('webhook-id'));
             $payloadHash = hash('sha256', $request->getContent());
             \Illuminate\Support\Facades\DB::table('payment_webhook_events')->insertOrIgnore([
@@ -44,8 +46,13 @@ class LipilaWebhookController extends Controller
             if ($event->processed_at) return response()->json(['received' => true]);
             try {
                 // Callbacks are notifications, never authority for the amount or paid state.
-                $result = $intent ? $payments->refresh($intent, true) : $supplierPayments->refresh($supplierAttempt, true);
-                if (!in_array($result->status, ['succeeded', 'failed', 'review'], true)) return response()->json(['received' => false], 503);
+                if ($operator) {
+                    $status = app(OperatorPurchaseVerifier::class)->live($reference, $gateway);
+                    if ($status === 'pending') return response()->json(['received' => false], 503);
+                } else {
+                    $result = $intent ? $payments->refresh($intent, true) : $supplierPayments->refresh($supplierAttempt, true);
+                    if (!in_array($result->status, ['succeeded', 'failed', 'review'], true)) return response()->json(['received' => false], 503);
+                }
                 \Illuminate\Support\Facades\DB::table('payment_webhook_events')->where('id', $event->id)->update(['processed_at' => now(), 'updated_at' => now()]);
             } catch (\Throwable $e) {
                 return response()->json(['received' => false], 503);

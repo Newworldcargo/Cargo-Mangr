@@ -6,8 +6,8 @@ use Illuminate\Http\Request;
 use Modules\CustomerPortalApi\Services\StagingCollection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
-use Modules\Cargo\Services\Mobile\{Operator, OperatorWallet};
-use Modules\CustomerPortalApi\Services\{LipilaGateway, PaymentAttemptGuard};
+use Modules\Cargo\Services\Mobile\{Operator, OperatorWallet, OperatorPurchaseVerifier};
+use Modules\CustomerPortalApi\Services\LipilaGateway;
 
 final class OperatorWalletController
 {
@@ -96,28 +96,7 @@ final class OperatorWalletController
         if ($row->status !== 'pending') return $this->response(['id'=>$id,'status'=>$row->status]);
         $gateway = StagingCollection::forReference($row->id, $role) ?? $gateway;
         abort_unless($this->sandbox() && $gateway->configured(),503);
-        try {
-            $data = $gateway->status($row->id);
-        } catch (\Throwable $e) {
-            abort(503,'Verification temporarily unavailable.');
-        }
-        if (!in_array($data['status'] ?? null,['Successful','Failed'],true)) {
-            return $this->response(['id'=>$id,'status'=>'pending']);
-        }
-        $status = DB::transaction(function () use ($key,$request,$role,$data) {
-            Operator::session($request,$role);
-            $row = DB::table('operator_purchases')->where($key)->lockForUpdate()->first() ?? abort(404);
-            if ($row->status !== 'pending') return $row->status;
-            $match = ($data['referenceId'] ?? null) === $row->id && ($data['type'] ?? null) === 'Collection'
-                && ($data['currency'] ?? null) === 'ZMW' && PaymentAttemptGuard::minorUnits($data['amount'] ?? null) === (int) $row->amount_minor;
-            $status = !$match ? 'review' : ($data['status'] === 'Successful' ? 'credited' : 'failed');
-            if ($status === 'credited') {
-                DB::table('operator_entries')->insert(['user_id'=>$row->user_id,'role'=>$role,'terms_id'=>$row->terms_id,
-                    'kind'=>'purchase','amount_minor'=>$row->amount_minor,'reference'=>'purchase:'.$row->id,'created_at'=>now()]);
-            }
-            DB::table('operator_purchases')->where($key)->update(['status'=>$status,'updated_at'=>now()]);
-            return $status;
-        },3);
+        $status = app(OperatorPurchaseVerifier::class)->verify($row, $gateway, $request);
         return $this->response(['id'=>$id,'status'=>$status]);
     }
 }

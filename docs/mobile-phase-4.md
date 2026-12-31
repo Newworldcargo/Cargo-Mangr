@@ -62,6 +62,23 @@ sudo -u nwc-staging python3 /srv/nwc-staging/app/scripts/staging-lipila.py statu
 
 With live mobile collections enabled, Customer Bills and eligible Agent and Driver wallet purchases use the [Lipila production collections API](https://docs.lipila.dev/docs/collections/collections.html). The API payloads stay the same. The payer supplies the mobile-money number. The backend enforces invoice ownership, reviewed ZMW totals, normal wallet plan limits and role eligibility. The mobile UI should clearly identify real payments before a user confirms. No new withdrawal, payout, refund, settlement or transfer API is enabled.
 
-The gateway records references inside the same transaction as the new intent or purchase. Only those references can reach live status verification. Default provider keys remain unset. Staff payments, supplier requests, copied references and scheduled reconciliation do not use the isolated keys. Customer callbacks require a [valid signature](https://docs.lipila.dev/docs/security/webhook-security.html) and server-side provider verification. Operator callbacks are acknowledged, then the app must use purchase verification to credit funds. Retry a lost response with the same request ID. Never send another charge to check a pending payment.
+The gateway records references inside the same transaction as the new intent or purchase. Only those references can reach live status verification. Default provider keys remain unset. Staff payments, supplier requests, copied references and the general reconciliation jobs do not use the isolated keys. Customer callbacks require a [valid signature](https://docs.lipila.dev/docs/security/webhook-security.html) and server-side provider verification. Signed operator callbacks trigger the same server-side status verification as the app. A match can credit the purchase while the app is closed. Retry a lost response with the same request ID. Never send another charge to check a pending payment.
 
 The private command accepts enable, status, pause, rotate and resume. Enable and rotate use hidden terminal prompts. Pause before rotating. Keep the same wallet when reconciling outstanding references. Pausing blocks new live requests while allowing verification of previously submitted payments. Changing environment files does not cancel payment prompts already sent. Protect the environment file and exclude it from Git. These staging-only settings do not turn on production mobile payments.
+
+## Recovering missed payment callbacks
+
+No client payloads changed. On reopen, Customer should reload the invoice and its latest intent. Agent and Driver should fetch the wallet and activity before offering another purchase. A previously pending purchase may already be credited. Use the existing verify action for an unresolved ID. Always show a review hold until reconciled. A credit never switches an operator online, approves access or releases a commission.
+
+The dedicated staging timer checks only references in staging_live_collections. The first fallback is eligible after one minute. Each run selects at most 50 due references and stops starting checks after 35 seconds. The retry interval increases from one minute to five minutes after ten minutes, thirty minutes after one hour, and six hours after a day. Verified success, failure and review stop scheduled retries. An unknown outcome stays pending. Neither callback handling nor the recovery command resubmits a collection. The provider may be contacted for status even while new collections are paused.
+
+Deploy migration 2026_12_31_000002_schedule_live_collection_checks and the backend code before enabling the [systemd units](../deploy/collections). The timer runs under nwc-staging independently of the general Laravel scheduler. Use these commands for a read-only check on the staging VPS.
+
+```sh
+systemctl is-active nwc-staging-collections.timer
+systemctl show nwc-staging-collections.service -p Result -p ExecMainStatus
+cd /srv/nwc-staging/app
+sudo -u nwc-staging php8.3 artisan payments:reconcile-mobile --report
+```
+
+The report only reads local counts by app and status. Investigate review and unmatched records against the merchant statement, original reference, ZMW amount and existing receipt or ledger entry. A failed worker needs investigation even if the next retry succeeds. For rollback, stop the timer before removing worker code. Keep the references and ledger history for reconciliation. The original signed webhook and authenticated app paths remain available when the timer is stopped.

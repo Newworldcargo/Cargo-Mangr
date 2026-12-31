@@ -1,0 +1,10 @@
+[Unit]
+Description=Recover pending NWC staging mobile payments every minute
+
+[Timer]
+OnActiveSec=15s
+OnUnitActiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
