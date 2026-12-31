@@ -135,6 +135,51 @@ try {
     }
     $r = $act('handover',['from'=>$replacement,'to'=>'hub','received'=>$all,'condition'=>'good','position'=>$point(0)]);
     verifyTruck($r['state']==='completed' && $r['load_g']===0 && count($all)===12,'six agents and all twelve warehouse receipts');
+
+    // Six pickups and six recipients. No two 300 kg parcels fit the same 500 kg truck.
+    $multi = ['capability'=>'nwc_truck','depot'=>$point(0),'radius_m'=>500,'start_at'=>$utc(-5),
+        'finish_by'=>$utc(3600),'evidence_ref'=>$key()];
+    $scans = [];
+    foreach (range(0,12) as $i) {
+        foreach (range(0,12) as $j) $multi['travel_s'][$i][$j] = abs($i-$j)*15;
+        if (!$i) continue;
+        $stop = 's'.$i;
+        $multi['stops'][] = ['id'=>$stop,'party'=>'party'.$i,'position'=>$point($i),
+            'ready_at'=>$utc(-10),'finish_by'=>$utc(3600),'service_s'=>30,'authority_ref'=>$key()];
+        if ($i<=6) {
+            $to = 's'.($i+6);
+            $ref = $key();
+            $multi['parcels'][] = ['ref'=>$ref,'pickup'=>$stop,'delivery'=>$to,'mass_g'=>300000,
+                'volume_l'=>600,'helpers'=>1,'clearance_mm'=>600];
+            $scans[$stop] = ['picked_up'=>[$ref],'delivered'=>[]];
+            $scans[$to] = ['picked_up'=>[],'delivered'=>[$ref]];
+        }
+    }
+    $draft = $go->multiStop($multi,$key());
+    verifyTruck($draft['state']==='draft' && count($draft['itinerary'])===12,'twelve-stop draft');
+    $publish = $key();
+    $r = $go->multiStop($multi,$publish,true);
+    verifyTruck($r['state']==='published' && $r===$go->multiStop($multi,$publish,true),'atomic multi-stop publication replay');
+    $r = $act('ack');
+    foreach ($r['itinerary'] as $index=>$step) {
+        $stop = $step['stop_id'];
+        $i = (int)substr($stop,1);
+        $receipt = ['position'=>$point($i),'party'=>'party'.$i,'stop_id'=>$stop,'condition'=>'good']+$scans[$stop];
+        if ($index===0) {
+            try {
+                $act('stop',['picked_up'=>[]]+$receipt);
+                throw new RuntimeException('EMPTY_SCAN_ACCEPTED');
+            } catch (RuntimeException $e) {
+                verifyTruck($e->getMessage()==='INCOMPLETE_MANIFEST' && $go->route($r['id'])===$r,'missing scan keeps custody unchanged');
+            }
+        }
+        $r = $act('stop',$receipt);
+        if ($r['load_g']!==($index%2===0 ? 300000 : 0) || $r['load_g']!==$step['after_g']
+            || $r['load_l']!==$step['after_l'] || ($index<11 && $r['state']!=='active')) {
+            throw new RuntimeException('LOAD_OR_RESERVATION_FAILED');
+        }
+    }
+    verifyTruck($r['state']==='completed' && $r['load_g']===0,'six customers to six recipients with capacity enforced at every stop');
 } catch (Throwable $e) {
     $failure = $e;
 } finally {

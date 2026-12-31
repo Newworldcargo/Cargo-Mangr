@@ -166,7 +166,21 @@ class DispatchController extends Controller
         abort_unless($service->canManage($request->user(), $shipment), 403);
         if ($request->has('mobile_action')) {
             abort_unless(StagingDeviceGrant::enabled() && !app(ImpersonationService::class)->isActive(),403);
-            $action = $request->validate(['mobile_action'=>'required|in:bill,offer,match,incident,ownership,conversation,branch_count'])['mobile_action'];
+            $action = $request->validate(['mobile_action'=>'required|in:bill,offer,match,truck_preview,incident,ownership,conversation,branch_count'])['mobile_action'];
+            if ($action === 'truck_preview') {
+                $data = $request->validate(['revision'=>'required|integer|min:0','mass_g'=>'required|integer|between:1,100000000',
+                    'scenario'=>'required|string|max:40']);
+                try {
+                    $legs = app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class)->preview($request->user(),
+                        $shipment,$data['revision'],$data['mass_g'],$data['scenario']);
+                } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+                    if ($request->expectsJson() || !in_array($e->getStatusCode(), [409,503], true)) throw $e;
+                    return back()->withErrors(['truck'=>'Preview unavailable. Check the booking, load and service points, then refresh.']);
+                }
+                if ($request->expectsJson()) return response()->json(['legs'=>$legs])->header('Cache-Control','private, no-store');
+                return redirect()->route('shipments.dispatch.index',['mobile'=>$shipment->id])
+                    ->with('truck_preview',['shipment'=>$shipment->id,'scenario'=>$data['scenario'],'legs'=>$legs,'grams'=>$data['mass_g']]);
+            }
             if ($action === 'match') {
                 $data = $request->validate(['revision'=>'required|integer|min:0','mass_g'=>'required|integer|between:1,100000000']);
                 try {

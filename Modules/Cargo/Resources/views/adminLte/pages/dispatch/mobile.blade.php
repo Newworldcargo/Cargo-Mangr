@@ -56,6 +56,38 @@
             </div>
         </form>
     @endif
+    @if($booking && !$job && !$item->captain_id && $cleared && $item->status_id == \Modules\Cargo\Entities\Shipment::APPROVED_STATUS
+        && !$item->is_flagged && !$item->mission_id && !$item->consignment_id)
+        @php($truckOptions = \Modules\Cargo\Services\Mobile\DeliveryMatching::truckOptions($item->branch_id))
+        @if($truckOptions)
+            <details class="card mb-3 p-4" @if(session('truck_preview.shipment') == $item->id) open @endif>
+                <summary class="h5 mb-0">Check truck availability</summary>
+                <form class="mt-3" action="{{ route('shipments.dispatch.store',$item->id) }}" method="POST">
+                    @csrf
+                    <input type="hidden" name="revision" value="{{ (int) $item->revision }}">
+                    <label class="mr-2">Journey
+                        <select class="form-control" name="scenario">
+                            @foreach($truckOptions as $value=>$label)
+                                <option value="{{ $value }}" @if(session('truck_preview.scenario') === $value) selected @endif>{{ $label }}</option>
+                            @endforeach
+                        </select>
+                    </label>
+                    <label class="mr-2">Confirmed weight (grams)
+                        <input class="form-control" name="mass_g" type="number" min="1" max="100000000" required>
+                    </label>
+                    <button class="btn btn-outline-primary" name="mobile_action" value="truck_preview">Check availability</button>
+                </form>
+                @if(session('truck_preview.shipment') == $item->id)
+                    <p class="mt-2 mb-0">At last check for {{ session('truck_preview.grams') }} g
+                        @foreach(session('truck_preview.legs') as $leg)
+                            · {{ ucfirst($leg['resource']) }} {{ $leg['available'] ? 'candidate found' : 'unavailable' }}
+                        @endforeach
+                    </p>
+                @endif
+                <small class="text-muted">Preview only. This check leaves the booking unchanged and reserves no vehicle.</small>
+            </details>
+        @endif
+    @endif
     @if($canOffer)
         <div class="card mb-3"><div class="card-body p-4">
             <h4 class="h5">Send mobile offer</h4>

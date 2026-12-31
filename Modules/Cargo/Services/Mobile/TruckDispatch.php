@@ -148,17 +148,84 @@ trait TruckDispatch
         }
     }
 
+    /** One open-ended truck run. Only the isolated rehearsal may claim inventory. */
+    public function multiStop(array $input, string $key, bool $publish = false): array
+    {
+        if ($publish) $this->scenarioAccess('control');
+        self::fields($input,['depot','radius_m','start_at','finish_by','stops','parcels','travel_s','capability','evidence_ref']);
+        if (!preg_match('/^(nwc_truck|truck_[1-9][0-9]*)$/D',$input['capability'] ?? '')
+            || !is_array($input['stops'] ?? null) || !array_is_list($input['stops']) || count($input['stops']) < 2
+            || empty($input['parcels']) || !array_is_list($input['parcels'])
+            || ($publish && !preg_match(self::ID,$input['evidence_ref'] ?? ''))) {
+            throw new InvalidArgumentException('INVALID_MANIFEST');
+        }
+        if (count($input['stops']) > 12 || count($input['parcels']) > 100) {
+            throw new InvalidArgumentException('SPLIT_REQUIRED');
+        }
+        $input['depot'] = self::pin($input['depot'] ?? []);
+        $parties = $parcels = [];
+        foreach ($input['stops'] as $i=>$stop) {
+            self::fields($stop,['id','party','position','ready_at','finish_by','service_s','authority_ref']);
+            foreach (['id','party','authority_ref'] as $field) {
+                if (!preg_match(self::ID,$stop[$field] ?? '')) throw new InvalidArgumentException('INVALID_STOP');
+            }
+            if (isset($parties[$stop['id']])) throw new InvalidArgumentException('DUPLICATE_STOP');
+            $parties[$stop['id']] = $stop['party'];
+            $input['stops'][$i]['position'] = self::pin($stop['position'] ?? []);
+        }
+        foreach ($input['parcels'] as $parcel) {
+            self::fields($parcel,['ref','pickup','delivery','mass_g','volume_l','clearance_mm','helpers']);
+            if (!preg_match(self::ID,$parcel['ref'] ?? '') || isset($parcels[$parcel['ref']])
+                || !isset($parties[$parcel['pickup'] ?? ''],$parties[$parcel['delivery'] ?? ''])
+                || $parcel['pickup'] === $parcel['delivery']) throw new InvalidArgumentException('INVALID_PARCEL');
+            $parcels[$parcel['ref']] = $parcel;
+        }
+        $result = $publish ? $this->request('control','/v1/dispatch/routes/multi',$input,$key)
+            : $this->request('planner','/v1/routes/multi',$input,$key);
+        if (($result['state'] ?? '') !== ($publish ? 'published' : 'draft')
+            || ($result['multi']['capability'] ?? null) !== $input['capability']) {
+            throw new RuntimeException('INVALID_ENGINE_RESPONSE');
+        }
+        if (!empty($result['reason']) && !$publish) return $this->summary($result);
+        // Verify the response is a complete permutation with each unload after its pickup.
+        $aboard = [];
+        $grams = $litres = 0;
+        foreach ($result['itinerary'] ?? [] as $i=>$step) {
+            $stop = $step['stop_id'] ?? '';
+            if (!isset($parties[$stop]) || $parties[$stop] !== ($step['party'] ?? null)
+                || ($result['sequence'][$i]['agent'] ?? null) !== $stop) throw new RuntimeException('INVALID_STOP_ORDER');
+            unset($parties[$stop]);
+            foreach ($step['unload'] as $ref) {
+                if (($aboard[$ref]['delivery'] ?? null) !== $stop) throw new RuntimeException('INVALID_UNLOAD');
+                $grams -= $aboard[$ref]['mass_g'];
+                $litres -= $aboard[$ref]['volume_l'];
+                unset($aboard[$ref]);
+            }
+            foreach ($step['load'] as $ref) {
+                if (($parcels[$ref]['pickup'] ?? null) !== $stop) throw new RuntimeException('INVALID_PICKUP');
+                $aboard[$ref] = $parcels[$ref];
+                $grams += $parcels[$ref]['mass_g'];
+                $litres += $parcels[$ref]['volume_l'];
+                unset($parcels[$ref]);
+            }
+            if ($grams !== $step['after_g'] || $litres !== $step['after_l']) throw new RuntimeException('INVALID_LOAD');
+        }
+        if ($parties || $parcels || $aboard) throw new RuntimeException('INCOMPLETE_SEQUENCE');
+        return $this->summary($result);
+    }
+
     public function roundAction(string $id, string $action, array $body, string $key): array
     {
         self::engineId($id);
         $extra = match ($action) {
             'publish','ack','breakdown','resume','cancel','discard' => [],
+            'stop' => ['party','stop_id','position','condition','delivered','picked_up'],
             'handover' => ['from','to','received','position','condition'],
             'reroute' => ['position','travel_s'],
             'transfer' => ['to','vehicle','position','received','condition','next_leg_s','release_ref','acceptance_ref'],
             default => throw new InvalidArgumentException('INVALID_ROUND_ACTION'),
         };
-        $principal = in_array($action,['ack','handover'],true) ? 'receipts' : 'control';
+        $principal = in_array($action,['ack','handover','stop'],true) ? 'receipts' : 'control';
         $this->scenarioAccess($principal);
         self::proof($body,'driver');
         self::fields($body,array_merge(['driver','version','evidence_ref'],$extra));
@@ -170,11 +237,12 @@ trait TruckDispatch
             throw new InvalidArgumentException('INVALID_TRANSFER');
         }
         $path = match ($action) {
+            'stop' => '/v1/handovers/stop',
             'handover' => '/v1/handovers',
             'ack' => "/v1/routes/$id/ack",
             default => "/v1/dispatch/routes/$id/$action",
         };
-        if ($action === 'handover') $body['route_id'] = $id;
+        if (in_array($action,['handover','stop'],true)) $body['route_id'] = $id;
         $result = $this->request($principal,$path,$body,$key);
         if (($result['id'] ?? null) !== $id || ($result['version'] ?? null) !== $body['version']+1
             || ($action === 'transfer' && (($result['driver'] ?? null) !== $body['to'] || ($result['vehicle'] ?? null) !== $body['vehicle']))) {

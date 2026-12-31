@@ -1,9 +1,9 @@
-# Staging collection planner
+# Staging dispatch and collection planning
 
-The service uses [Greenwebb matching-engine v0.10](https://github.com/Greenwebb/matching-engine/tree/b7b1d52b1fb1cebbf6bbbd7870fe89d717c7eed4) with the upstream go.mod and go.sum. Build outside the Laravel tree. On this host the tested toolchain is Go 1.25.14 linux/amd64.
+The service uses [Greenwebb matching-engine v0.11](https://github.com/Greenwebb/matching-engine/tree/d50c3a206fdbf2a94393371456058f2598707f5b) with the upstream go.mod and go.sum. Build outside the Laravel tree. On this host the tested toolchain is Go 1.25.14 linux/amd64.
 
 ```sh
-git checkout --detach b7b1d52b1fb1cebbf6bbbd7870fe89d717c7eed4
+git checkout --detach d50c3a206fdbf2a94393371456058f2598707f5b
 go mod download && go mod verify
 CGO_ENABLED=0 go test -mod=readonly -p 1 ./...
 CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o matching-engine .
@@ -14,15 +14,16 @@ From the backend checkout, install as root with the path to the tested binary in
 ```sh
 install -D -m 755 "$MATCH_BINARY" /usr/local/lib/nwc-staging/matching/matching-engine
 python3 deploy/matching/provision.py
+python3 deploy/matching/enable-rehearsal.py
 install -m 644 deploy/matching/nwc-staging-matching.service /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now nwc-staging-matching
 curl --fail http://127.0.0.1:9087/readyz
 ```
 
-Only loopback is bound. Never add a public reverse proxy. The service runs under a separate dynamic user and holds a single local bbolt writer. Private state and three daily backup slots live under /var/lib/nwc-staging-matching. Local copies do not cover host loss. Follow the [upstream maintenance runbook](https://github.com/Greenwebb/matching-engine/blob/b7b1d52b1fb1cebbf6bbbd7870fe89d717c7eed4/docs/RESILIENCE.md) before restoration or retention changes. Monitor disk usage, service restarts and memory. Admission settings are limits, not measured capacity.
+Only loopback is bound. Never add a public reverse proxy. The service runs under a separate dynamic user and holds a single local bbolt writer. Private state and three daily backup slots live under /var/lib/nwc-staging-matching. Local copies do not cover host loss. Follow the [upstream maintenance runbook](https://github.com/Greenwebb/matching-engine/blob/d50c3a206fdbf2a94393371456058f2598707f5b/docs/RESILIENCE.md) before restoration or retention changes. Monitor disk usage, service restarts and memory. Admission settings are limits, not measured capacity.
 
-The systemd manager loads a private credential copy at startup. Rotate the matching client and principal files together and restart the service. Separate rehearsal and staging tenants use different keys. Neither can publish dispatches or change custody. To stop the pilot disable the Laravel integration first, then stop the unit. Preserve the state directory and credentials. Do not start a second writer.
+The systemd manager loads a private credential copy at startup. Rotate the matching client and principal files together and restart the service. Separate rehearsal and staging tenants use different keys. The staging tenant cannot publish dispatches or change custody in Go. Only the isolated rehearsal tenant has execution credentials. To stop the pilot disable the Laravel integration first, then stop the unit. Preserve the state directory and credentials. Do not start a second writer.
 
 ## Laravel operator interface
 
@@ -37,7 +38,7 @@ php artisan nwc:matching plan --key="$round_id" < approved-round.json
 php artisan nwc:matching route --id="$route_id"
 ```
 
-Use the [NWC request format](https://github.com/Greenwebb/matching-engine/blob/b7b1d52b1fb1cebbf6bbbd7870fe89d717c7eed4/NWC.md) and [shift schema](https://github.com/Greenwebb/matching-engine/blob/b7b1d52b1fb1cebbf6bbbd7870fe89d717c7eed4/DISPATCH.md). The operator supplies verified inputs. Never pipe a raw mobile request into a command.
+Use the [NWC request format](https://github.com/Greenwebb/matching-engine/blob/d50c3a206fdbf2a94393371456058f2598707f5b/NWC.md) and [shift schema](https://github.com/Greenwebb/matching-engine/blob/d50c3a206fdbf2a94393371456058f2598707f5b/DISPATCH.md). The operator supplies verified inputs. Never pipe a raw mobile request into a command.
 
 - Observe accepts a JSON array of 1–32 approved resources, 16 KiB maximum. Use opaque id and vehicle values, capability nwc_truck, verified and online booleans, capacity_g, consented position with lat and lon and observed_at in UTC. Send on authorized updates only. Stale observations cannot win. Stop sending when consent ends. Do not copy continuous customer or operator location history.
 - Shift requires rider, vehicle, version (zero initially), until, evidence_ref and approved equipment (volume_l, aperture_mm, helpers). Read the current roster version before updating. Set until to null to end a shift. Only use approved employees and equipment at the pilot facility.
@@ -64,19 +65,19 @@ runuser -u nwc-staging -- python3 scripts/rehearse-matching.py
 
 Install deploy/matching/rehearse.py as scripts/rehearse-matching.py in the staging release. Readiness checks Go health and authenticated staging route lookup without writes. Rehearsal exercises writes with separate credentials. Neither proves real fleet availability. The integration is invoked through the backend service or Artisan. No automatic dispatch trigger runs on booking or GPS updates. The generic dispatch.delivery profile supports NWC without a business-specific adapter.
 
-## Upgrading an existing 0.9 installation
+## Upgrading an existing 0.9 or 0.10 installation
 
-Build the pinned commit above. Back up the installed executable and principals.json privately. Stop only nwc-staging-matching and copy the closed engine.db with its original ownership and mode. Add plans.read to each planner principal without changing keys or other principals. Install the tested binary and restart. Run readiness and both rehearsals before enabling any new workflow. If startup fails, stop the unit, restore the previous executable and principals and assess database compatibility before restarting. Never overwrite newer decisions with a snapshot.
+Build the pinned commit above. Back up the installed executable and principals.json privately. Stop only nwc-staging-matching and copy the closed engine.db with its original ownership and mode. Confirm plans.read on each planner principal. Back up nwc_rehearsal.json privately and run enable-rehearsal.py once if the three rehearsal principals are absent. Keep the staging credentials unchanged. Install the tested binary and restart. Run readiness and both rehearsals before enabling any new workflow. If startup fails, stop the unit, restore the previous executable and principals and assess database compatibility before restarting. Never overwrite newer decisions with a snapshot.
 
 ## Local team matching
 
-Go 0.10 ranks two independent dispatch.delivery legs. The customer pickup goes to the approved branch handoff with an Agent. A Driver takes the parcel from that handoff to the recipient. The current mobile workflow requires both operators to accept before pickup. The handoff is a configured physical meeting point for this branch. Leave branches with variable meeting points disabled.
+Go 0.11 ranks two independent dispatch.delivery legs. The customer pickup goes to the approved branch handoff with an Agent. A Driver takes the parcel from that handoff to the recipient. The current mobile workflow requires both operators to accept before pickup. The handoff is a configured physical meeting point for this branch. Leave branches with variable meeting points disabled.
 
 1. Keep NWC_MATCHING_AUTO off until a real handoff and a dedicated vehicle per operator have been verified. Configure NWC_MATCHING_HUBS as a JSON object keyed by branch ID, each containing numeric lat and lon. Both the hub and booking pins must pass the existing local service-area check. NWC_MATCHING_RADIUS_M defaults to 5000 and supports 1 through 10000. Use the same private cache for CLI and HTTP workers. Set NWC_MATCHING_AUTO=true only for the approved pilot after consent and location retention review. Disabling it stops new matches and leaves committed jobs intact.
 2. Feed verified, consented check-ins during service through the trusted backend method DeliveryMatching::observe or the command below. Supply grant (current access event ID), role (agent or driver), vehicle (stable dedicated fleet reference), positive capacity_g, position (lat and lon), observed_at (Unix seconds) and consent=true. The trusted fleet source must validate vehicle, load capacity, location accuracy and permission. Never pass an unverified phone request or reuse customer live-location shares. Going offline invalidates the availability revision. Stop refreshing when consent ends. Observations expire for selection after 60 seconds. Go persists its most recent observation and backups independently.
 3. For an approved paid local booking, send to Dispatch without picking a driver. Open Mobile delivery, confirm the total load in grams and choose **Match and send offer**. An authorized dispatcher initiates selection. There is no background job that assigns on payment. Laravel requests POST /v1/plans twice in offer mode using role and branch capabilities. Go evaluates proximity, freshness and capacity. No customer names, phone numbers, addresses or payment records go into those requests.
 4. Laravel locks the shipment, rechecks payment, revision, branch, access, availability, float, distinct operators and existing work, assigns the captain and creates a single 15-minute mobile offer atomically. The audit event is shipment_team_match. The existing Agent and Driver acceptance, scan, payment, custody, incident and Customer confirmation contracts remain in effect. There are no new mobile endpoints. A declined or expired offer returns to staff for review. Existing jobs, manually assigned captains, international shipments and missions stay outside this action.
-5. On shortage, incomplete search or network failure, refresh before retrying or use manual dispatch. The integration does not create engine demands or employee_auto reservations. Those would compete with Laravel acceptance and expiration. Live rerouting and truck custody transfers require separate reconciliation before activation.
+5. On shortage, incomplete search or network failure, refresh before retrying or use manual dispatch. The integration does not create engine demands or employee_auto reservations. Those would compete with Laravel acceptance and expiration. Live rerouting and truck custody transfers run in the [isolated truck rehearsal](#truck-workflows) pending reconciliation with host evidence.
 
 ~~~sh
 runuser -u nwc-staging -- php8.3 artisan nwc:matching courier < verified-check-in.json
@@ -91,3 +92,40 @@ NWC_GO_REHEARSAL=1 vendor/bin/phpunit --filter 'automatic team'
 ~~~
 
 Physical device acceptance still requires an authorized branch, fresh check-ins and verification of the handoff in the field. The rehearsal is independent of these inputs.
+
+## Truck workflows
+
+### Staging controls
+
+From Dispatch, open Mobile delivery on a paid, approved, unassigned local booking. **Check truck availability** sends a read-only request to Go. The operator confirms the weight in grams. Booking addresses and pins must still match the accepted booking. Only manage-dispatch staff with shipment access can check. The result is a snapshot of candidates by leg. Neither a reservation nor an assignment is made. Leave the existing mobile offer flow in charge of its own work.
+
+The staging fleet feed uses observe with capability `truck_BRANCHID` where BRANCHID is the numeric branch ID. Each dedicated truck needs a verified recent position, vehicle reference, capacity and a matching authorized equipment shift. Keep one stable resource ID per driver. The existing `nwc_truck` pool serves separately managed collection rounds. Do not duplicate identities across pools. NWC_MATCHING_HUBS and NWC_MATCHING_WAREHOUSES are separate JSON maps of branch IDs to approved lat/lon points. Only serviceable pins are accepted. Leave absent points unconfigured. A candidate for the second leg can change before handoff.
+
+| Journey | Preview scenario | Required approved pins |
+| --- | --- | --- |
+| Customer → truck → customer | customer_customer | pickup, destination |
+| Customer → truck → warehouse | customer_warehouse | pickup, warehouse |
+| Warehouse → truck → customer | warehouse_customer | warehouse, destination |
+| Customer → agent → truck → warehouse | customer_agent_warehouse | pickup, agent, warehouse |
+| Agent → truck → customer | agent_customer | agent, destination |
+| Agents → truck → warehouse | plan | depot, visits and directed travel times |
+| Multiple pickups and recipients | multi | depot, unique stops and directed travel times |
+
+For the first five, the private Artisan preview command takes scenario, reference, branch, mass_g and the required lat/lon objects on stdin. The staff action derives these from Laravel. No phone, name or address text belongs in an engine request. Warehouse availability does not establish warehouse custody.
+
+### Rehearsal and mobile integration
+
+Run from the staging app directory after copying deploy/matching/truck-rehearsal.php into scripts. The check creates isolated test fleet observations, closes its shifts and exercises the running Go process. It never uses real shipments. Keep customer payment, approvals, notifications, operational roles and evidentiary records in Laravel.
+
+~~~sh
+runuser -u nwc-staging -- php8.3 scripts/truck-rehearsal.php
+~~~
+
+Only nwc_rehearsal can run the following execution commands with `php artisan nwc:matching ACTION --rehearsal`. Add --key for each write and supply the approved JSON on stdin. Always retry a timeout with the same key and payload. Read back current state before starting another operation. Never retry a prior offer after the version has changed.
+
+* **begin** accepts the preview input. Go selects a truck with employee_auto or issues an agent offer. Read current state with **leg** and --id. Use **leg-action** with --id and --operation for accept, decline, pickup, deliver, cancel or return. Include rider, version, evidence_ref and offer_id when responding. A linked truck leg needs a second begin with the original manifest and --id of the completed first leg. The original origin, handoff, load, branch and warehouse must match.
+* **multi** submits a draft using the [Go 0.11 schema](https://github.com/Greenwebb/matching-engine/blob/d50c3a206fdbf2a94393371456058f2598707f5b/docs/MULTISTOP.md). **multi-publish** selects and claims atomically with evidence_ref. Each parcel needs exactly one pickup and one delivery stop. The host groups 2–12 stops and 1–100 parcels per truck, with requests up to 16 KiB. Each stop has a service window. The host supplies the directed matrix and a departure point. Split oversized work explicitly. Go enforces capacity after each stop. A temporary zero load between stops does not release the vehicle.
+* **round-action** takes the route --id, --operation, version, driver and evidence_ref. Publish a reviewed draft, then ack as the assigned driver. Use handover for agent rounds or stop for multi-stop exchanges. Stop requires real scans in both delivered and picked_up lists, stop_id, party, position and condition. Planned instructions never count as scan evidence. The driver-facing summary omits GPS, party and parcel references. Retain the approved manifest privately. A missing scan, stale version or damaged package needs investigation before continuing.
+* A reroute takes the current position and updated travel_s. Keep the current sequence until the driver acknowledges the pending version. After breakdown, transfer requires fresh positions for both trucks, a qualified replacement, all loaded references and separate release and acceptance proofs. Failed transfers leave the original route frozen. Transfer applies to loaded routes, not standalone demands.
+
+The current Agent and Driver clients still use the existing two-operator mobile assignment contract. Never manufacture an Agent for a truck-only job. Before exposing engine-owned work to live devices, bind the job and route IDs to a single shipment writer, persist command receipts, authenticate the driver and receiving parties, verify scans and consent, reconcile events and replay failures, then verify physical devices. Do not copy rehearsal execution scopes to the staging tenant.

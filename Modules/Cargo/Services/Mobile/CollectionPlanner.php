@@ -215,12 +215,16 @@ final class CollectionPlanner
             $route['sequence'] = array_map(static fn (array $stop) =>
                 array_intersect_key($stop, ['agent'=>true, 'finish_at'=>true]), $route['sequence']);
         }
+        if (isset($route['itinerary'])) {
+            $route['itinerary'] = array_map(static fn (array $step) => array_intersect_key($step,
+                array_flip(['stop_id','finish_at','after_g','after_l'])), $route['itinerary']);
+        }
         if (isset($route['pending'])) {
             $route['pending'] = ['return_at'=>$route['pending']['return_at'],
                 'sequence'=>array_map(static fn (array $stop) => array_intersect_key($stop,['agent'=>true,'finish_at'=>true]),
                     $route['pending']['sequence'])];
         }
         return array_intersect_key($route, array_flip(['id','version','office','state','reason','driver','vehicle',
-            'sequence','return_at','pending','next_stop','load_g','load_l']));
+            'sequence','itinerary','return_at','pending','next_stop','load_g','load_l']));
     }
 }

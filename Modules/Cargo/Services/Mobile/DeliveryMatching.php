@@ -58,9 +58,25 @@ final class DeliveryMatching
         return $result;
     }
 
-    private function journey(User $actor, Shipment $s, int $revision, int $grams): array
+    /** Only approved endpoint combinations. Never infer a warehouse from a customer address. */
+    public static function truckOptions(int $branch): array
     {
-        abort_unless(self::enabled($s->branch_id) && !app(ImpersonationService::class)->isActive()
+        if (!app()->environment('staging') || !StagingDeviceGrant::enabled() || config('nwc_matching.enabled') !== true) return [];
+        $options = ['customer_customer'=>'Customer to customer'];
+        $warehouse = is_array(config('nwc_matching.warehouses')[$branch] ?? null);
+        $hub = is_array(config('nwc_matching.hubs')[$branch] ?? null);
+        if ($warehouse) {
+            $options['customer_warehouse'] = 'Customer to warehouse';
+            $options['warehouse_customer'] = 'Warehouse to customer';
+        }
+        if ($hub) $options['agent_customer'] = 'Agent to customer';
+        if ($hub && $warehouse) $options['customer_agent_warehouse'] = 'Customer via agent to warehouse';
+        return $options;
+    }
+
+    private function bookingPins(User $actor, Shipment $s, int $revision, int $grams): array
+    {
+        abort_unless(self::truckOptions($s->branch_id) && !app(ImpersonationService::class)->isActive()
             && app(ShipmentDispatchService::class)->canManage($actor,$s),403);
         abort_unless((int)$s->revision === $revision && !$s->captain_id && !$s->mission_id && !$s->consignment_id
             && !$s->is_flagged && $s->status_id == Shipment::APPROVED_STATUS
@@ -74,7 +90,34 @@ final class DeliveryMatching
         $form = $b->payload['form'] ?? [];
         abort_unless(($form['pickup'] ?? null) === $s->client_address && ($form['destination'] ?? null) === $s->reciver_address,409);
         $point = fn ($key) => $this->point(['lat'=>$form[$key.'Latitude'] ?? null,'lon'=>$form[$key.'Longitude'] ?? null]);
-        return [$point('pickup'), $this->point(config('nwc_matching.hubs')[$s->branch_id]), $point('destination')];
+        return [$point('pickup'), $point('destination')];
+    }
+
+    private function journey(User $actor, Shipment $s, int $revision, int $grams): array
+    {
+        abort_unless(self::enabled($s->branch_id),403);
+        [$from,$to] = $this->bookingPins($actor,$s,$revision,$grams);
+        return [$from,$this->point(config('nwc_matching.hubs')[$s->branch_id]),$to];
+    }
+
+    public function preview(User $actor, Shipment $s, int $revision, int $grams, string $scenario): array
+    {
+        $branch = (int)$s->branch_id;
+        abort_unless(isset(self::truckOptions($branch)[$scenario]),422);
+        [$from,$to] = $this->bookingPins($actor,$s,$revision,$grams);
+        $manifest = ['reference'=>$this->opaque("shipment:$s->id:$revision"), 'scenario'=>$scenario,
+            'branch'=>$branch, 'mass_g'=>$grams];
+        if (str_starts_with($scenario,'customer_')) $manifest['pickup'] = $from;
+        if (str_ends_with($scenario,'_customer')) $manifest['destination'] = $to;
+        if (str_contains($scenario,'agent')) $manifest['agent'] = $this->point(config('nwc_matching.hubs')[$branch]);
+        if (str_contains($scenario,'warehouse')) $manifest['warehouse'] = $this->point(config('nwc_matching.warehouses')[$branch]);
+        try {
+            $legs = app(CollectionPlanner::class)->truckPreview($manifest);
+        } catch (\RuntimeException $error) {
+            abort(503,'Truck planning is unavailable.');
+        }
+        // Only disclose availability to staff. An engine ID is not a Laravel driver profile.
+        return array_map(static fn ($leg) => ['resource'=>$leg['resource'],'available'=>$leg['shortlist_count'] > 0],$legs);
     }
 
     private function select(array $ids, string $scope, int $grams, ?array $other): array

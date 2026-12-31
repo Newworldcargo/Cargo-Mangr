@@ -7,7 +7,7 @@ use Modules\Cargo\Services\Mobile\CollectionPlanner;
 
 final class MatchingRound extends Command
 {
-    protected $signature = 'nwc:matching {action : ready, courier, observe, shift, roster, plan, route, preview, begin, leg, leg-action or round-action}
+    protected $signature = 'nwc:matching {action : ready, courier, observe, shift, roster, plan, route, multi, multi-publish, preview, begin, leg, leg-action or round-action}
         {--operation= : Approved action for the supplied route or leg ID}
         {--key= : Stable command ID for a write} {--id= : Opaque driver or route ID for a read}
         {--rehearsal : Use the isolated verification tenant}';
@@ -18,7 +18,7 @@ final class MatchingRound extends Command
         try {
             $engine = new CollectionPlanner($this->option('rehearsal'));
             $action = $this->argument('action');
-            if (in_array($action, ['observe','shift','plan','courier','preview','begin','leg-action','round-action'], true)) {
+            if (in_array($action, ['observe','shift','plan','courier','multi','multi-publish','preview','begin','leg-action','round-action'], true)) {
                 if (stream_isatty(STDIN)) throw new \InvalidArgumentException('JSON_STDIN_REQUIRED');
                 $body = stream_get_contents(STDIN, 16385);
                 if (strlen($body) > 16384) throw new \InvalidArgumentException('BODY_LIMIT');
@@ -28,6 +28,7 @@ final class MatchingRound extends Command
             $result = match ($action) {
                 'courier' => $this->option('rehearsal') ? throw new \InvalidArgumentException('INVALID_TENANT')
                     : app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class)->observe($input),
+                'multi','multi-publish' => $engine->multiStop($input,(string)$this->option('key'),$action==='multi-publish'),
                 'preview' => $engine->truckPreview($input),
                 'begin' => $engine->beginLeg($input,(string)$this->option('key'),$this->option('id')),
                 'leg' => $engine->leg((string)$this->option('id')),

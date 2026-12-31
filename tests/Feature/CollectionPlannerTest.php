@@ -76,6 +76,34 @@ class CollectionPlannerTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    public function test_multi_stop_drafts_limit_size_validate_custody_order_and_redact_proofs(): void
+    {
+        $point = ['lat'=>-15.38,'lon'=>28.31];
+        $stop = ['party'=>'sender','authority_ref'=>'signed','position'=>$point,'ready_at'=>'2030-01-01T10:00:00Z',
+            'finish_by'=>'2030-01-01T11:00:00Z','service_s'=>60];
+        $manifest = ['capability'=>'truck_9','depot'=>$point,'radius_m'=>500,'start_at'=>$stop['ready_at'],
+            'finish_by'=>$stop['finish_by'],'travel_s'=>[[0,10,20],[10,0,10],[20,10,0]],
+            'stops'=>[['id'=>'a']+$stop,['id'=>'b','party'=>'recipient']+$stop],
+            'parcels'=>[['ref'=>'box','pickup'=>'a','delivery'=>'b','mass_g'=>7000,'volume_l'=>20,'clearance_mm'=>100,'helpers'=>1]]];
+        $route = ['id'=>str_repeat('e',32),'state'=>'draft','version'=>1,'driver'=>'t','vehicle'=>'v',
+            'multi'=>['capability'=>'truck_9'],'return_at'=>$stop['finish_by'],'sequence'=>[['agent'=>'a'],['agent'=>'b']],
+            'itinerary'=>[['stop_id'=>'a','party'=>'sender','load'=>['box'],'unload'=>[],'after_g'=>7000,'after_l'=>20],
+                ['stop_id'=>'b','party'=>'recipient','load'=>[],'unload'=>['box'],'after_g'=>0,'after_l'=>0]]];
+        $bad = $route;
+        $bad['itinerary'][0]['unload'] = ['box'];
+        Http::fakeSequence()->push($route,201)->push($bad,201);
+        $planner = new CollectionPlanner;
+        $result = $planner->multiStop($manifest,'draft');
+        $this->assertSame(['stop_id'=>'a','after_g'=>7000,'after_l'=>20],$result['itinerary'][0]);
+        try { $planner->multiStop($manifest,'wrong'); $this->fail('Invalid order'); }
+        catch (\RuntimeException $e) { $this->assertSame('INVALID_UNLOAD',$e->getMessage()); }
+        try { $planner->multiStop($manifest,'publish',true); $this->fail('Exposed publisher'); }
+        catch (\RuntimeException $e) { $this->assertSame('SCENARIO_WRITES_DISABLED',$e->getMessage()); }
+        try { $planner->multiStop(['stops'=>array_fill(0,13,$stop)]+$manifest,'large'); $this->fail('Oversized'); }
+        catch (\InvalidArgumentException $e) { $this->assertSame('SPLIT_REQUIRED',$e->getMessage()); }
+        Http::assertSentCount(2);
+    }
+
     public function test_staging_only_with_no_tenant_fallback(): void
     {
         Http::fake();

@@ -260,7 +260,11 @@ class MobileOperationsTest extends TestCase
         $this->postJson($store,$body)->assertForbidden();
         config(['nwc_matching.enabled'=>true,'nwc_matching.automatic'=>true,
             'nwc_matching.hubs'=>[$s->branch_id=>['lat'=>-15.387,'lon'=>28.31]]]);
-        $this->get($screen)->assertOk()->assertSee('Match and send offer');
+        $this->get($screen)->assertOk()->assertSee('Match and send offer')->assertSee('Check truck availability');
+        $preview = ['mobile_action'=>'truck_preview','scenario'=>'customer_customer']+$body;
+        $this->postJson($store,['scenario'=>'customer_warehouse']+$preview)->assertUnprocessable();
+        $this->actingAs($this->driver)->postJson($store,$preview)->assertForbidden();
+        $this->actingAs($this->admin);
         DB::table('shipment_payment_receipts')->where('shipment_id',$s->id)->update(['refunded'=>true]);
         $this->postJson($store,$body)->assertStatus(409);
         DB::table('shipment_payment_receipts')->where('shipment_id',$s->id)->update(['refunded'=>false]);
@@ -291,10 +295,16 @@ class MobileOperationsTest extends TestCase
                 $reply = ['accepted'=>1];
             } else {
                 $this->assertSame('dispatch.delivery',$data['profile']);
-                $this->assertContains($data['mass_g'], [4000,6000]);
-                $this->assertSame(str_starts_with($data['capability'],'agent_') ? -15.387 : -15.4162,$data['destination']['lat']);
-                $this->assertSame(str_starts_with($data['capability'],'agent_') ? -15.3665 : -15.387,$data['pickup']['lat']);
-                $reply = ['search_complete'=>true,'state'=>'ranked','candidates'=>[['id'=>$rows[$data['capability']]]]];
+                if ($data['assignment_mode']==='employee_auto') {
+                    $this->assertSame(-15.3665,$data['pickup']['lat']);
+                    $this->assertSame(-15.4162,$data['destination']['lat']);
+                    if (!$real) return Http::response(['search_complete'=>true,'state'=>'ranked','candidates'=>[['id'=>'private-truck']]]);
+                } else {
+                    $this->assertContains($data['mass_g'], [4000,6000]);
+                    $this->assertSame(str_starts_with($data['capability'],'agent_') ? -15.387 : -15.4162,$data['destination']['lat']);
+                    $this->assertSame(str_starts_with($data['capability'],'agent_') ? -15.3665 : -15.387,$data['pickup']['lat']);
+                    $reply = ['search_complete'=>true,'state'=>'ranked','candidates'=>[['id'=>$rows[$data['capability']]]]];
+                }
             }
             if (!$real) return Http::response($reply);
             return \GuzzleHttp\Promise\Create::promiseFor((new \GuzzleHttp\Client)->send($request->toPsrRequest(),
@@ -309,6 +319,10 @@ class MobileOperationsTest extends TestCase
                     'position'=>['lat'=>-15.38,'lon'=>28.31],'observed_at'=>time()-1]);
             }
             $this->actingAs($this->admin);
+            $snapshot = $this->postJson($store,['pickup'=>['lat'=>1,'lon'=>1]]+$preview)->assertOk()->json();
+            $this->assertSame(['resource','available'],array_keys($snapshot['legs'][0]));
+            $this->assertSame('truck',$snapshot['legs'][0]['resource']);
+            $this->assertNull($s->refresh()->captain_id);
             $this->postJson($store,['mass_g'=>6000]+$body)->assertStatus(409);
             $this->assertNull($s->refresh()->captain_id);
             $this->assertDatabaseMissing('mobile_assignments',['shipment_id'=>$s->id]);

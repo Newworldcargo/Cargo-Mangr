@@ -2,7 +2,7 @@
 
 ## Boundary with the matching engine
 
-[Matching and fulfilment engine v1.1](https://docs.google.com/document/d/1xG5j4ZLGjTgVu-02khjtKu3LOh4s_MIJhFRya9FKMEA/edit) §§ 2, 14, 16, 20 and 24 define a separate NWC pilot. [The staging Go service](../deploy/matching/README.md) handles NWC multi-agent collection drafts for a single office. Laravel delegates sequencing and truck recommendations to Go. Go 0.10 supports business-independent dispatch.delivery plans. No NWC auto-publishing, custody mutation or duplicate assignment writer is enabled. Existing manually directed offers and committed deliveries continue through the [current workflow](mobile-phase-4.md).
+[Matching and fulfilment engine v1.1](https://docs.google.com/document/d/1xG5j4ZLGjTgVu-02khjtKu3LOh4s_MIJhFRya9FKMEA/edit) §§ 2, 14, 16, 20 and 24 define a separate NWC pilot. [The staging Go service](../deploy/matching/README.md) handles NWC multi-agent collection drafts for a single office. Laravel delegates sequencing and truck recommendations to Go. Go 0.11 supports business-independent dispatch.delivery plans and [multi-stop route drafts](../deploy/matching/README.md#truck-workflows). No NWC auto-publishing, custody mutation or duplicate assignment writer is enabled. Existing manually directed offers and committed deliveries continue through the [current workflow](mobile-phase-4.md).
 
 | NWC supplies or verifies | Matching engine returns when approved |
 | --- | --- |
