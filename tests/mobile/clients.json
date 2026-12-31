@@ -2,7 +2,7 @@
   "agent": {
     "repo": "Greenwebb/ncw-agents",
     "branch": "feature/mobile-staging-api",
-    "sha": "ca5dd552987d819627bc23bdb8457bd6511cb90d",
+    "sha": "5150b6f7a2f2a93978c772e7586d630b024c9b13",
     "files": {
       "src/infrastructure/auth/dispatch.js": "edf86de2ff887b12fd10b115b685a5ff97c50775fbd79b22b7c558a7556993cb",
       "src/infrastructure/auth/work-dashboard.js": "8a0faa39b8575dd0483191455678945ce17a26aecd2550576dc2410e191a08c1",
@@ -16,7 +16,7 @@
   "driver": {
     "repo": "Greenwebb/nwc-driver",
     "branch": "feature/mobile-staging-api",
-    "sha": "bfb23aa22c9b460df43a5838793e68e72f1b06c7",
+    "sha": "832ee0e7c5b9642212afcfee973754c3f50ca120",
     "files": {
       "src/infrastructure/auth/dispatch.js": "edf86de2ff887b12fd10b115b685a5ff97c50775fbd79b22b7c558a7556993cb",
       "src/infrastructure/auth/work-dashboard.js": "8a0faa39b8575dd0483191455678945ce17a26aecd2550576dc2410e191a08c1",

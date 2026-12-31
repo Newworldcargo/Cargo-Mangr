@@ -9,8 +9,8 @@ All three use `feature/mobile-staging-api`. These revisions describe GitHub sour
 | App | Source reviewed | Tested with Laravel fixtures |
 | --- | --- | --- |
 | [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/2648cd934ca18af8a5611699665c14110ed61a81/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form, checkout, notifications and proof export | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove, inbox and read actions |
-| [Agent](https://github.com/Greenwebb/ncw-agents/tree/ca5dd552987d819627bc23bdb8457bd6511cb90d/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
-| [Driver](https://github.com/Greenwebb/nwc-driver/tree/bfb23aa22c9b460df43a5838793e68e72f1b06c7/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+| [Agent](https://github.com/Greenwebb/ncw-agents/tree/5150b6f7a2f2a93978c772e7586d630b024c9b13/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+| [Driver](https://github.com/Greenwebb/nwc-driver/tree/832ee0e7c5b9642212afcfee973754c3f50ca120/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
 
 ### Phase 12 interrupted delivery recovery
 
