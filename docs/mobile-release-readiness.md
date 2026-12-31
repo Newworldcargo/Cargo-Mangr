@@ -1,3 +1,5 @@
+[Platform audit and release blockers](nwc-platform-audit.md)
+
 # Phase 12 staging verification · 31 December 2026
 
 **Release decision — hold production promotion.** The next acceptance run needs compatible Android builds, the app screens connected to the services, and an authorized local delivery on staging.
