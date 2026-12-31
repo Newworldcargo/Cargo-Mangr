@@ -1,14 +1,16 @@
 # Mobile API compatibility
 
+[Phase 12 staging verification and Android release gates](mobile-release-readiness.md)
+
 ## Reviewed staging clients
 
 All three use `feature/mobile-staging-api`. These revisions describe GitHub source. An installed build or OTA may be older.
 
 | App | Source reviewed | Tested with Laravel fixtures |
 | --- | --- | --- |
-| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/d6eb37ac7d1a6d2351f3048385fc264c941b2152/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form, checkout, notifications and proof export | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove, inbox and read actions |
-| [Agent](https://github.com/Greenwebb/ncw-agents/tree/fb6eec122116d05fb1e96f18dc3fcc52c27a9478/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
-| [Driver](https://github.com/Greenwebb/nwc-driver/tree/0909b24e9188f5b0f74df3decdbce3cf495b76ec/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/d2e6e9788c368142129f4a0d1e14f0e4ff3e2b00/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form, checkout, notifications and proof export | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove, inbox and read actions |
+| [Agent](https://github.com/Greenwebb/ncw-agents/tree/aa71a956acf8654429145476fbebc415ddbbfd1f/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+| [Driver](https://github.com/Greenwebb/nwc-driver/tree/5b9ad5ef2e000843c0a22d6ddbbfd2826f7f3f90/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
 
 ### Phase 12 interrupted delivery recovery
 
