@@ -1,5 +1,7 @@
 # Local booking distance and automatic team offers
 
+See the [central Lusaka pilot](../matching/ROAD-PILOT.md) for Go routing, Google fallback and OpenStreetMap attribution.
+
 ## Mobile integration
 
 1. Customer sends the map pins as pickup.latitude, pickup.longitude, destination.latitude and destination.longitude to POST /api/v1/bookings/quote. Supply cargo items with per-unit weight in kg and quantity. Total weight includes quantity. Send the actual service, schedule, vehicle and handling. Any distanceKm from the device is an estimate. Laravel calculates a priced quote from the configured tariff. For a manually priced service show the staff-review state. A zero pending amount is never a free delivery.

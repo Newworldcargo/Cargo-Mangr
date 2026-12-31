@@ -6,7 +6,7 @@
 
 The integrated staging branch now includes the upload gateway, gated [operator reads](mobile-production-access.md) and [exact payment recovery](mobile-client-review.md). Both additive migrations ran on staging, bringing the registered total to 219 with none pending. The 76 gateway checks include unauthenticated upload and payment recovery requests. The original findings below are a dated baseline.
 
-The next acceptance run needs a Customer build that accepts signed local ZMW quotes, a real hub and eligible vehicle, and separate approved operators. Keep automatic dispatch and advance pricing off until those inputs are ready. Verify the phone upload, interrupted payment recovery, one receipt and the full pickup and handover sequence. The [upstream engine review](../deploy/matching/README.md) records optional ETA work separately.
+The next acceptance run needs a Customer build that accepts signed local ZMW quotes, a real hub and eligible vehicle, and separate approved operators. Keep automatic dispatch and advance pricing off until those inputs are ready. Verify the phone upload, interrupted payment recovery, one receipt and the full pickup and handover sequence. The [v0.17 road pilot](../deploy/matching/ROAD-PILOT.md) reproduced four incomplete searches across 30 central Lusaka routes. Keep road pricing and road-based dispatch disabled pending field checks.
 
 ## What was checked
 
