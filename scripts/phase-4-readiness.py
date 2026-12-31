@@ -1,0 +1,94 @@
+"""Read-only local staging checks. Never print provider settings or customer data."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+STAGE = Path('/srv/nwc-staging/app')
+SCOPE = [
+    'Modules/Cargo/Services/Mobile', 'Modules/Cargo/Http/Controllers/DispatchController.php',
+    'Modules/Cargo/Services/ShipmentDispatchService.php', 'Modules/CustomerPortalApi',
+    'app/Http/Controllers/Api/MobileOperationsController.php',
+    'app/Http/Controllers/Api/OperatorWalletController.php', 'routes/mobile-operations.php',
+    'config/lipila.php',
+]
+
+# Use effective Laravel configuration, including cached settings. No provider requests.
+PROBE = r"""
+require 'vendor/autoload.php';
+$app = require 'bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+if (!$app->environment('staging') ||
+    config('database.connections.'.config('database.default').'.database') !== 'nwc_stage_full_20261229') {
+    exit(2);
+}
+$gateway = app(Modules\CustomerPortalApi\Services\LipilaGateway::class);
+$routes = app('router')->getRoutes();
+$checks = [
+    'staging migrations applied' => count(array_diff(
+        array_keys($app['migrator']->getMigrationFiles(array_merge($app['migrator']->paths(), [database_path('migrations')]))),
+        $app['migrator']->getRepository()->getRan()
+    )) === 0,
+    'customer and operator routes' => true,
+    'sandbox API host' => config('lipila.base_url') === 'https://api.lipila.dev',
+    'staging webhook URL' => config('lipila.callback_url') === 'https://staging.newworldcargo.com/api/v1/payments/lipila/webhook',
+    'customer provider selected' => config('customerportalapi.payment_provider') === 'lipila',
+    'provider enabled' => (bool) config('lipila.enabled'),
+    'provider configuration present' => $gateway->configured(),
+];
+foreach ([
+    ['GET', 'mobile/customer/dashboard', 'customerDashboard'],
+    ['POST', 'mobile/customer/assignments/1/confirm', 'confirm'],
+    ['GET', 'mobile/agent/wallet', 'show'],
+    ['POST', 'mobile/driver/assignments/1/actions', 'act'],
+    ['GET', 'payments/invoices/1/checkout', 'checkout'],
+    ['POST', 'payments/lipila/webhook', Modules\CustomerPortalApi\Http\Controllers\Api\V1\LipilaWebhookController::class],
+] as [$verb, $uri, $action]) {
+    $request = Illuminate\Http\Request::create('https://staging.newworldcargo.com/api/v1/'.$uri, $verb);
+    try {
+        $route = $routes->match($request);
+        if ($route->getActionMethod() !== $action) $checks['customer and operator routes'] = false;
+    } catch (Throwable $e) {
+        $checks['customer and operator routes'] = false;
+    }
+}
+echo json_encode($checks, JSON_THROW_ON_ERROR);
+"""
+
+
+def git(*args):
+    return subprocess.check_output(['git', *args], cwd=ROOT, stderr=subprocess.DEVNULL).decode().strip()
+
+
+def main():
+    revision = git('rev-parse', 'HEAD')
+    files = {}
+    for entry in git('ls-tree', '-r', revision, '--', *SCOPE).splitlines():
+        info, name = entry.split('\t', 1)
+        files[name] = info.split()[2]
+    if not files or not STAGE.is_dir():
+        raise ValueError
+    changed = [name for name in files if not (STAGE / name).is_file()
+               or git('hash-object', '--no-filters', str(STAGE / name)) != files[name]]
+    print(f'Checked {len(files)} tracked mobile files against {revision}')
+    if changed:
+        for name in changed:
+            print('STOP deployment mismatch', name)
+        return 2
+    print('PASS scoped file comparison')
+    output = subprocess.run(['php8.3', '-r', PROBE], cwd=STAGE, capture_output=True,
+                            timeout=30, check=True).stdout
+    checks = json.loads(output)
+    if not isinstance(checks, dict) or not checks:
+        raise ValueError
+    for name, passed in checks.items():
+        print('PASS' if passed is True else 'STOP', name)
+    return 0 if all(value is True for value in checks.values()) else 1
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        sys.exit('STOP could not verify staging environment, repository or runtime')

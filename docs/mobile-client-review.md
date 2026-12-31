@@ -6,9 +6,9 @@ All three use `feature/mobile-staging-api`. These revisions describe GitHub sour
 
 | App | Source reviewed | Tested with Laravel fixtures |
 | --- | --- | --- |
-| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/1717ae7ea1cfb6af0ebe80f4f6d003a01819eb12/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form and checkout state | Dashboard, invoice recovery, save, list, set default, remove |
-| [Agent](https://github.com/Greenwebb/ncw-agents/tree/ee2c5784ab504b4466ec2827e82489e5acbe25b5/src/infrastructure/auth) | Dispatch, wallet and work dashboard | Offer manifest, dashboard, wallet pagination, review hold |
-| [Driver](https://github.com/Greenwebb/nwc-driver/tree/6b3e850c981f22c1c8633c8ec1a39d5cb28f9c23/src/infrastructure/auth) | Dispatch, wallet and work dashboard | Offer manifest, dashboard, wallet pagination, review hold |
+| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/24b89f16ed2851a038355d00ad0c2f780676658f/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form and checkout state | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove |
+| [Agent](https://github.com/Greenwebb/ncw-agents/tree/ee2c5784ab504b4466ec2827e82489e5acbe25b5/src/infrastructure/auth) | Dispatch, wallet and work dashboard | Offer manifest, dashboard, wallet pagination, review hold, custody actions |
+| [Driver](https://github.com/Greenwebb/nwc-driver/tree/6b3e850c981f22c1c8633c8ec1a39d5cb28f9c23/src/infrastructure/auth) | Dispatch, wallet and work dashboard | Offer manifest, dashboard, wallet pagination, review hold, custody actions |
 
 ### Customer checkout
 
@@ -32,7 +32,7 @@ Customer checks the latest attempt when reopening a bill and requires a matching
 
 ```sh
 export NWC_MOBILE_FIXTURES="$private_dir/fixtures.json"
-vendor/bin/phpunit --filter 'test_mobile_saved_methods_and_operator_contracts|PortalSavedMethodTest|test_phase_three_customer_wallet_is_read_only_and_checkout_is_price_bound|test_float_top_up_mismatch_cannot_create_credit' &&
+vendor/bin/phpunit --filter 'test_native_booking_enters_staff_review|test_mobile_saved_methods_and_operator_contracts|PortalSavedMethodTest|test_phase_three_customer_wallet_is_read_only_and_checkout_is_price_bound|test_float_top_up_mismatch_cannot_create_credit' &&
 node tests/mobile/adapters.cjs "$private_dir" "$NWC_MOBILE_FIXTURES"
 python3 -B tests/scripts/test_mobile_contracts.py
 python3 -B tests/scripts/test_staging_auth.py

@@ -37,3 +37,17 @@ Always use the latest server assignment id, actions and revision. Discard local 
 MobileOperationsTest runs the complete sequence with both manual and signed pricing in a disposable database. It includes a simulated provider, a refused refunded receipt, replay protection, one-time GPS exchange, fee reservation, commissions and delivery confirmation. Separate Redis integration tests exercise demand-driven sharing and session expiry. ShipmentDispatchTest covers the existing staff queue.
 
 Physical-device rehearsal still needs an approved distinct pair, a separate customer, active terms where applicable and a configured sandbox. Never use copied customer shipments, real funds or production provider keys for this check.
+
+## Backend acceptance evidence · 31 December 2026
+
+The [reviewed mobile revisions and reproduction steps](mobile-client-review.md) now cover the Customer saved-payer fix and both local pricing paths. The PHP tests exercise Laravel with disposable data and simulated provider responses. They check the invoice-to-receipt link, amount, shipment, two work agreements, one fee, two pending commissions and an identical receipt after confirmation replay.
+
+The adapter harness replays the recorded Laravel results through the reviewed app code. It compares request paths and bodies, loses the first collection response deliberately, recovers the paid invoice, and validates all six operator actions and two Customer confirmation responses. It also checks that a legacy saved method clears the payer. Rerun the PHP tests before every replay in a fresh private directory. Keep fixture files out of source control.
+
+### Staging operator check
+
+Run `python3 scripts/phase-4-readiness.py` from the backend Git checkout on the staging VPS. It compares the scoped mobile files in the local deployment against HEAD, checks registered migrations and resolves representative routes without dispatching them. It checks effective sandbox configuration locally without printing credentials or contacting Lipila. A successful result does not verify provider credentials, external webhook delivery, installed app versions or the entire server revision.
+
+On 31 December, 128 scoped files matched backend revision 84a9ce6c. Migrations, route resolution, sandbox API host, callback URL and provider selection passed. Collection was disabled and the provider configuration was incomplete. Keep payment rehearsal on hold until approved sandbox credentials are configured and the readiness checks pass. Use the existing staging secret store for LIPILA_SECRET_KEY and LIPILA_WEBHOOK_SECRET. Confirm sandbox ownership before enabling LIPILA_ENABLED. Keep production credentials and copied customer data out of this rehearsal.
+
+For device sign-off record only app build and update IDs, reviewed commits, test time, pass or fail per step, callback verification outcome and reconciled posting counts. Omit customer details, tokens, phone numbers, coordinates and raw provider payloads.

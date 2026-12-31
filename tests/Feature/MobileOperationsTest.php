@@ -144,6 +144,11 @@ class MobileOperationsTest extends TestCase
         $this->patchJson("$url/$id/default")->assertNotFound();
         $this->getJson($url)->assertJsonCount(1, 'data');
 
+        DB::table($table)->insert(['client_id' => $row->client_id, 'method' => 'mobile',
+            'label' => 'Mobile money', 'detail' => 'Masked legacy record']);
+        $fixtures['legacy'] = collect($this->getJson($url)->assertOk()->json('data'))
+            ->firstWhere('detail', 'Masked legacy record');
+        $this->assertArrayNotHasKey('phone', $fixtures['legacy']);
         if ($path = getenv('NWC_MOBILE_FIXTURES')) {
             file_put_contents($path, json_encode($fixtures, JSON_THROW_ON_ERROR));
         }
@@ -223,10 +228,17 @@ class MobileOperationsTest extends TestCase
             return Http::response(['referenceId'=>$request['referenceId'],'status'=>'Successful',
                 'amount'=>$price,'currency'=>'ZMW','type'=>'Collection']);
         });
-        $this->withToken($this->tokens['customer'])->getJson('/api/v1/payments/invoices/'.$bill->id.'/checkout')
-            ->assertOk()->assertJsonPath('data.methods',['mobile-money']);
-        $this->postJson('/api/v1/payments/intents',['invoiceId'=>$bill->id,'method'=>'mobile-money','phone'=>'0977000000',
-            'idempotencyKey'=>(string) \Illuminate\Support\Str::uuid()])->assertCreated()->assertJsonPath('data.status','succeeded');
+        $this->withToken($this->tokens['customer']);
+        $base = '/api/v1/payments/invoices/'.$bill->id;
+        $trace = ['id' => $bill->id, 'assignment' => null, 'steps' => []];
+        $this->getJson($base.'/intent')->assertOk()->assertJsonPath('data', null);
+        $trace['checkout'] = $this->getJson($base.'/checkout')->assertOk()
+            ->assertJsonPath('data.methods', ['mobile-money'])->json('data');
+        $trace['payment'] = ['invoiceId' => $bill->id, 'method' => 'mobile-money',
+            'phone' => '+260977000000', 'idempotencyKey' => (string) \Illuminate\Support\Str::uuid()];
+        $this->postJson('/api/v1/payments/intents', $trace['payment'])->assertCreated()->assertJsonPath('data.status','succeeded');
+        $trace['intent'] = $this->getJson($base.'/intent')->assertOk()->assertJsonPath('data.status', 'succeeded')->json('data');
+        $trace['invoice'] = $this->getJson('/api/v1/invoices/'.$bill->id)->assertOk()->assertJsonPath('data.status', 'paid')->json('data');
         $this->fund($this->terms('agent',['mode'=>'fixed','fee'=>500,'commission_bps'=>1000]),1000);
         $this->terms('driver',['mode'=>'exempt','engagement'=>'internal','minimum'=>0,'commission'=>250]);
         $this->actingAs($this->admin);
@@ -240,15 +252,29 @@ class MobileOperationsTest extends TestCase
         $this->id = DB::table('mobile_assignments')->where('shipment_id',$this->shipment->id)->sole()->id;
         $this->ready('agent');
         $this->ready('driver');
-        $estimate = $this->send('agent','GET','assignments')->assertOk()->json('data.items');
-        $estimate = collect($estimate)->firstWhere('id',$this->id)['floatQuote'];
-        $this->send('agent','POST',"assignments/$this->id/actions",['revision'=>1,'action'=>'accept','float'=>$estimate])->assertOk();
+        $trace['assignment'] = $this->id;
+        $trace['clock'] = now()->getTimestamp() * 1000;
+        $trace['label'] = $this->shipment->code;
+        $step = function (string $role, string $action) use (&$trace) {
+            $manifest = $this->send($role, 'GET', 'assignments?page=1')->assertOk()->json('data');
+            $item = collect($manifest['items'])->firstWhere('id', $this->id);
+            $this->assertContains($action, $item['actions']);
+            $body = ['action' => $action, 'revision' => count($trace['steps']) + 1];
+            if ($action === 'accept') {
+                $body['float'] = array_intersect_key($item['floatQuote'], ['termsId' => true, 'feeMinor' => true]);
+            } else {
+                $body['reference'] = $this->shipment->code;
+            }
+            $result = $this->send($role, 'POST', "assignments/$this->id/actions", $body)->assertOk()->json('data');
+            $trace['steps'][] = compact('role', 'manifest', 'body', 'result');
+            return $item['floatQuote'] ?? null;
+        };
+        $estimate = $step('agent', 'accept');
         $this->send('agent','GET','wallet')->assertJsonPath('data.reservedMinor',500);
-        $this->action('driver','accept',2)->assertOk();
-        foreach (['agent:collect','agent:release','driver:receive'] as $i=>$step) {
-            [$role,$action] = explode(':',$step);
-            $this->action($role,$action,$i+3,$this->shipment->code)->assertOk();
-        }
+        $step('driver', 'accept');
+        $step('agent', 'collect');
+        $step('agent', 'release');
+        $step('driver', 'receive');
         $this->configureRealtime();
         $this->send('driver','POST','current-stop/start',['assignmentId'=>$this->id,'revision'=>6])->assertOk();
         $path = "assignments/$this->id/location";
@@ -256,14 +282,33 @@ class MobileOperationsTest extends TestCase
         $this->send('driver','POST',"$path/reply",compact('requestId')+['decision'=>'share','consent'=>true,
             'latitude'=>-15.4162,'longitude'=>28.3074,'capturedAt'=>now()->timestamp,'accuracyMeters'=>12,'foreground'=>true])->assertOk();
         $this->send('customer','POST',"$path/read",['envelope'=>$this->published[1]['data']['envelope']])->assertOk()->assertJsonPath('data.longitude',28.307);
-        $this->action('driver','present',6,$this->shipment->code)->assertOk();
-        for ($i=0;$i<2;$i++) $this->send('customer','POST',"assignments/$this->id/confirm",['received'=>true,'revision'=>7])->assertOk();
+        $step('driver', 'present');
+        $trace['dashboard'] = $this->send('customer', 'GET', 'dashboard')->assertOk()->json('data');
+        $trace['confirm'] = ['received' => true, 'revision' => 7];
+        for ($i = 0; $i < 2; $i++) {
+            $trace['receipts'][] = $this->send('customer', 'POST', "assignments/$this->id/confirm", $trace['confirm'])
+                ->assertOk()->assertJsonPath('data.state', 'delivered')->json('data');
+        }
+        $this->assertSame($trace['receipts'][0]['receipt'], $trace['receipts'][1]['receipt']);
+        if ($file = getenv('NWC_MOBILE_FIXTURES')) {
+            file_put_contents($file.($priced ? '.signed' : '.manual'), json_encode($trace, JSON_THROW_ON_ERROR));
+        }
         $this->send('customer','POST',"$path/request")->assertNotFound();
         $this->getJson('/api/v1/shipments/'.$this->shipment->id)->assertOk()->assertJsonPath('data.status','delivered');
         $this->send('driver','GET','wallet')->assertJsonPath('data.pendingCommissionMinor',250);
         $this->send('agent','GET','wallet')->assertJsonPath('data.reservedMinor',0)->assertJsonPath('data.availableMinor',500)
             ->assertJsonPath('data.pendingCommissionMinor',$estimate['commissionMinor']);
-        $this->assertDatabaseCount('shipment_payment_receipts',1);
+        $this->assertDatabaseCount('shipment_payment_receipts', 1);
+        $receipt = DB::table('shipment_payment_receipts')->sole();
+        $intent = \Modules\CustomerPortalApi\Models\PortalPaymentIntent::sole();
+        $this->assertSame((int) $bill->id, (int) $intent->invoice_id);
+        $this->assertSame($receipt->id, (int) $intent->receipt_id);
+        $this->assertSame($this->shipment->id, $receipt->shipment_id);
+        $this->assertSame('ZMW', $receipt->currency);
+        $this->assertSame((int) round($price * 100), (int) round($receipt->amount * 100));
+        $this->assertDatabaseCount('operator_work_terms', 2);
+        $this->assertDatabaseCount('operator_entries', 4); // One funding, one fee, two pending commissions.
+        $this->assertSame(2, DB::table('operator_entries')->where('kind', 'commission_pending')->count());
         $this->actingAs($this->admin)->get($screen)->assertOk()->assertSee('Delivered')->assertSee('Accepted terms')->assertDontSee('Send mobile offer');
     }
 
