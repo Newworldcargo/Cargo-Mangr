@@ -236,9 +236,20 @@ final class CollectionPlanner
                 array_flip(['stop_id','finish_at','after_g','after_l'])), $route['itinerary']);
         }
         if (isset($route['pending'])) {
+            $gps = $route['pending']['gps_delay'] ?? null;
             $route['pending'] = ['return_at'=>$route['pending']['return_at'],
                 'sequence'=>array_map(static fn (array $stop) => array_intersect_key($stop,['agent'=>true,'finish_at'=>true]),
                     $route['pending']['sequence'])];
+            // Only a proposal. Acknowledgement and custody must remain separate.
+            if ($gps !== null) {
+                if (!is_string($gps['stop_id'] ?? null) || !preg_match(self::ID, $gps['stop_id'])
+                    || !is_int($gps['delay_s'] ?? null) || $gps['delay_s'] < 1
+                    || !is_int($gps['next_leg_s'] ?? null) || $gps['next_leg_s'] < 1) {
+                    throw new RuntimeException('INVALID_ENGINE_RESPONSE');
+                }
+                $route['pending']['gps_delay'] = array_intersect_key($gps,
+                    array_flip(['stop_id','delay_s','next_leg_s']));
+            }
         }
         return array_intersect_key($route, array_flip(['id','version','office','state','reason','driver','vehicle',
             'sequence','itinerary','return_at','pending','next_stop','load_g','load_l']));

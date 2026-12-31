@@ -241,4 +241,22 @@ class CollectionPlannerTest extends TestCase
         Http::assertNotSent(fn ($r) => $r->url() !== 'http://127.0.0.1:9087/v1/routes/fleet/plan'
             || !$r->hasHeader('X-Tenant','nwc_stage') || !$r->hasHeader('Authorization','Bearer '.str_repeat('a',64)));
     }
+
+    public function test_delay_proposals_keep_the_active_sequence_and_hide_positions(): void
+    {
+        $id = str_repeat('f', 32);
+        $gps = ['stop_id'=>'A', 'delay_s'=>180, 'next_leg_s'=>300];
+        $route = ['id'=>$id, 'version'=>2, 'state'=>'active', 'driver'=>'T1', 'vehicle'=>'V1',
+            'return_at'=>'2030-01-01T10:00:00Z', 'sequence'=>[['agent'=>'A'],['agent'=>'B'],['agent'=>'C']],
+            'pending'=>['sequence'=>[['agent'=>'A'],['agent'=>'C'],['agent'=>'B']],
+                'return_at'=>'2030-01-01T10:03:00Z', 'position'=>['lat'=>1,'lon'=>2],
+                'gps_delay'=>$gps + ['position'=>['lat'=>1], 'evidence_ref'=>'private']]];
+        Http::fake(fn () => Http::response($route));
+        $result = (new CollectionPlanner)->route($id);
+        $this->assertSame($route['sequence'], $result['sequence']);
+        $this->assertSame($route['pending']['sequence'], $result['pending']['sequence']);
+        $this->assertSame($gps, $result['pending']['gps_delay']);
+        $this->assertArrayNotHasKey('position', $result['pending']);
+        Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
+    }
 }

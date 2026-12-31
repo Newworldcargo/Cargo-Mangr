@@ -1,9 +1,9 @@
 # Staging dispatch and collection planning
 
-The service uses [Greenwebb matching-engine v0.11](https://github.com/Greenwebb/matching-engine/tree/d50c3a206fdbf2a94393371456058f2598707f5b) with the upstream go.mod and go.sum. Build outside the Laravel tree. On this host the tested toolchain is Go 1.25.14 linux/amd64.
+The service uses [Greenwebb matching-engine 395bb5dc](https://github.com/Greenwebb/matching-engine/tree/395bb5dcdd6e37707bc5ebac83d7c5185310bc1e) with the upstream go.mod and go.sum. Build outside the Laravel tree. On this host the tested toolchain is Go 1.25.14 linux/amd64.
 
 ```sh
-git checkout --detach d50c3a206fdbf2a94393371456058f2598707f5b
+git checkout --detach 395bb5dcdd6e37707bc5ebac83d7c5185310bc1e
 go mod download && go mod verify
 CGO_ENABLED=0 go test -mod=readonly -p 1 ./...
 CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o matching-engine .
@@ -21,7 +21,7 @@ systemctl enable --now nwc-staging-matching
 curl --fail http://127.0.0.1:9087/readyz
 ```
 
-Only loopback is bound. Never add a public reverse proxy. The service runs under a separate dynamic user and holds a single local bbolt writer. Private state and three daily backup slots live under /var/lib/nwc-staging-matching. Local copies do not cover host loss. Follow the [upstream maintenance runbook](https://github.com/Greenwebb/matching-engine/blob/d50c3a206fdbf2a94393371456058f2598707f5b/docs/RESILIENCE.md) before restoration or retention changes. Monitor disk usage, service restarts and memory. Admission settings are limits, not measured capacity.
+Only loopback is bound. Never add a public reverse proxy. The service runs under a separate dynamic user and holds a single local bbolt writer. Private state and three daily backup slots live under /var/lib/nwc-staging-matching. Local copies do not cover host loss. Follow the [upstream maintenance runbook](https://github.com/Greenwebb/matching-engine/blob/395bb5dcdd6e37707bc5ebac83d7c5185310bc1e/docs/RESILIENCE.md) before restoration or retention changes. Monitor disk usage, service restarts and memory. Admission settings are limits, not measured capacity.
 
 The systemd manager loads a private credential copy at startup. Rotate the matching client and principal files together and restart the service. Separate rehearsal and staging tenants use different keys. The staging tenant cannot publish dispatches or change custody in Go. Only the isolated rehearsal tenant has execution credentials. To stop the pilot disable the Laravel integration first, then stop the unit. Preserve the state directory and credentials. Do not start a second writer.
 
@@ -38,7 +38,7 @@ php artisan nwc:matching plan --key="$round_id" < approved-round.json
 php artisan nwc:matching route --id="$route_id"
 ```
 
-Use the [NWC request format](https://github.com/Greenwebb/matching-engine/blob/d50c3a206fdbf2a94393371456058f2598707f5b/NWC.md) and [shift schema](https://github.com/Greenwebb/matching-engine/blob/d50c3a206fdbf2a94393371456058f2598707f5b/DISPATCH.md). The operator supplies verified inputs. Never pipe a raw mobile request into a command.
+Use the [NWC request format](https://github.com/Greenwebb/matching-engine/blob/395bb5dcdd6e37707bc5ebac83d7c5185310bc1e/NWC.md) and [shift schema](https://github.com/Greenwebb/matching-engine/blob/395bb5dcdd6e37707bc5ebac83d7c5185310bc1e/DISPATCH.md). The operator supplies verified inputs. Never pipe a raw mobile request into a command.
 
 - Observe accepts a JSON array of 1–32 approved resources, 16 KiB maximum. Use opaque id and vehicle values, capability nwc_truck, verified and online booleans, capacity_g, consented position with lat and lon and observed_at in UTC. Send on authorized updates only. Stale observations cannot win. Stop sending when consent ends. Do not copy continuous customer or operator location history.
 - Shift requires rider, vehicle, version (zero initially), until, evidence_ref and approved equipment (volume_l, aperture_mm, helpers). Read the current roster version before updating. Set until to null to end a shift. Only use approved employees and equipment at the pilot facility.
@@ -71,7 +71,7 @@ Build the pinned commit above. Back up the installed executable and principals.j
 
 ## Local team matching
 
-Go 0.11 ranks two independent dispatch.delivery legs. The customer pickup goes to the approved branch handoff with an Agent. A Driver takes the parcel from that handoff to the recipient. The current mobile workflow requires both operators to accept before pickup. The handoff is a configured physical meeting point for this branch. Leave branches with variable meeting points disabled.
+Go ranks two independent dispatch.delivery legs. The customer pickup goes to the approved branch handoff with an Agent. A Driver takes the parcel from that handoff to the recipient. The current mobile workflow requires both operators to accept before pickup. The handoff is a configured physical meeting point for this branch. Leave branches with variable meeting points disabled.
 
 1. Keep NWC_MATCHING_AUTO off until a real handoff and a dedicated vehicle per operator have been verified. Configure NWC_MATCHING_HUBS as a JSON object keyed by branch ID, each containing numeric lat and lon. Both the hub and booking pins must pass the existing local service-area check. NWC_MATCHING_RADIUS_M defaults to 5000 and supports 1 through 10000. Use the same private cache for CLI and HTTP workers. Set NWC_MATCHING_AUTO=true only for the approved pilot after consent and location retention review. Disabling it stops new matches and leaves committed jobs intact.
 2. Feed verified, consented check-ins during service through the trusted backend method DeliveryMatching::observe or the command below. Supply grant (current access event ID), role (agent or driver), vehicle (stable dedicated fleet reference), positive capacity_g, position (lat and lon), observed_at (Unix seconds) and consent=true. The trusted fleet source must validate vehicle, load capacity, location accuracy and permission. Never pass an unverified phone request or reuse customer live-location shares. Going offline invalidates the availability revision. Stop refreshing when consent ends. Observations expire for selection after 60 seconds. Go persists its most recent observation and backups independently.
@@ -124,15 +124,15 @@ runuser -u nwc-staging -- php8.3 scripts/truck-rehearsal.php
 Only nwc_rehearsal can run the following execution commands with `php artisan nwc:matching ACTION --rehearsal`. Add --key for each write and supply the approved JSON on stdin. Always retry a timeout with the same key and payload. Read back current state before starting another operation. Never retry a prior offer after the version has changed.
 
 * **begin** accepts the preview input. Go selects a truck with employee_auto or issues an agent offer. Read current state with **leg** and --id. Use **leg-action** with --id and --operation for accept, decline, pickup, deliver, cancel or return. Include rider, version, evidence_ref and offer_id when responding. A linked truck leg needs a second begin with the original manifest and --id of the completed first leg. The original origin, handoff, load, branch and warehouse must match.
-* **multi** submits a draft using the [Go 0.11 schema](https://github.com/Greenwebb/matching-engine/blob/d50c3a206fdbf2a94393371456058f2598707f5b/docs/MULTISTOP.md). **multi-publish** selects and claims atomically with evidence_ref. Each parcel needs exactly one pickup and one delivery stop. The host groups 2–12 stops and 1–100 parcels per truck, with requests up to 16 KiB. Each stop has a service window. The host supplies the directed matrix and a departure point. Split oversized work explicitly. Go enforces capacity after each stop. A temporary zero load between stops does not release the vehicle.
+* **multi** submits a draft using the [multi-stop schema](https://github.com/Greenwebb/matching-engine/blob/395bb5dcdd6e37707bc5ebac83d7c5185310bc1e/docs/MULTISTOP.md). **multi-publish** selects and claims atomically with evidence_ref. Each parcel needs exactly one pickup and one delivery stop. The host groups 2–12 stops and 1–100 parcels per truck, with requests up to 16 KiB. Each stop has a service window. The host supplies the directed matrix and a departure point. Split oversized work explicitly. Go enforces capacity after each stop. A temporary zero load between stops does not release the vehicle.
 * **round-action** takes the route --id, --operation, version, driver and evidence_ref. Publish a reviewed draft, then ack as the assigned driver. Use handover for agent rounds or stop for multi-stop exchanges. Stop requires real scans in both delivered and picked_up lists, stop_id, party, position and condition. Planned instructions never count as scan evidence. The driver-facing summary omits GPS, party and parcel references. Retain the approved manifest privately. A missing scan, stale version or damaged package needs investigation before continuing.
 * A reroute takes the current position and updated travel_s. Keep the current sequence until the driver acknowledges the pending version. After breakdown, transfer requires fresh positions for both trucks, a qualified replacement, all loaded references and separate release and acceptance proofs. Failed transfers leave the original route frozen. Transfer applies to loaded routes, not standalone demands.
 
 The current Agent and Driver clients still use the existing two-operator mobile assignment contract. Never manufacture an Agent for a truck-only job. Before exposing engine-owned work to live devices, bind the job and route IDs to a single shipment writer, persist command receipts, authenticate the driver and receiving parties, verify scans and consent, reconcile events and replay failures, then verify physical devices. Do not copy rehearsal execution scopes to the staging tenant.
 
-## Candidate fleet preview and continuous optimisation
+## Staging fleet preview and continuous optimisation
 
-The fleet adapter targets [59ff9182](https://github.com/Greenwebb/matching-engine/tree/59ff9182a55c2eea49b8411868dd42e94e0c77d8). The earlier staging pin above lacks these endpoints. Keep the existing deployment and permissions until a separate rehearsal has validated the newer engine. Upgrade against an isolated database and grant only fleet.plan to the rehearsal application planner in addition to its existing permissions. The tenant also needs an active shifts.write principal. Do not mix the new permission into an older engine's boot configuration.
+The staging pin includes fleet planning and [GPS delay detection](https://github.com/Greenwebb/matching-engine/blob/395bb5dcdd6e37707bc5ebac83d7c5185310bc1e/docs/GPS.md). Both planner principals need fleet.plan. No fleet publishing or optimisation permission is required for previews. Existing installations must add fleet.plan to the planner permissions in the protected registry, preserve all keys and restart the service after backing up its closed database. Do not rerun initial provisioning. Install fleet-rehearsal.php under scripts in the Laravel release and run php8.3 scripts/fleet-rehearsal.php as the Laravel account.
 
 Use the [upstream fleet batch](https://github.com/Greenwebb/matching-engine/blob/59ff9182a55c2eea49b8411868dd42e94e0c77d8/docs/FLEET.md) with approved opaque identifiers, current times, consented equipment positions, assigned shifts and verified cargo measurements. Omit allow_partial and use_idle. Submit one verified branch at a time using truck_ followed by its numeric ID. Use nwc_truck for isolated scenarios. Supply calibrated speed_kph and optional directed legs. The engine estimates missing legs. These estimates do not change signed customer prices.
 
@@ -140,7 +140,7 @@ Use the [upstream fleet batch](https://github.com/Greenwebb/matching-engine/blob
 php8.3 artisan nwc:matching fleet-plan --rehearsal --key=preview_001 < approved-fleet.json
 ~~~
 
-This private command calls POST /v1/routes/fleet/plan only. It accepts up to 512 KiB, 512 orders and 128 trucks. The existing commands keep their 16 KiB limit. Exit 0 means every input order is in a proposed route. Exit 2 reports explicit unassigned orders. Exit 1 indicates an input, transport or response failure. Never treat a preview as a reservation, assignment or proof of custody. Before upgrading staging, verify a shared destination with two trucks, insufficient capacity, duplicate references and unchanged inventory after repeated previews. The Laravel tests simulate the API.
+This private command calls POST /v1/routes/fleet/plan only. It accepts up to 512 KiB, 512 orders and 128 trucks. The existing commands keep their 16 KiB limit. Exit 0 means every input order is in a proposed route. Exit 2 reports explicit unassigned orders. Exit 1 indicates an input, transport or response failure. Never treat a preview as a reservation, assignment or proof of custody. The isolated staging rehearsal verified a shared destination, insufficient capacity and unchanged availability on a repeated preview. Laravel fixtures additionally check duplicate references, invalid stop order and unexpected reservations.
 
 ### Active routes
 
@@ -149,3 +149,11 @@ This private command calls POST /v1/routes/fleet/plan only. It accepts up to 512
 1. Choose one writer for each shipment. Exclude active Laravel offers. Persist the exact request, branch, route versions, order references and idempotency key before sending a batch or delay. Limit route_ids to the verified operating scope.
 2. On eligible order arrivals or delays, request optimisation with use_idle disabled initially. A 202 proposal temporarily reserves references. Keep executing the existing itinerary and notify the assigned driver. Re-read the current route and require driver approval within 60 seconds. Acknowledge the correct version with evidence. Read back before switching stops.
 3. Reconcile superseding receipts, expiry, cancellation, discard and breakdown against current state before retrying released orders. A route change cannot replace a physical handover or alter payment. Escalate impossible windows to dispatch.
+
+### GPS acceptance and limits
+
+Keep MATCH_GPS_POLICIES unset on shared staging until the driver approval path is connected. The isolated test used a temporary tenant. The detector only applies to engine-owned collection rounds and multi-stop routes. A normal booking, standalone delivery, or customer map watch does not become an active fleet route. Do not repurpose availability samples as active journey updates.
+
+During authorized service only, submit verified, time-stamped resource frames with the current shift, capacity and vehicle binding. Keep the driver's next destination fixed. The private Laravel route summary separates pending.gps_delay (stop_id, delay_s, next_leg_s) and pending.sequence from the executable sequence. After a driver decision refresh the current route and version. Missing fixes do not establish delay. Never infer parcel exchange from GPS.
+
+On 31 December 2026 the upstream isolated GPS HTTP drill exercised 2,000 resources and 128 active trips. A first disk-backed setup overlapped a build and failed at initial acknowledgement with ACK_BLOCKED. The cause was not isolated. A smaller disk run and the full memory-backed run passed. The full disk repeat on the release build passed 14,000 observations, 128 approved revisions, 384 simulated deliveries and 512 exchanges. The GPS bulk p95 was 183.79 ms in that run. This excludes Laravel, device networks and the staging systemd limits. Retest under concurrent loads before selecting a production fleet size.

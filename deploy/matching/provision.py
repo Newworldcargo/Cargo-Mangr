@@ -15,7 +15,7 @@ principals = []
 for tenant in ('nwc_stage', 'nwc_rehearsal'):
     client = {'tenant': tenant}
     for name, permissions in {
-        'planner': ['routes.create', 'routes.read', 'plans.read'],
+        'planner': ['routes.create', 'routes.read', 'plans.read', 'fleet.plan'],
         'fleet': ['resources.write'],
         'roster': ['shifts.read', 'shifts.write'],
     }.items():
