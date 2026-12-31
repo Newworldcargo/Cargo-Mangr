@@ -25,6 +25,7 @@
                 <option value="{{ $value }}" @selected(request('assignment', 'all') === $value)>{{ $label }}</option>
             @endforeach
             @if($canReviewSupport)
+                <option value="handovers" @selected(request('assignment') === 'handovers')>Branch handovers</option>
                 <option value="late_incidents" @selected(request('assignment') === 'late_incidents')>Overdue incidents</option>
                 <option value="support" @selected(request('assignment') === 'support')>Open support</option>
                 <option value="overdue" @selected(request('assignment') === 'overdue')>Overdue support</option>
@@ -49,6 +50,9 @@
                     <td>{{ $item->captain?->name ?: 'Unassigned' }}</td>
                     <td class="text-nowrap">{{ $entry->created_at->format('d M Y, H:i') }}</td>
                     <td>{{ $item->getStatus() }}
+                        @if($entry->count_state)
+                            <span class="badge {{ $entry->count_state === 'discrepancy' ? 'badge-danger' : 'badge-warning' }}">Count · {{ ucfirst($entry->count_state) }}</span>
+                        @endif
                         @if($state = $states->get($item->id))
                             @if($state->review_by)
                                 <span class="badge badge-warning">{{ now()->gte($state->review_by) ? "Escalate" : "On hold" }}</span>

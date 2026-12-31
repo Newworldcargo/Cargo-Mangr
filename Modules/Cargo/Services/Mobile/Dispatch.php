@@ -62,12 +62,14 @@ final class Dispatch
                 && app(ShipmentDispatchService::class)->eligible($s)
                 && (int) $s->status_id !== Shipment::RECIVED_STATUS && !in_array(strtolower(trim((string) $s->reciver_address)), ['', 'not provided', '-'], true)
                 && preg_match('~^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$~D', (string) $s->code), 409);
+            // An optional branch handover must finish before the next offer.
+            $latest = DB::table('mobile_assignments')->where('shipment_id',$shipment)->latest('id')->lockForUpdate()->value('id');
             if ($actor) {
                 abort_unless(app(ShipmentDispatchService::class)->canManage($actor,$s)
                     && !app(\Modules\Users\Services\ImpersonationService::class)->isActive(),403);
-                $latest = DB::table('mobile_assignments')->where('shipment_id',$shipment)->latest('id')->lockForUpdate()->value('id');
                 abort_unless((int) $s->revision === $revision && (int) $latest === $lastJob,409,'Shipment changed. Refresh dispatch.');
             }
+            BranchCount::checkOffer($s, $latest);
             abort_unless(LocalDeliveryBill::cleared($s),409,'Confirm payment before offering this delivery.');
             $dispatch = ShipmentDispatchEntry::where('shipment_id', $shipment)->lockForUpdate()->firstOrFail();
             $customer = Client::whereKey($s->client_id)->where('is_archived', 0)->value('user_id');

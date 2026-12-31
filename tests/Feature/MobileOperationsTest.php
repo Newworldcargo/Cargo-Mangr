@@ -939,6 +939,88 @@ class MobileOperationsTest extends TestCase
         $this->action('agent', 'collect', 5)->assertStatus(409);
     }
 
+    private function returnForCount(): void
+    {
+        $this->acceptedJob();
+        $this->action('agent', 'collect', 3)->assertOk();
+        $this->reportIssue('agent', 'return_to_branch', 4)->assertOk();
+        $this->decideIssue('authorize_return', 5)->assertRedirect();
+        $this->send('agent', 'POST', "assignments/{$this->id}/incidents",
+            ['action'=>'tender', 'revision'=>6, 'reference'=>'BOX-1'])->assertOk();
+        $this->countParcel($this->admin, 'open')->assertStatus(409);
+        $this->decideIssue('receive_return', 7, 'BOX-1')->assertRedirect();
+    }
+
+    private function countParcel(User $user, string $operation, array $fields = [])
+    {
+        return $this->actingAs($user)->postJson(route('shipments.dispatch.store', $this->shipment->id),
+            $fields + ['mobile_action'=>'branch_count', 'assignment'=>$this->id, 'operation'=>$operation,
+                'version'=>DB::table('mobile_branch_counts')->max('id') ?? 0,
+                'shift'=>in_array($operation, ['open','close']) ? 'Day' : 'Night',
+                'rack'=>'A-01', 'counted'=>3, 'reference'=>'BOX-1']);
+    }
+
+    public function test_branch_count_handover_preserves_holder_and_requires_independent_signoff(): void
+    {
+        $this->returnForCount();
+        $incoming = User::create(['role'=>1,'verified'=>true,'name'=>'Incoming','email'=>'in@example.test','password'=>bcrypt('fixture')]);
+        $supervisor = User::create(['role'=>1,'verified'=>true,'name'=>'Supervisor','email'=>'sign@example.test','password'=>bcrypt('fixture')]);
+        foreach ([1, 2] as $qty) DB::table('package_shipment')->insert(['shipment_id'=>$this->shipment->id,'package_id'=>1,'qty'=>$qty]);
+        $screen = route('shipments.dispatch.index', ['mobile'=>$this->shipment->id]);
+        $this->get($screen)->assertOk()->assertSee('Record opening count');
+        $this->countParcel($incoming, 'open')->assertForbidden();
+        $this->countParcel($this->driver, 'open')->assertForbidden();
+        $this->countParcel($this->admin, 'open', ['reference'=>'OTHER'])->assertUnprocessable();
+        $this->countParcel($this->admin, 'open')->assertRedirect();
+        $this->countParcel($this->admin, 'open', ['version'=>0])->assertStatus(409);
+        $this->countParcel($this->admin, 'close', ['counted'=>2])->assertUnprocessable();
+        $this->countParcel($this->admin, 'close', ['counted'=>2,'note'=>'One missing'])->assertRedirect();
+        $queue = route('shipments.dispatch.index', ['assignment'=>'handovers']);
+        $this->get($queue)->assertOk()->assertSee('BOX-1')->assertSee('Count · Discrepancy');
+        $this->get($screen)->assertOk()->assertSee('Discrepancy recorded')->assertDontSee('Send mobile offer');
+        $this->countParcel($this->admin, 'close', ['note'=>'Found third piece'])->assertRedirect();
+        $this->countParcel($this->admin, 'accept')->assertForbidden();
+        $this->agent->role = User::ADMIN;
+        $this->countParcel($this->agent, 'accept')->assertForbidden();
+        $this->countParcel($incoming, 'accept', ['shift'=>'Day'])->assertUnprocessable();
+        $this->countParcel($incoming, 'accept', ['rack'=>'A-02','note'=>'Wrong shelf'])->assertRedirect();
+        $last = fn () => DB::table('mobile_branch_counts')->latest('id')->first();
+        $this->assertSame('discrepancy', $last()->state);
+        $this->assertEquals($this->admin->id, $last()->holder_id);
+        $this->assertSame('A-01', $last()->rack);
+        $this->assertSame('A-02', $last()->observed_rack);
+        $this->countParcel($incoming, 'accept', ['note'=>'Checked correct rack'])->assertRedirect();
+        $this->assertEquals($incoming->id, $last()->holder_id);
+        $this->countParcel($incoming, 'sign')->assertForbidden();
+        $this->countParcel($this->admin, 'sign')->assertForbidden();
+        $this->countParcel($supervisor, 'sign')->assertUnprocessable();
+        $this->get($screen)->assertOk()->assertSee('Sign off handover');
+        $this->countParcel($supervisor, 'sign', ['note'=>'Verified all pieces'])->assertRedirect();
+        $this->assertSame('signed', $last()->state);
+        $this->get($queue)->assertOk()->assertDontSee('BOX-1');
+        $this->assertDatabaseCount('mobile_branch_counts', 6);
+        $this->assertDatabaseHas('mobile_assignments',['id'=>$this->id,'state'=>'returned','revision'=>8]);
+        $this->assertNotEquals($this->id, $this->offer());
+        $this->countParcel($incoming, 'close', ['shift'=>'Night'])->assertStatus(409);
+    }
+
+    public function test_branch_count_refuses_unknown_or_changed_quantities_and_pending_reissue(): void
+    {
+        $this->returnForCount();
+        $this->countParcel($this->admin, 'open')->assertStatus(409);
+        $lines = DB::table('package_shipment')->where('shipment_id',$this->shipment->id);
+        $lines->insert(['shipment_id'=>$this->shipment->id,'package_id'=>1,'qty'=>1.5]);
+        $this->countParcel($this->admin, 'open')->assertStatus(409);
+        $lines->update(['qty'=>3]);
+        $this->countParcel($this->admin, 'open')->assertRedirect();
+        $lines->update(['qty'=>4]);
+        $this->countParcel($this->admin, 'close')->assertStatus(409);
+        $this->assertDatabaseCount('mobile_branch_counts', 1);
+        $this->expectException(\Symfony\Component\HttpKernel\Exception\HttpException::class);
+        $this->expectExceptionMessage('BRANCH_COUNT_PENDING');
+        $this->offer();
+    }
+
     public function test_incident_handover_keeps_agent_custody_until_two_scans(): void
     {
         $this->acceptedJob();

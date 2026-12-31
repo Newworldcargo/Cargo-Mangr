@@ -38,6 +38,9 @@
             @endif
         </div></div>
     @endif
+    @if($count ?? null)
+        @include('cargo::adminLte.pages.dispatch.branch-count')
+    @endif
     @if($canOffer)
         <div class="card mb-3"><div class="card-body p-4">
             <h4 class="h5">Send mobile offer</h4>
