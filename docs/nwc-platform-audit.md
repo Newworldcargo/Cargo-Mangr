@@ -2,6 +2,12 @@
 
 **Hold production promotion.** The next milestone is one traceable local delivery in staging. Keep current staff, manual dispatch, offline payments and international shipping available independently. A passing engine rehearsal proves the components can cooperate under controlled inputs. No staging mobile delivery has crossed the entire chain.
 
+## Staging follow-up
+
+The integrated staging branch now includes the upload gateway, gated [operator reads](mobile-production-access.md) and [exact payment recovery](mobile-client-review.md). Both additive migrations ran on staging, bringing the registered total to 219 with none pending. The 76 gateway checks include unauthenticated upload and payment recovery requests. The original findings below are a dated baseline.
+
+The next acceptance run needs a Customer build that accepts signed local ZMW quotes, a real hub and eligible vehicle, and separate approved operators. Keep automatic dispatch and advance pricing off until those inputs are ready. Verify the phone upload, interrupted payment recovery, one receipt and the full pickup and handover sequence. The [upstream engine review](../deploy/matching/README.md) records optional ETA work separately.
+
 ## What was checked
 
 The audit compared Laravel [b685e6e8](https://github.com/Newworldcargo/Cargo-Mangr/commit/b685e6e8f53c73a39858d24eead708b2c77f2a69) with staging, main at 8c4c9bdf, the [three reviewed mobile heads](mobile-client-review.md), and upstream Go. It used staging aggregate counts, effective configuration, HTTP guard checks, process status and isolated tests. It did not examine production records, change access, send an OTP, submit a charge, approve a shipment or inspect installed phones. Counts can change after the audit.

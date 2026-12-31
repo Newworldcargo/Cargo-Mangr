@@ -9,6 +9,14 @@ CGO_ENABLED=0 go test -mod=readonly -p 1 ./...
 CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o matching-engine .
 ```
 
+## Upstream review · 31 December 2026
+
+[8a87f959](https://github.com/Greenwebb/matching-engine/tree/8a87f959fa8eff4b28e3d5d1707b8860c4ac1d84) adds [offline road matching](https://github.com/Greenwebb/matching-engine/blob/8a87f959fa8eff4b28e3d5d1707b8860c4ac1d84/docs/OSM.md) after [historical travel times](https://github.com/Greenwebb/matching-engine/blob/8a87f959fa8eff4b28e3d5d1707b8860c4ac1d84/docs/TRAVEL.md). Staging remains on the tested build above. Current resource updates can continue unchanged. Explicit matrices and next_leg_s take precedence over learned estimates. Keep Laravel's accepted price independent of ETA updates.
+
+Before enabling learning, rehearse a separate tenant with a bounded segment budget, Zambia offset +120 minutes and a small verified road extract covering the service zone. Replay only consented service intervals or fixtures. Include parallel roads, missing GPS and exits from coverage. Compare median and p95 arrival errors, fallback frequency, missed windows and process memory against the current engine. Keep the existing route and custody state when matching is ambiguous. Never infer a handover from a road match. A fresh replica does not share locally learned history through resource locks. Rehearse database backup and restore, disable the policy and verify fallback before promotion.
+
+## Install the tested build
+
 From the backend checkout, install as root with the path to the tested binary in MATCH_BINARY. Provision only on first installation. The setup refuses to replace existing credentials.
 
 ```sh
