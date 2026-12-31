@@ -37,3 +37,24 @@ Refunded invoices use refunded receipt lines for the original channel. The trans
 * **Lipila confirmed** shows successful attempts, including those subsequently refunded locally. Check the recorded payment channel and refund status separately. The history shows a network only when verified by the provider.
 
 Staging can contain copied payment history. The staging reconciliation worker checks only registered staging references. Use `php artisan payments:reconcile-mobile --report` for their local status counts without provider calls. No API payload changes are required.
+
+## Financial overview
+
+Open **Reports → Sales → Financial overview**. The report requires a direct top-administrator session with transaction report access. It covers the whole company because daily fees and wallet adjustments lack reliable branch attribution. The existing scoped Transactions Report remains available to staff. There is no new mobile endpoint or permission.
+
+The default period runs from the first of this month through today. The date range includes both endpoints in the application time zone. Database aggregates cover the entire range without the 500-row display limit.
+
+| Figure | Source and timing |
+| --- | --- |
+| Gross collections | Positive active or completed shipment receipt lines on their creation date, including splits and subsequent refunds. Voided duplicates and unpaid bills contribute nothing. |
+| Refunds | Approved refund events on their processing dates in the invoice currency. An invoice without a dated approved event uses its cumulative refund at the last refund timestamp, falling back to the full bill for legacy full refunds. |
+| Net collections | Gross collections less refunds for each shipment service and currency. Blank currency follows the existing ZMW default. |
+| Net operator fees | Daily and delivery deductions less fee reversals on their ledger posting dates. |
+| Net commissions | Commission earned less commission reversals on their ledger posting dates, regardless of payout timing. |
+| Recorded contribution | ZMW net collections plus net fees less net commissions. Float purchases, reservations and cash settlement approvals are excluded. |
+
+Amounts in other currencies remain separate. The contribution figure excludes freight expenses, payroll, payment processing costs, overhead and other costs outside the operator ledger. Route pricing rules cannot establish actual expenses. This report does not determine accounting profit or verify external settlement.
+
+**Completed without receipt** flags positive completed invoices opened in the selected period whose shipment lacks an active, positive, unrefunded receipt. Follow the link to review matching transactions across all dates. A receipt on the same shipment does not establish an exact invoice match. Use the channel checks for those discrepancies. Legacy refunds can have incomplete event timing. Check the fallback counts in the calculation notes.
+
+The migration `2026_12_31_000003_index_financial_reporting_dates.php` adds date indexes only. It leaves balances and transaction records unchanged.

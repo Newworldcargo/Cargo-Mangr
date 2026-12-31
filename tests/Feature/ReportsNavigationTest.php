@@ -30,7 +30,8 @@ class ReportsNavigationTest extends TestCase
         $user->givePermissionTo('view-nwc-reports');
         $this->actingAs($user);
         \Illuminate\Support\Facades\DB::table('currencies')->where('code', 'USD')->update(['default' => 1]);
-        $this->get(route('reports.index'))->assertOk()->assertSee('Transactions Report')->assertSee(route('reports.nwc.index'), false)->assertDontSee('NWC Reports');
+        $this->get(route('reports.index'))->assertOk()->assertSee('Transactions Report')->assertSee(route('reports.nwc.index'), false)->assertDontSee('NWC Reports')->assertDontSee('Financial overview');
+        $this->get(route('reports.nwc.financial'))->assertForbidden();
         $this->assertContains('permission:view-nwc-reports', app('router')->getRoutes()->getByName('reports.nwc.index')->gatherMiddleware());
     }
 
@@ -45,6 +46,24 @@ class ReportsNavigationTest extends TestCase
         $response = app(\Spatie\Permission\Middlewares\PermissionMiddleware::class)->handle($request, fn () => response('allowed'), 'view-nwc-reports');
         $this->assertSame('allowed', $response->getContent());
         $this->assertFalse($user->can('export-nwc-reports'));
+    }
+
+    public function test_financial_overview_requires_a_direct_admin_session_and_valid_dates(): void
+    {
+        $url = route('reports.nwc.financial');
+        $this->get($url)->assertRedirect();
+        $user = User::create(['name'=>'Finance Admin','email'=>'finance@example.test','password'=>bcrypt('test'),'role'=>User::ADMIN]);
+        $this->actingAs($user);
+        \Illuminate\Support\Facades\DB::table('currencies')->where('code','USD')->update(['default'=>1]);
+        $this->get(route('reports.index'))->assertOk()->assertSee('Financial overview')->assertSee($url, false);
+        $this->get($url)->assertOk()->assertSee('Recorded contribution')->assertSee('All branches')
+            ->assertHeader('Cache-Control', 'no-store, private');
+        $this->get($url.'?start_date=2026-01-01&end_date=2026-01-31')->assertOk()
+            ->assertSee('01 Jan 2026')->assertSee('31 Jan 2026');
+        $this->getJson($url.'?start_date=2026-03-01&end_date=2026-02-01')->assertStatus(422);
+        $this->getJson($url.'?start_date=2026-02-30')->assertStatus(422);
+        $this->withSession(['impersonator_id'=>999])->get($url)->assertForbidden();
+        $this->get(route('reports.index'))->assertDontSee('Financial overview');
     }
 
     public function test_storage_only_staff_does_not_gain_transactions_access(): void

@@ -35,9 +35,19 @@ final class ShipmentServiceGroup
             FROM shipments s
             LEFT JOIN online_booking_requests b ON b.shipment_id = s.id
             LEFT JOIN consignments c ON c.id = {$freightId}
-            WHERE s.id = transxns.shipment_id
+            WHERE s.id = %s.shipment_id
         ), 'unclassified')
         SQL;
+    }
+
+    public function transactionExpression(): string
+    {
+        return sprintf($this->sql, 'transxns');
+    }
+
+    public function receiptExpression(): string
+    {
+        return sprintf($this->sql, 'shipment_payment_receipts');
     }
 
     public static function fromRequest(Request $request): ?string
@@ -51,11 +61,11 @@ final class ShipmentServiceGroup
 
     public function filter(Builder $query, ?string $service): Builder
     {
-        return $service === null ? $query : $query->whereRaw($this->sql.' = ?', [$service]);
+        return $service === null ? $query : $query->whereRaw($this->transactionExpression().' = ?', [$service]);
     }
 
     public function withGroup(Builder $query): Builder
     {
-        return $query->select('transxns.*')->selectRaw($this->sql.' AS shipment_service');
+        return $query->select('transxns.*')->selectRaw($this->transactionExpression().' AS shipment_service');
     }
 }

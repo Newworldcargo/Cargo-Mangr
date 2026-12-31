@@ -9,6 +9,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Schema;
+use Modules\Reports\Services\FinancialOverview;
 use Modules\Reports\Services\NwcReportService;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use Tests\TestCase;
@@ -41,6 +42,74 @@ class ShipmentServiceGroupTest extends TestCase
             'currency' => 'ZMW', 'status' => 'completed']);
 
         return $id;
+    }
+
+    public function test_financial_overview_uses_posting_dates_native_currency_and_one_refund_source(): void
+    {
+        $local = $this->payment('LOCAL', 'local');
+        $air = $this->payment('AIR', null, 'air');
+        $old = $this->payment('OLD', null, 'sea');
+        $day = now()->startOfDay();
+        $post = function ($id, $amount, $currency, $date, $status = 'active', $refunded = false) {
+            DB::table('shipment_payment_receipts')->insert(['shipment_id'=>$id,'method_of_payment'=>'mtn',
+                'currency'=>$currency,'amount'=>$amount,'status'=>$status,'created_at'=>$date,'refunded'=>$refunded]);
+        };
+        $post($local, 60.05, 'ZMW', $day);
+        $post($local, 39.95, 'ZMW', $day->copy()->endOfDay());
+        $post($local, 500, 'ZMW', $day, 'voided_duplicate');
+        $post($local, 500, 'ZMW', $day->copy()->addDay());
+        $post($air, 32.25, 'USD', $day);
+        $post($old, 100, null, $day->copy()->subDay(), 'active', true);
+        $invoice = Transxn::where('shipment_id',$local)->firstOrFail();
+        $invoice->update(['status'=>'partially_refunded','refunded_at'=>$day,'refunded_amount'=>25]);
+        $user = User::create(['name'=>'Finance','email'=>'finance@example.test','password'=>bcrypt('test'),'role'=>User::ADMIN]);
+        foreach ([['approved', 15, $day], ['pending', 75, $day], ['approved', 10, $day->copy()->subDay()]] as [$status,$amount,$date]) {
+            DB::table('refund_requests')->insert(['shipment_id'=>$local,'transxn_id'=>$invoice->id,'requested_by'=>$user->id,
+                'status'=>$status,'refund_type'=>'partial','amount'=>$amount,'refunded_at'=>$date]);
+        }
+        Transxn::where('shipment_id',$old)->update(['status'=>'refunded','refunded_at'=>$day,'currency'=>null]);
+        foreach (['purchase'=>50000,'delivery'=>-200,'daily'=>-500,'fee_reversal'=>100,
+            'commission_pending'=>350,'commission_reversal'=>-50] as $kind=>$amount) {
+            DB::table('operator_entries')->insert(['kind'=>$kind,'amount_minor'=>$amount,'reference'=>$kind.':fixture',
+                'user_id'=>$user->id,'terms_id'=>1,'role'=>$kind === 'daily' ? 'agent' : 'driver','created_at'=>$day]);
+        }
+        $report = app(FinancialOverview::class)->report($day, $day);
+        $this->assertSame(0, $report['missingReceipts']);
+        $this->assertSame(3225, $report['currencies']['USD']['services']['international']['net']);
+        $this->assertSame(8500, $report['currencies']['ZMW']['services']['local']['net']);
+        $this->assertSame(-10000, $report['currencies']['ZMW']['services']['international']['net']);
+        $this->assertSame(1, $report['fallback']);
+        $this->assertSame(1, $report['legacy']);
+        $this->assertSame(600, $report['fees']);
+        $this->assertSame(300, $report['commissions']);
+        $this->assertSame(-1200, $report['contribution']);
+        $this->assertSame(50000, $report['operators']['driver']['purchase']);
+        $this->assertSame(500, $report['operators']['agent']['netFees']);
+    }
+
+    public function test_missing_receipts_are_visible_for_review_without_inflating_collections(): void
+    {
+        $id = $this->payment('MISSING-ONE', 'local');
+        DB::table('shipment_payment_receipts')->insert(['shipment_id'=>$id,'method_of_payment'=>'cash_payment',
+            'amount'=>100,'created_at'=>now(),'status'=>'voided_duplicate']);
+        $this->actingAs(User::create(['name'=>'Finance Admin','email'=>'finance@example.test',
+            'password'=>bcrypt('test'),'role'=>User::ADMIN,'verified'=>true]));
+        DB::table('currencies')->where('code','USD')->update(['default'=>1]);
+        $this->get(route('reports.nwc.financial'))->assertOk()->assertSee('Review all dates')
+            ->assertViewHas('report', fn ($report) => $report['missingReceipts'] === 1 && $report['contribution'] === 0);
+        $this->get(route('transxn.index', ['reconciliation'=>'missing_receipt']))->assertOk()->assertSee('MISSING-ONE');
+    }
+
+    public function test_financial_overview_includes_receipts_beyond_the_transaction_display_limit(): void
+    {
+        $id = $this->payment('CITY', 'intercity');
+        $row = ['shipment_id'=>$id,'method_of_payment'=>'cash_payment','amount'=>0.01,'created_at'=>now()];
+        foreach (array_chunk(array_fill(0, 501, $row), 100) as $chunk) {
+            DB::table('shipment_payment_receipts')->insert($chunk);
+        }
+        $report = app(FinancialOverview::class)->report(now(), now());
+        $this->assertSame(501, $report['contribution']);
+        $this->assertSame(501, $report['legacy']);
     }
 
     public function test_new_installation_can_classify_bookings_without_the_legacy_link(): void

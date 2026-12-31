@@ -22,6 +22,18 @@
                         <i class="fas fa-arrow-right report-directory-arrow ml-3 mt-1" aria-hidden="true"></i>
                     </a>
                 </div>
+                @if(\Modules\Reports\Http\Controllers\FinancialOverviewController::allowed(auth()->user()))
+                <div class="col-12 col-md-6 col-xl-4 mb-3">
+                    <a href="{{ route('reports.nwc.financial') }}" class="report-directory-entry d-flex align-items-start h-100">
+                        <span class="report-directory-icon mr-3"><i class="fas fa-coins" aria-hidden="true"></i></span>
+                        <span class="flex-grow-1">
+                            <span class="d-block font-weight-bold mb-2">Financial overview</span>
+                            <span class="d-block text-muted">Local and international collections, refunds, operator fees and commissions across all branches.</span>
+                        </span>
+                        <i class="fas fa-arrow-right report-directory-arrow ml-3 mt-1" aria-hidden="true"></i>
+                    </a>
+                </div>
+                @endif
             @endcan
             @endif
             @foreach ($items as $key => $item)

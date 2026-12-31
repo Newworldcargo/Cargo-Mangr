@@ -22,6 +22,7 @@ final class PaymentReconciliation
     public const CHECKS = [
         'follow_up' => 'Failed and still unpaid',
         'outstanding' => 'Outstanding invoices',
+        'missing_receipt' => 'Completed without receipt',
         'review' => 'Lipila review',
         'pending' => 'Lipila pending',
         'failed' => 'Any failed attempt',
@@ -87,6 +88,12 @@ final class PaymentReconciliation
     {
         if ($channel) $query->whereRaw(self::CHANNEL.' = ?', [$channel]);
         if (!$check) return $query;
+        if ($check === 'missing_receipt') {
+            return $query->where('status', 'completed')->where('total', '>', 0)
+                ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('shipment_payment_receipts as r')
+                    ->whereColumn('r.shipment_id', 'transxns.shipment_id')->where('r.refunded', false)
+                    ->whereIn('r.status', ['active','completed'])->where('r.amount', '>', 0));
+        }
         if ($check === 'refund') return $query->whereIn('status', ['refund_requested','partially_refunded','refunded']);
         if ($check === 'duplicate') return $query->where('status', 'voided_duplicate');
 
