@@ -253,12 +253,84 @@ class MobileOperationsTest extends TestCase
         $this->assertCount(2, Http::recorded(fn ($request) => $request->method() === 'POST'));
     }
 
+    public function test_matching_consent_is_device_scoped_revocable_and_rechecked_after_engine_call(): void
+    {
+        $role = 'agent';
+        $this->ready($role);
+        $grant = app(MobileAccess::class)->version($this->agent,$role);
+        $branch = $this->shipment->branch_id;
+        config(['nwc_matching.enabled'=>true,'nwc_matching.automatic'=>true,'nwc_matching.mobile_checkins'=>false,
+            'nwc_matching.hubs'=>[$branch=>['lat'=>-15.387,'lon'=>28.31]],
+            'nwc_matching.fleet'=>[$grant=>['capacity_g'=>5000,'vehicle'=>'agent']]]);
+        $start = ['revision'=>1,'consent'=>true,'foreground'=>true];
+        $this->send($role,'GET','matching/capability')->assertJsonPath('data.enabled',false);
+        $this->send($role,'POST','matching/consent/start',$start)->assertForbidden();
+        config(['nwc_matching.mobile_checkins'=>true]);
+        $this->send($role,'GET','matching/capability')->assertJsonPath('data.enabled',true);
+        $this->send($role,'POST','matching/consent/start',['consent'=>false]+$start)->assertUnprocessable();
+        $this->send($role,'POST','matching/consent/start',['revision'=>2]+$start)->assertStatus(409);
+        $first = $this->send($role,'POST','matching/consent/start',$start)->assertOk()->json('data.consentId');
+        $cacheKey = 'courier:'.hash_hmac('sha256','grant:'.$grant,config('app.key'));
+        $this->assertNull(\Illuminate\Support\Facades\Cache::get($cacheKey));
+        $this->send('customer','GET','matching/capability')->assertNotFound();
+        $this->assertArrayNotHasKey('matching',$this->send('customer','GET','dashboard')->assertOk()->json('data'));
+        $original = $this->tokens[$role];
+        $this->tokens[$role] = \Modules\CustomerPortalApi\Services\Portal\StagingDeviceGrant::issueOperational($role,$this->agent,$grant)['access_token'];
+        try {
+            $this->send($role,'POST','matching/consent/start',$start)->assertStatus(409);
+            $this->send($role,'POST','matching/consent/end',['consentId'=>$first])->assertStatus(409);
+        } finally {
+            $this->tokens[$role] = $original;
+        }
+        $second = $this->send($role,'POST','matching/consent/start',$start)->assertOk()->json('data.consentId');
+        $this->assertNotSame($first,$second);
+        $this->send($role,'POST','matching/consent/end',['consentId'=>$first])->assertOk();
+        $frame = ['revision'=>1,'consent'=>true,'foreground'=>true,'latitude'=>-15.38,'longitude'=>28.31,
+            'accuracyMeters'=>8,'capturedAt'=>time(),'consentId'=>$second];
+        $this->send($role,'POST','matching/check-in',['consentId'=>$first]+$frame)->assertStatus(409);
+        $this->send($role,'POST','matching/consent/end',['consentId'=>$second])->assertOk();
+        $this->send($role,'POST','matching/consent/end',['consentId'=>$second])->assertOk();
+        $this->send($role,'POST','matching/check-in',$frame)->assertStatus(409);
+        $third = $this->send($role,'POST','matching/consent/start',$start)->assertOk()->json('data.consentId');
+        $frame['consentId'] = $third;
+        $frame['capturedAt'] = time();
+
+        $dir = sys_get_temp_dir().'/match-consent-'.bin2hex(random_bytes(6));
+        mkdir($dir,0700);
+        config(['nwc_matching.credentials'=>$dir]);
+        file_put_contents($dir.'/nwc_rehearsal.json',json_encode(['tenant'=>'nwc_rehearsal',
+            'planner'=>str_repeat('a',64),'fleet'=>str_repeat('b',64),'roster'=>str_repeat('c',64)]));
+        $class = \Modules\Cargo\Services\Mobile\CollectionPlanner::class;
+        $this->app->instance($class,new $class(true));
+        $factory = Http::getFacadeRoot();
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        try {
+            // Simulate that withdrawal wins while the network request is in flight.
+            Http::fake(function ($request) use ($grant) {
+                $this->assertSame('http://127.0.0.1:9087/v1/resources/bulk',$request->url());
+                \Illuminate\Support\Facades\Cache::forget('matching-consent:'.hash_hmac('sha256','grant:'.$grant,config('app.key')));
+                return Http::response(['accepted'=>1]);
+            });
+            $this->send($role,'POST','matching/check-in',$frame)->assertStatus(409);
+            $this->assertNull(\Illuminate\Support\Facades\Cache::get($cacheKey));
+            $this->send($role,'POST','matching/check-in',$frame)->assertStatus(409);
+            $fourth = $this->send($role,'POST','matching/consent/start',$start)->assertOk()->json('data.consentId');
+            $this->send($role,'PUT','availability',['available'=>false,'revision'=>1])->assertOk();
+            $this->send($role,'POST','matching/check-in',['consentId'=>$fourth,'capturedAt'=>time()]+$frame)->assertStatus(409);
+            $this->send($role,'POST','matching/consent/end',['consentId'=>$fourth])->assertOk();
+        } finally {
+            Http::swap($factory);
+            unlink($dir.'/nwc_rehearsal.json');
+            rmdir($dir);
+        }
+    }
+
     private function exerciseMatching(string $screen, string $store): void
     {
         $s = $this->shipment->refresh();
         $body = ['mobile_action'=>'match','mass_g'=>4000,'revision'=>(int)$s->revision];
         $this->postJson($store,$body)->assertForbidden();
-        config(['nwc_matching.enabled'=>true,'nwc_matching.automatic'=>true,
+        config(['nwc_matching.enabled'=>true,'nwc_matching.automatic'=>true,'nwc_matching.mobile_checkins'=>true,
             'nwc_matching.hubs'=>[$s->branch_id=>['lat'=>-15.387,'lon'=>28.31]]]);
         $this->get($screen)->assertOk()->assertSee('Automatic search queued')->assertSee('Check truck availability');
         $preview = ['mobile_action'=>'truck_preview','scenario'=>'customer_customer']+$body;
@@ -319,16 +391,26 @@ class MobileOperationsTest extends TestCase
                 $grant = app(MobileAccess::class)->version($this->$role,$role);
                 $path = 'matching/check-in';
                 $frame = ['revision'=>1,'consent'=>true,'foreground'=>true,'accuracyMeters'=>8,
-                    'latitude'=>-15.38,'longitude'=>28.31,'capturedAt'=>time()-1];
+                    'latitude'=>-15.38,'longitude'=>28.31,'capturedAt'=>time()];
+                $this->send($role,'GET','matching/capability')->assertOk()->assertJsonPath('data.enabled',false);
                 $this->send($role,'POST',$path,$frame)->assertForbidden();
                 config(['nwc_matching.fleet.'.$grant=>['capacity_g'=>5000,'vehicle'=>$role]]);
+                $this->send($role,'GET','matching/capability')->assertOk()->assertExactJson([
+                    'data'=>['enabled'=>true,'available'=>true,'revision'=>1]]);
+                $consent = $this->send($role,'POST','matching/consent/start',[
+                    'revision'=>1,'consent'=>true,'foreground'=>true])->assertOk()->json('data');
+                // Legacy direct HTTP frames without a lease must fail closed.
+                $this->send($role,'POST',$path,$frame)->assertUnprocessable();
+                $frame['consentId'] = $consent['consentId'];
+                $frame['capturedAt'] = time();
                 foreach (['consent'=>false,'foreground'=>false,'accuracyMeters'=>150,'capturedAt'=>time()-70,
                     'capacity_g'=>999999,'grant'=>999] as $field=>$value) {
                     $this->send($role,'POST',$path,[$field=>$value]+$frame)->assertUnprocessable();
                 }
                 $this->send($role,'POST',$path,['revision'=>2]+$frame)->assertStatus(409);
-                $this->send($role,'POST',$path,$frame)->assertOk()->assertExactJson([
-                    'data'=>['accepted'=>true,'expiresAt'=>$frame['capturedAt']+60]]);
+                $this->send($role,'POST',$path,$frame)->assertOk()->assertJsonPath('data.accepted',true)
+                    ->assertJsonPath('data.consentId',$frame['consentId'])->assertJsonPath('data.revision',1)
+                    ->assertJsonPath('data.expiresAt',$frame['capturedAt']+60);
 
             }
             $this->actingAs($this->admin);
@@ -351,8 +433,21 @@ class MobileOperationsTest extends TestCase
                 $dualId = hash_hmac('sha256','grant:'.$dual,config('app.key'));
                 config(['nwc_matching.fleet.'.$dual=>['capacity_g'=>5000,'vehicle'=>'dual']]);
                 DB::table('mobile_availability')->insert(['grant_id'=>$dual,'available'=>true,'revision'=>1,'updated_at'=>now()]);
-                $cache->put('courier:'.$dualId,['grant'=>$dual,'scope'=>$agentScope,'device'=>null,
-                    'vehicle'=>hash_hmac('sha256','vehicle:dual',config('app.key'))]+$driverRow,60);
+                $issue = function (User $user, int $grant) {
+                    $token = \Modules\CustomerPortalApi\Services\Portal\StagingDeviceGrant::issueOperational('agent',$user,$grant)['access_token'];
+                    $old = $this->tokens['agent'];
+                    $this->tokens['agent'] = $token;
+                    try {
+                        $lease = $this->send('agent','POST','matching/consent/start',[
+                            'revision'=>1,'consent'=>true,'foreground'=>true])->assertOk()->json('data.consentId');
+                        $this->send('agent','POST','matching/check-in',['revision'=>1,'consent'=>true,'foreground'=>true,
+                            'latitude'=>-15.38,'longitude'=>28.31,'accuracyMeters'=>8,'capturedAt'=>time(),
+                            'consentId'=>$lease])->assertOk();
+                    } finally {
+                        $this->tokens['agent'] = $old;
+                    }
+                };
+                $issue($this->driver,$dual);
                 $ranked[$agentScope] = [$dualId];
                 $this->postJson($store,$body)->assertStatus(409);
                 $this->assertNull($s->refresh()->captain_id);
@@ -387,8 +482,9 @@ class MobileOperationsTest extends TestCase
                 $revokedGrant = $access->version($revoked,'agent');
                 $revokedId = hash_hmac('sha256','grant:'.$revokedGrant,config('app.key'));
                 config(['nwc_matching.fleet.'.$revokedGrant=>['capacity_g'=>5000,'vehicle'=>'revoked']]);
-                $cache->put('courier:'.$revokedId,['grant'=>$revokedGrant,'user'=>$revoked->id,'device'=>null,
-                    'vehicle'=>hash_hmac('sha256','vehicle:revoked',config('app.key'))]+$agentRow,60);
+                DB::table('mobile_access_events')->where('id',$revokedGrant)->update(['engagement'=>null]);
+                DB::table('mobile_availability')->insert(['grant_id'=>$revokedGrant,'available'=>true,'revision'=>1,'updated_at'=>now()]);
+                $issue($revoked,$revokedGrant);
                 $access->decide($this->admin,$revoked->id,'agent',['action'=>'revoke','version'=>$revokedGrant]+$input);
                 $ranked[$agentScope] = [$revokedId,$dualId,$agentId];
                 // Queue and direct attempts must make new engine rounds.

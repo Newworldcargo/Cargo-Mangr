@@ -16,6 +16,8 @@ namespace Illuminate\Support\Facades {
     class Cache {
         public static array $rows = [];
         public static function get($key) { return self::$rows[$key] ?? null; }
+        public static function put($key,$value,$ttl) { self::$rows[$key]=$value; return true; }
+        public static function forget($key) { unset(self::$rows[$key]); return true; }
     }
     class Listed {
         public function __construct(private array $values) {}
@@ -78,15 +80,17 @@ namespace Modules\Cargo\Entities {
 }
 namespace Modules\CustomerPortalApi\Services\Portal {
     class StagingDeviceGrant {
+        public static function enabled(): bool { return true; }
         public static function matches($row,$user): bool {
             return $row && $row->user_id === $user->id && $row->password_binding === 'current';
         }
     }
 }
 namespace Modules\Cargo\Services\Mobile {
+    function time() { return $GLOBALS['fixtureTime'] ?? \time(); }
     class Operator {
         public static array $operators = [];
-        public function __construct(public object $user,public object $grant,public array $state,public bool $wallet=true) {}
+        public function __construct(public object $user,public object $grant,public array $state,public bool $wallet=true,public ?string $deviceHash=null) {}
         public static function current(int $id,string $role): self {
             return self::$operators["$role:$id"] ?? throw new \Symfony\Component\HttpKernel\Exception\Status(403);
         }
@@ -100,15 +104,20 @@ namespace Modules\Cargo\Services\Mobile {
 namespace {
     use Illuminate\Support\Facades\{Cache,DB};
     use Modules\Cargo\Entities\{Client,Shipment};
-    use Modules\Cargo\Services\Mobile\{DeliveryMatching,Operator,TeamUnavailable};
+    use Modules\Cargo\Services\Mobile\{DeliveryMatching,MatchingConsent,Operator,TeamUnavailable};
     use Symfony\Component\HttpKernel\Exception\Status;
 
     require __DIR__.'/../../Modules/Cargo/Services/Mobile/MatchingTeam.php';
     require __DIR__.'/../../Modules/Cargo/Services/Mobile/TeamUnavailable.php';
     require __DIR__.'/../../Modules/Cargo/Services/Mobile/DeliveryMatching.php';
-    $cfg=['app.key'=>'fixture','nwc_matching.fleet'=>[]];
+    require __DIR__.'/../../Modules/Cargo/Services/Mobile/MatchingConsent.php';
+    $cfg=['app.key'=>'fixture','nwc_matching.fleet'=>[],'nwc_matching.enabled'=>true,
+        'nwc_matching.automatic'=>true,'nwc_matching.mobile_checkins'=>true,'nwc_matching.hubs'=>[1=>[]]];
+    $fixtureTime=time();
+    function app() { return new class { public function environment($name) { return $name==='staging'; } }; }
     function config($key,$default=null) { global $cfg; return $cfg[$key] ?? $default; }
     function abort_if($condition,$status,$message='') { if ($condition) throw new Status($status); }
+    function abort_unless($condition,$status,$message='') { abort_if(!$condition,$status,$message); }
     $checks=0;
     function check($actual,$expected) {
         global $checks; ++$checks;
@@ -119,13 +128,17 @@ namespace {
         global $cfg;
         $cfg['nwc_matching.fleet'][$grant]=['capacity_g'=>5000,'vehicle'=>$vehicle];
         $id=opaque('grant:'.$grant);
+        $device ??= 'device-'.$grant;
         Cache::$rows['courier:'.$id]=['grant'=>$grant,'user'=>$user,'scope'=>$role.'_1','revision'=>1,
             'vehicle'=>opaque('vehicle:'.$vehicle),'until'=>time()+59,'capacity'=>5000,'device'=>$device];
         DB::$tables['mobile_access_events'][]=['id'=>$grant,'user_id'=>$user];
         Operator::$operators["$role:$user"]=new Operator((object)['id'=>$user],
-            (object)['id'=>$grant,'app'=>$role,'branch_id'=>1,'profile_id'=>$grant],['revision'=>1,'available'=>true]);
+            (object)['id'=>$grant,'app'=>$role,'branch_id'=>1,'profile_id'=>$grant],['revision'=>1,'available'=>true],true,$device);
         if ($device!==null) DB::$tables['staging_mobile_grants'][]=['device_hash'=>$device,'role'=>$role,
             'access_version'=>$grant,'user_id'=>$user,'password_binding'=>'current'];
+        $lease=MatchingConsent::start(Operator::$operators["$role:$user"],1);
+        Cache::$rows['courier:'.$id]['consentId']=$lease['consentId'];
+        Cache::$rows['courier:'.$id]['until']=$GLOBALS['fixtureTime']+60;
         return $id;
     }
     $matching=new DeliveryMatching;
@@ -182,5 +195,42 @@ namespace {
     catch (TeamUnavailable $error) { check(true,true); }
     try { pair(array_map(fn($i)=>"row$i",range(1,65)),[$e]); check(false,true); }
     catch (Status $error) { check($error->getStatusCode(),503); }
-    echo "$checks actual selection assertions passed (stubbed queries; not SQL concurrency).\n";
+    $selectionChecks=$checks;
+    $op=Operator::$operators['agent:1'];
+    $device=$op->deviceHash;
+    $first=$saved['consentId'];
+    check(MatchingConsent::capability($op),['enabled'=>true,'available'=>true,'revision'=>1]);
+    check((bool)MatchingConsent::active($op,$device,$first,1,$fixtureTime),true);
+    check(MatchingConsent::active($op,'wrong',$first,1,$fixtureTime),null);
+    check(MatchingConsent::active($op,$device,$first,2,$fixtureTime),null);
+    check(MatchingConsent::active($op,$device,$first,1,$fixtureTime-1),null);
+    $other=clone $op; $other->deviceHash='another-device';
+    try { MatchingConsent::start($other,1); check(false,true); }
+    catch (Status $error) { check($error->getStatusCode(),409); }
+    try { MatchingConsent::end($other,$first); check(false,true); }
+    catch (Status $error) { check($error->getStatusCode(),409); }
+    $second=MatchingConsent::start($op,1)['consentId'];
+    check($first===$second,false);
+    check(MatchingConsent::active($op,$device,$first,1,$fixtureTime),null);
+    check(MatchingConsent::end($op,$first),['consentId'=>$first,'ended'=>true]);
+    check((bool)MatchingConsent::active($op,$device,$second,1,$fixtureTime),true);
+    // Selection may not reuse a retired courier row, even before its TTL.
+    check(pair([$a],[$e]),null);
+    $fixtureTime+=20;
+    MatchingConsent::renew($op,$device,$second,1,$fixtureTime);
+    check(MatchingConsent::active($op,$device,$second,1,$fixtureTime)['until'],$fixtureTime+60);
+    check(MatchingConsent::end($op,$second),['consentId'=>$second,'ended'=>true]);
+    check(MatchingConsent::end($op,$second),['consentId'=>$second,'ended'=>true]);
+    try { MatchingConsent::renew($op,$device,$second,1,$fixtureTime); check(false,true); }
+    catch (Status $error) { check($error->getStatusCode(),409); }
+    $third=MatchingConsent::start($op,1)['consentId'];
+    $fixtureTime+=61;
+    check(MatchingConsent::active($op,$device,$third,1,$fixtureTime),null);
+    try { MatchingConsent::renew($op,$device,$third,1,$fixtureTime); check(false,true); }
+    catch (Status $error) { check($error->getStatusCode(),409); }
+    $cfg['nwc_matching.mobile_checkins']=false;
+    check(MatchingConsent::capability($op)['enabled'],false);
+    try { MatchingConsent::start($op,1); check(false,true); }
+    catch (Status $error) { check($error->getStatusCode(),403); }
+    echo "$selectionChecks selection and ".($checks-$selectionChecks)." consent assertions passed (actual methods, stubbed cache/queries; not SQL concurrency).\n";
 }

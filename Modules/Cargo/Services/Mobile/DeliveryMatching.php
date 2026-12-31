@@ -33,7 +33,7 @@ final class DeliveryMatching
     }
 
     /** Trusted fleet adapter only. The caller verifies dedicated equipment and consent. */
-    public function observe(array $frame, ?string $deviceHash = null): array
+    public function observe(array $frame, ?string $deviceHash = null, ?string $consentId = null): array
     {
         $f = validator($frame, [
             'grant'=>'required|integer|min:1', 'role'=>'required|in:agent,driver',
@@ -50,6 +50,14 @@ final class DeliveryMatching
         abort_unless($operator->grant->id == $grant->id && $available['available']
             && ($f['availability_revision'] ?? $available['revision']) == $available['revision']
             && $until > time() && $until <= time()+60, 409);
+        // Unleased HTTP observations and the trusted CLI cannot bypass an
+        // active mobile-consent pilot. The CLI remains available in separate rehearsals.
+        if ($deviceHash !== null || $consentId !== null) {
+            abort_unless($deviceHash && $consentId && MatchingConsent::active($operator,$deviceHash,$consentId,
+                $available['revision'],(int)$f['observed_at']),409,'Matching consent ended. Start again.');
+        } else {
+            abort_if(config('nwc_matching.mobile_checkins') === true,403,'Mobile matching requires device consent.');
+        }
         $scope = $grant->app.'_'.$grant->branch_id;
         $id = $this->opaque('grant:'.$grant->id);
         $vehicle = $this->opaque('vehicle:'.$f['vehicle']);
@@ -57,7 +65,7 @@ final class DeliveryMatching
             $this->point($f['position']), gmdate('Y-m-d\TH:i:s\Z', $f['observed_at']));
         // The engine call is outside locks. Publish Laravel eligibility only if the
         // same grant, device and availability survived it, and never extend the fix.
-        DB::transaction(function () use ($grant,$available,$until,$id,$scope,$vehicle,$f,$deviceHash) {
+        DB::transaction(function () use ($grant,$available,$until,$id,$scope,$vehicle,$f,$deviceHash,$consentId) {
             $operator = Operator::current($grant->user_id, $grant->app);
             $current = $operator->availability();
             abort_unless(self::enabled($grant->branch_id) && $operator->grant->id == $grant->id
@@ -65,10 +73,18 @@ final class DeliveryMatching
                 && $until > time() && $this->deviceCurrent($operator,$deviceHash),409);
             $old = Cache::get('courier:'.$id);
             abort_if($old && ($old['until'] > $until
-                || ($old['until'] === $until && ($old['device'] ?? null) !== $deviceHash)),409);
+                || ($old['until'] === $until && (($old['device'] ?? null) !== $deviceHash
+                    || ($consentId !== null && ($old['consentId'] ?? null) === $consentId)))),409);
+            // Revalidate and renew under the same identity lock used by withdrawal
+            // and team selection. A late engine response cannot resurrect an ended lease.
+            if ($deviceHash !== null) {
+                MatchingConsent::renew($operator,$deviceHash,$consentId,$current['revision'],(int)$f['observed_at']);
+            } else {
+                abort_if(config('nwc_matching.mobile_checkins') === true,403);
+            }
             abort_unless(Cache::put('courier:'.$id, ['grant'=>$grant->id, 'user'=>$grant->user_id, 'scope'=>$scope,
                 'revision'=>$current['revision'], 'vehicle'=>$vehicle, 'until'=>$until,
-                'capacity'=>$f['capacity_g'], 'device'=>$deviceHash], max(1,$until-time())),503,'Matching eligibility unavailable.');
+                'capacity'=>$f['capacity_g'], 'device'=>$deviceHash, 'consentId'=>$consentId], max(1,$until-time())),503,'Matching eligibility unavailable.');
         },3);
         return $result;
     }
@@ -152,6 +168,9 @@ final class DeliveryMatching
         if (!is_array($row) || ($row['scope'] ?? null) !== $scope
             || ($row['until'] ?? 0) <= time() || ($row['capacity'] ?? 0) < $grams
             || !array_key_exists('device',$row)
+            || ($row['device'] === null && config('nwc_matching.mobile_checkins') === true)
+            || ($row['device'] !== null && (!is_string($row['consentId'] ?? null)
+                || config('nwc_matching.mobile_checkins') !== true))
             || empty($row['grant']) || empty($row['user']) || empty($row['revision'])
             || $id !== $this->opaque('grant:'.$row['grant'])) return null;
         $equipment = config('nwc_matching.fleet')[$row['grant']] ?? null;
@@ -212,7 +231,9 @@ final class DeliveryMatching
         if ($op->grant->id != $row['grant'] || !$availability['available']
             || $availability['revision'] !== $row['revision'] || $op->grant->app.'_'.$op->grant->branch_id !== $scope
             || ($op->grant->app === 'driver' && empty($op->grant->profile_id))
-            || !$this->deviceCurrent($op,$row['device'] ?? null)) return null;
+            || !$this->deviceCurrent($op,$row['device'] ?? null)
+            || ($row['device'] !== null && !MatchingConsent::active($op,$row['device'],$row['consentId'],
+                $row['revision'],(int)$row['until']-60))) return null;
         // A shipment-specific charge can make a generally available operator ineligible.
         try {
             (new OperatorWallet($op))->checkOffer($shipment);

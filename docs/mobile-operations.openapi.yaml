@@ -85,10 +85,125 @@ paths:
         default:
           description: 401/403 clear app data, 404/409 refresh, 419 refresh CSRF,
             422 invalid input, 429 back off
+  /{role}/matching/capability:
+    get:
+      operationId: matchingCapability
+      description: Read-only grant and configuration check before prompting for location. Does not start consent, check health, or create an offer.
+      parameters:
+      - in: path
+        name: role
+        required: true
+        schema: {type: string, enum: [agent, driver]}
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema: {type: string, enum: ['1']}
+      responses:
+        '200':
+          description: Mobile matching flag, mapped equipment, and current effective availability.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [enabled, available, revision]
+                    properties:
+                      enabled: {type: boolean}
+                      available: {type: boolean}
+                      revision: {type: integer, minimum: 0}
+        default:
+          description: Role or device denied, or route unavailable. Never prompt or send location.
+  /{role}/matching/consent/start:
+    post:
+      operationId: matchingConsentStart
+      description: Staging only. Explicit opt-in after positive capability and foreground permission. New device-scoped opaque lease, not an observation. Expires within 60 seconds unless a fresh check-in renews it.
+      parameters:
+      - in: path
+        name: role
+        required: true
+        schema: {type: string, enum: [agent, driver]}
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema: {type: string, enum: ['1']}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, consent, foreground]
+              properties:
+                revision: {type: integer, minimum: 1}
+                consent: {type: boolean, enum: [true]}
+                foreground: {type: boolean, enum: [true]}
+      responses:
+        '200':
+          description: Consent lease. Keep in memory; do not persist or resume.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [consentId, revision, expiresAt, serverTime]
+                    properties:
+                      consentId: {type: string, pattern: '^[a-f0-9]{32}$'}
+                      revision: {type: integer, minimum: 1}
+                      expiresAt: {type: integer}
+                      serverTime: {type: integer}
+        default:
+          description: 401/403 disabled or denied, 409 unavailable/stale revision/another device, 415/422 invalid body, 429 wait, 503 unavailable. No upload.
+  /{role}/matching/consent/end:
+    post:
+      operationId: matchingConsentEnd
+      description: Withdraw only the exact original device lease, including when matching is disabled or unavailable. Idempotent for an expired or superseded ID. No GPS in this request. Does not cancel already committed work.
+      parameters:
+      - in: path
+        name: role
+        required: true
+        schema: {type: string, enum: [agent, driver]}
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema: {type: string, enum: ['1']}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [consentId]
+              properties:
+                consentId: {type: string, pattern: '^[a-f0-9]{32}$'}
+      responses:
+        '200':
+          description: Withdrawal confirmed for this lease.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [consentId, ended]
+                    properties:
+                      consentId: {type: string, pattern: '^[a-f0-9]{32}$'}
+                      ended: {type: boolean, enum: [true]}
+        default:
+          description: Withdrawal unconfirmed, or another device owns lease. Stop on device regardless; last observation expires within 60 seconds.
   /{role}/matching/check-in:
     post:
       operationId: matchingCheckIn
-      description: Staging only. Approved configured equipment, current available grant and explicit foreground consent. Matching eligibility expires 60 seconds after actual capture. Not customer location sharing. Automatic allocation remains disabled until approved.
+      description: Staging only. Approved configured equipment, current available grant and exact active device consent lease. Matching eligibility expires 60 seconds after actual capture. Not customer location sharing. Automatic allocation remains disabled until approved.
       parameters:
       - in: path
         name: role
@@ -109,8 +224,9 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [latitude, longitude, accuracyMeters, capturedAt, consent, foreground, revision]
+              required: [latitude, longitude, accuracyMeters, capturedAt, consent, foreground, revision, consentId]
               properties:
+                consentId: {type: string, pattern: '^[a-f0-9]{32}$'}
                 latitude: {type: number, minimum: -90, maximum: 90}
                 longitude: {type: number, minimum: -180, maximum: 180}
                 accuracyMeters: {type: number, minimum: 0.1, maximum: 100}
@@ -129,16 +245,19 @@ paths:
                 properties:
                   data:
                     type: object
-                    required: [accepted, expiresAt]
+                    required: [accepted, consentId, revision, expiresAt, serverTime]
                     properties:
                       accepted: {type: boolean, enum: [true]}
+                      consentId: {type: string, pattern: '^[a-f0-9]{32}$'}
+                      revision: {type: integer, minimum: 1}
+                      serverTime: {type: integer}
                       expiresAt: {type: integer, description: Unix seconds at capture plus 60.}
         '401':
           description: Invalid device session.
         '403':
           description: Role, fleet mapping, or automatic matching unavailable.
         '409':
-          description: Availability, observation, service zone or device changed; refresh before retry.
+          description: Consent ended, availability, observation, service zone or device changed; new explicit consent required.
         '415':
           description: JSON body required without query parameters.
         '422':
