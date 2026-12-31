@@ -122,6 +122,11 @@ class StagingRunnerTest(unittest.TestCase):
                 self.assertEqual(expected, gate('POST', path))
                 self.assertIsNone(gate('GET', path))
                 self.assertIsNone(gate('POST', path+'?test=1'))
+        for role in ['agent','driver','customer','dispatch']:
+            check = f'mobile/{role}/matching/check-in'
+            self.assertEqual('off' if role in ('agent','driver') else None,gate('POST',check))
+            self.assertIsNone(gate('GET',check))
+            self.assertIsNone(gate('POST',check+'?other=1'))
         self.assertIsNone(gate('GET', 'mobile/customer/current-stop'))
         for role in ['driver', 'agent']:
             self.assertEqual('off', gate('GET', f'mobile/{role}/current-stop'))

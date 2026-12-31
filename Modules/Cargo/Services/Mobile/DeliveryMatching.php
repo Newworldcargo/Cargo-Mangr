@@ -38,6 +38,7 @@ final class DeliveryMatching
             'grant'=>'required|integer|min:1', 'role'=>'required|in:agent,driver',
             'vehicle'=>['required','string','regex:/^[A-Za-z0-9_-]{1,80}$/D'],
             'capacity_g'=>'required|integer|between:1,100000000', 'position'=>'required|array:lat,lon',
+            'availability_revision'=>'sometimes|integer|min:1',
             'observed_at'=>'required|integer', 'consent'=>'required|accepted',
         ])->validate();
         $grant = DB::table('mobile_access_events')->where('app',$f['role'])->find($f['grant']);
@@ -46,6 +47,7 @@ final class DeliveryMatching
         $available = $operator->availability();
         $until = (int)$f['observed_at'] + 60;
         abort_unless($operator->grant->id == $grant->id && $available['available']
+            && ($f['availability_revision'] ?? $available['revision']) == $available['revision']
             && $until > time() && $until <= time()+60, 409);
         $scope = $grant->app.'_'.$grant->branch_id;
         $id = $this->opaque('grant:'.$grant->id);

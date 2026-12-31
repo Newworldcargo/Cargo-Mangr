@@ -60,6 +60,8 @@ foreach ([
     ['GET', 'mobile/customer/assignments/1/confirmation', 'confirmation'],
     ['POST', 'mobile/customer/assignments/1/confirm', 'confirm'],
     ['GET', 'mobile/agent/wallet', 'show'],
+    ['POST', 'mobile/driver/matching/check-in', 'matchingCheckIn'],
+    ['POST', 'mobile/agent/matching/check-in', 'matchingCheckIn'],
     ['POST', 'mobile/agent/activity/read', 'acknowledge'],
     ['POST', 'mobile/driver/activity/read', 'acknowledge'],
     ['GET', 'shipments/1/proof-of-delivery-document', 'proofOfDeliveryDocument'],

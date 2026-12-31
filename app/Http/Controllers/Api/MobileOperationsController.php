@@ -43,6 +43,35 @@ final class MobileOperationsController
         }, 3);
     }
 
+    public function matchingCheckIn(Request $request, string $role): JsonResponse
+    {
+        $op = Operator::session($request,$role);
+        abort_if(\Illuminate\Support\Facades\RateLimiter::hit('matching-check-in:'.$op->grant->id,60) > 12,429);
+        abort_unless($request->isJson() && !$request->query(),415);
+        $input = $request->validate([
+            'latitude'=>'required|numeric|between:-90,90','longitude'=>'required|numeric|between:-180,180',
+            'accuracyMeters'=>'required|numeric|between:0.1,100','capturedAt'=>'required|integer',
+            'consent'=>'required|accepted','foreground'=>'required|accepted','revision'=>'required|integer|min:1',
+        ]);
+        abort_if(array_diff_key($request->json()->all(),$input),422);
+        abort_unless($input['capturedAt'] <= time() && $input['capturedAt'] > time()-60,422);
+        $equipment = config('nwc_matching.fleet')[$op->grant->id] ?? null;
+        abort_unless(is_array($equipment) && isset($equipment['vehicle'],$equipment['capacity_g']),403);
+        try {
+            app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class)->observe([
+                'grant'=>$op->grant->id,'role'=>$role,'consent'=>true,'position'=>[
+                    'lat'=>$input['latitude'],'lon'=>$input['longitude']],
+                'observed_at'=>$input['capturedAt'],'vehicle'=>$equipment['vehicle'],
+                'capacity_g'=>$equipment['capacity_g'],'availability_revision'=>$input['revision'],
+            ]);
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $error) {
+            throw $error;
+        } catch (\RuntimeException $error) {
+            abort(503,'Matching check-in unavailable.');
+        }
+        return $this->response(['accepted'=>true,'expiresAt'=>$input['capturedAt']+60]);
+    }
+
     public function conversations(Request $request, string $role, Conversation $chat, ?int $assignment = null): JsonResponse
     {
         return DB::transaction(function () use ($request, $role, $chat, $assignment) {

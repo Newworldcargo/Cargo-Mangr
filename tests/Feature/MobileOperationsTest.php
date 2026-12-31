@@ -314,9 +314,19 @@ class MobileOperationsTest extends TestCase
             foreach (['agent','driver'] as $role) {
                 $this->ready($role);
                 $grant = app(MobileAccess::class)->version($this->$role,$role);
-                app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class)->observe([
-                    'role'=>$role,'grant'=>$grant,'consent'=>true,'capacity_g'=>5000,'vehicle'=>$role,
-                    'position'=>['lat'=>-15.38,'lon'=>28.31],'observed_at'=>time()-1]);
+                $path = 'matching/check-in';
+                $frame = ['revision'=>1,'consent'=>true,'foreground'=>true,'accuracyMeters'=>8,
+                    'latitude'=>-15.38,'longitude'=>28.31,'capturedAt'=>time()-1];
+                $this->send($role,'POST',$path,$frame)->assertForbidden();
+                config(['nwc_matching.fleet.'.$grant=>['capacity_g'=>5000,'vehicle'=>$role]]);
+                foreach (['consent'=>false,'foreground'=>false,'accuracyMeters'=>150,'capturedAt'=>time()-70,
+                    'capacity_g'=>999999,'grant'=>999] as $field=>$value) {
+                    $this->send($role,'POST',$path,[$field=>$value]+$frame)->assertUnprocessable();
+                }
+                $this->send($role,'POST',$path,['revision'=>2]+$frame)->assertStatus(409);
+                $this->send($role,'POST',$path,$frame)->assertOk()->assertExactJson([
+                    'data'=>['accepted'=>true,'expiresAt'=>$frame['capturedAt']+60]]);
+
             }
             $this->actingAs($this->admin);
             $snapshot = $this->postJson($store,['pickup'=>['lat'=>1,'lon'=>1]]+$preview)->assertOk()->json();

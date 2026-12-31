@@ -71,6 +71,7 @@ def render(source, address):
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/mobile/driver/deliveries/[1-9][0-9]*(?:\?.*)?$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/wallet/purchases(?:/[a-f0-9-]+/verify)?$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:PUT:/api/v1/mobile/(agent|driver)/availability$ off;'+'\n'
+             r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/matching/check-in$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/activity/read$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/mobile/(agent|driver)/conversations(?:/[1-9][0-9]*)?(?:\?(?:after|before)=[0-9]+)?$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/conversations/[1-9][0-9]*(?:/read)?$ off;'+'\n'
