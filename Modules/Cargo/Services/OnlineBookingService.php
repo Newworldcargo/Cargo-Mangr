@@ -80,7 +80,8 @@ class OnlineBookingService
             }
             $form = (array) ($payload['form'] ?? []);
             $service = $this->normaliseService((string) ($payload['service'] ?? 'custom'));
-            $weight = collect($cargoRows)->sum(fn ($row) => (float) ($row['weight'] ?? 0));
+            $versioned = ($payload['version'] ?? null) === 1;
+            $weight = collect($cargoRows)->sum(fn ($row) => (float) ($row['weight'] ?? 0) * ($versioned ? $row['quantity'] : 1));
             if ($service === 'local' && $quote) {
                 $weight = max($weight, (float)($quote->snapshot['request']['cargo']['totalWeight'] ?? 0));
                 // Only expose the server price basis to downstream booking and dispatch views.
@@ -104,7 +105,7 @@ class OnlineBookingService
                 'sender_phone' => $form['senderPhone'] ?? $client->responsible_mobile,
                 'schedule' => $form['schedule'] ?? null,
                 'instructions' => $form['instructions'] ?? null,
-                'total_weight' => $weight > 0 ? $weight : max(1, count($cargoRows)),
+                'total_weight' => $versioned ? $weight : ($weight > 0 ? $weight : max(1, count($cargoRows))),
                 'quoted_amount' => $amount,
                 'currency' => strtoupper((string) ($quote?->currency ?: config('customerportalapi.booking_pricing.currency', 'ZMW'))),
                 'payload' => array_merge($payload, ['cargoRows' => $cargoRows]),

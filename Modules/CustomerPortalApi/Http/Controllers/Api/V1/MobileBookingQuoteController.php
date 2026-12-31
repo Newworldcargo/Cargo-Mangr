@@ -49,10 +49,15 @@ class MobileBookingQuoteController extends PortalController
             'schedule' => ['nullable', 'string', 'max:60'],
             'cargo' => ['required', 'array'],
             'cargo.items' => ['sometimes', 'array', 'max:100'],
+            'cargo.items.*' => ['array'],
+            'cargo.items.*.name' => ['required','string','max:255'],
+            'cargo.items.*.quantity' => ['required','integer','between:1,100000'],
+            'cargo.items.*.weight' => ['nullable','numeric','between:0,100000'],
+            'cargo.items.*.amount' => ['nullable','numeric','between:0,999999999999'],
             'cargo.totalWeight' => ['nullable', 'numeric', 'min:0', 'max:100000'],
             'cargo.totalVolume' => ['nullable', 'numeric', 'min:0', 'max:10000'],
             'cargo.category' => ['nullable', 'in:general,small_parcels,special,motorbike,heavy'],
-            'cargo.declaredValue' => ['nullable', 'numeric', 'min:0'],
+            'cargo.declaredValue' => ['nullable', 'numeric', 'between:0,999999999999'],
             'cargo.fragile' => ['required', 'boolean'],
             'cargo.packageType' => ['nullable', 'in:standard,container'],
         ]);
@@ -62,6 +67,17 @@ class MobileBookingQuoteController extends PortalController
         }
 
         $input = $validator->validated();
+        // Route/vehicle previews may omit rows; populated rows must have honest totals.
+        $items = $input['cargo']['items'] ?? [];
+        if ($items) {
+            $kg = collect($items)->sum(fn ($row) => $row['quantity'] * ($row['weight'] ?? 0));
+            $value = collect($items)->sum(fn ($row) => $row['quantity'] * ($row['amount'] ?? 0));
+            if ($kg > 100000 || $value > 999999999999 ||
+                abs($kg - ($input['cargo']['totalWeight'] ?? 0)) > 0.000001 ||
+                abs($value - ($input['cargo']['declaredValue'] ?? 0)) > 0.000001) {
+                return $this->problem($request,'VALIDATION_FAILED','Check the total cargo weight and declared value.',422);
+            }
+        }
         try {
             app(\Modules\CustomerPortalApi\Services\BookingServiceArea::class)->validate($input['service'], $input['pickup'], $input['destination']);
         } catch (\Illuminate\Validation\ValidationException $exception) {

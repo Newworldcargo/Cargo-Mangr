@@ -1045,6 +1045,42 @@ class CustomerPortalApiTest extends TestCase
         $this->assertSame(0, OnlineBookingRequest::where('client_id', $client->id)->count());
     }
 
+    public function test_versioned_mobile_booking_validation_preserves_drafts_and_rejects_invalid_submissions()
+    {
+        [$user, $client] = $this->createCustomer('booking-validation@example.test');
+        $branch = $this->createBranch();
+        $branch->update(['country_id'=>Country::where('iso2','ZM')->value('id')]);
+        $china = Country::create(['name'=>'China','iso2'=>'CN','iso3'=>'CHN','latitude'=>0,'longitude'=>0,'covered'=>1]);
+        $origin = Branch::create(['code'=>19,'user_id'=>$branch->user_id,'name'=>'Fixture origin',
+            'email'=>'booking-origin@example.test','address'=>'China','country_id'=>$china->id,'is_archived'=>0]);
+        $fixtures = json_decode(file_get_contents(base_path('tests/fixtures/mobile-booking-v1.json')),true,512,JSON_THROW_ON_ERROR);
+        $fixtures['import']['form']['pickupBranchId']=(string)$origin->id;
+        $fixtures['import']['form']['destinationBranchId']=(string)$branch->id;
+        foreach (['local','intercity','import'] as $svc) {
+            ShipmentSetting::updateOrCreate(['key'=>'mobile_pricing_'.$svc.'_advance_enabled'],['value'=>'0']);
+        }
+        $this->actingAs($user,'web')->withSession(['_token'=>'booking-csrf'])->withHeader('X-CSRF-Token','booking-csrf');
+        $create = fn ($payload) => $this->postJson('/api/v1/shipment-drafts',['payload'=>$payload])
+            ->assertCreated()->json('data.id');
+        $submit = fn ($id) => $this->postJson('/api/v1/shipment-drafts/'.$id.'/submit');
+        $baseline=OnlineBookingRequest::where('client_id',$client->id)->count();
+        $partial=$fixtures['local']; $partial['cargoRows'][0]['quantity']=0;
+        $id=$create($partial);
+        $submit($id)->assertStatus(422);
+        $this->getJson('/api/v1/shipment-drafts/'.$id)->assertOk()->assertJsonPath('data.status','draft');
+        $badBranch=$fixtures['import']; $badBranch['form']['pickupBranchId']=(string)$branch->id;
+        $submit($create($badBranch))->assertStatus(422);
+        $missingBranch=$fixtures['import']; $missingBranch['form']['pickupBranchId']='999999';
+        $submit($create($missingBranch))->assertStatus(422);
+        $this->assertEquals($baseline,OnlineBookingRequest::where('client_id',$client->id)->count());
+        foreach ($fixtures as $service=>$payload) {
+            $submit($create($payload))->assertCreated()->assertJsonPath('data.status','pending');
+            $booking=OnlineBookingRequest::where('client_id',$client->id)->where('service',$service)->latest('id')->firstOrFail();
+            $this->assertEquals(4,(float)$booking->total_weight);
+            $this->assertNull($booking->shipment_id);
+        }
+    }
+
     private function createCustomer($email)
     {
         $user = User::create([

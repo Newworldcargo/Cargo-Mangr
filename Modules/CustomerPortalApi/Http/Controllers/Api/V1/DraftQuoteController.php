@@ -12,6 +12,7 @@ use Modules\CustomerPortalApi\Models\PortalFile;
 use Modules\CustomerPortalApi\Models\PortalQuote;
 use Modules\CustomerPortalApi\Models\PortalShipmentDraft;
 use Modules\CustomerPortalApi\Services\Pricing\MobileBookingQuoteSigner;
+use Modules\CustomerPortalApi\Services\PortalBookingInput;
 use Modules\CustomerPortalApi\Http\Resources\ShipmentResource;
 use Modules\Cargo\Entities\Branch;
 use Modules\Cargo\Entities\Country;
@@ -99,31 +100,56 @@ class DraftQuoteController extends PortalController
         if ($this->revisionConflict($request, $model)) return $this->problem($request, 'REVISION_CONFLICT', 'This request has changed. Refresh it and try again.', 409);
 
         $payload = (array) $model->payload;
-        $form = (array) ($payload['form'] ?? []);
+        $validated = PortalBookingInput::validate($payload);
+        if ($validated['errors']) {
+            return $this->problem($request, 'VALIDATION_FAILED', 'Complete the shipment request before submitting it.', 422, $validated['errors']);
+        }
+        $form = $validated['form'];
+        $payload['form'] = $form;
+        $cargoRows = $validated['rows'];
+        $service = $payload['service'];
         try {
-            app(\Modules\CustomerPortalApi\Services\BookingServiceArea::class)->validate((string) ($payload['service'] ?? ''),
+            app(\Modules\CustomerPortalApi\Services\BookingServiceArea::class)->validate($service,
                 ['latitude' => $form['pickupLatitude'] ?? null, 'longitude' => $form['pickupLongitude'] ?? null],
                 ['latitude' => $form['destinationLatitude'] ?? null, 'longitude' => $form['destinationLongitude'] ?? null]);
         } catch (\Illuminate\Validation\ValidationException $exception) {
             return $this->problem($request, 'OUTSIDE_SERVICE_AREA', collect($exception->errors())->flatten()->first(), 422, $exception->errors());
         }
-        $cargoRows = $this->normaliseCargoRows((array) ($payload['cargoRows'] ?? []));
-        $validator = Validator::make([
-            'pickup' => $form['pickup'] ?? null,
-            'recipient' => $form['recipient'] ?? null,
-            'phone' => $form['phone'] ?? null,
-            'cargoRows' => $cargoRows,
-        ], [
-            'pickup' => ['required', 'string', 'max:1000'],
-            'recipient' => ['required', 'string', 'max:255'],
-            'phone' => ['required', 'string', 'max:60'],
-            'cargoRows' => ['required', 'array', 'min:1'],
-        ]);
-        if ($validator->fails()) return $this->problem($request, 'VALIDATION_FAILED', 'Complete the shipment request before submitting it.', 422, $validator->errors()->toArray());
+
+        // Validate explicitly selected branches before price checks or booking creation.
+        // Legacy requests without an explicit branch retain their existing fallback.
+        $strict = ($payload['version'] ?? null) === 1;
+        $branch = null;
+        foreach (['pickup','destination'] as $point) {
+            $field = $point.'BranchId';
+            if (!isset($form[$field])) continue;
+            $selected = Branch::where('is_archived', 0)->whereKey($form[$field])->first();
+            if (!$selected) return $this->problem($request,'VALIDATION_FAILED','Select an available branch.',422, ['form.'.$field=>['This branch is unavailable.']]);
+            if ($strict && in_array($service,['local','intercity','import'],true)) {
+                $country = Country::whereKey($selected->country_id)->first();
+                $zambia = $country && strtoupper((string)$country->iso2) === 'ZM';
+                if ($service === 'import' && $point === 'pickup') {
+                    if (!$country || $zambia || strcasecmp(trim((string)$country->name),trim($form['originCountry'])) !== 0) {
+                        return $this->problem($request,'VALIDATION_FAILED','Select an international origin office in the stated country.',422,['form.'.$field=>['The origin country does not match the office.']]);
+                    }
+                } elseif (!$zambia) {
+                    return $this->problem($request,'VALIDATION_FAILED','Select a branch in Zambia.',422,['form.'.$field=>['The branch is outside Zambia.']]);
+                }
+            }
+            if ($point === 'pickup') $branch = $selected;
+        }
+        if ($strict && $service === 'import' && (!isset($form['destinationBranchId']) || isset($form['destinationLatitude'])) &&
+            !app(\Modules\CustomerPortalApi\Services\BookingServiceArea::class)->contains('intercity',$form['destinationLatitude'] ?? null,$form['destinationLongitude'] ?? null)) {
+            return $this->problem($request,'OUTSIDE_SERVICE_AREA','Select a destination in Zambia.',422,['form.destination'=>['Select a destination in Zambia.']]);
+        }
+        if (!$branch) {
+            $branch = Branch::where('is_archived',0)->whereIn('country_id',Country::where('iso2','ZM')->pluck('id'))->orderBy('id')->first();
+            if (!$branch && !$strict) $branch = Branch::where('is_archived',0)->orderBy('id')->first();
+        }
+        if (!$branch) return $this->problem($request, 'DEPENDENCY_UNAVAILABLE', 'No collection branch is available right now.', 503);
 
         $client = $this->customerContext->requireClient();
         $quote = null;
-        $service = (string) ($payload['service'] ?? '');
         $requiresSignedQuote = app(\Modules\Cargo\Services\MobilePricingSettings::class)->advancePricingEnabled($service);
         if ($requiresSignedQuote) {
             try {
@@ -135,6 +161,9 @@ class DraftQuoteController extends PortalController
                 if ($service === 'local') {
                     app(MobileBookingQuoteSigner::class)->validateLocalDraft($quote, $payload, $cargoRows);
                 }
+                if ($strict) {
+                    app(MobileBookingQuoteSigner::class)->validateVersionedDraft($quote, $payload, $cargoRows);
+                }
                 if (($quote->assumptions['pricingStatus'] ?? '') !== 'priced') {
                     throw new \InvalidArgumentException('A priced quote is required.');
                 }
@@ -142,9 +171,6 @@ class DraftQuoteController extends PortalController
                 return $this->problem($request, 'QUOTE_REQUIRED', 'Refresh your price before submitting this booking.', 422, [], true);
             }
         }
-        $branch = Branch::where('is_archived', 0)->whereKey($form['pickupBranchId'] ?? null)->first()
-            ?: Branch::where('is_archived', 0)->orderBy('id')->first();
-        if (!$branch) return $this->problem($request, 'DEPENDENCY_UNAVAILABLE', 'No collection branch is available right now.', 503);
 
         try {
             $booking = app(OnlineBookingService::class)->createFromPortalDraft(
@@ -169,25 +195,6 @@ class DraftQuoteController extends PortalController
         $stateQuery = State::where('covered', 1)->where('country_id', $country->id);
         $state = $preferredState ? (clone $stateQuery)->where('name', 'like', '%' . $preferredState . '%')->first() : null;
         return ['country' => $country, 'state' => $state ?: $stateQuery->orderBy('id')->firstOrFail()];
-    }
-
-    private function normaliseCargoRows(array $rows): array
-    {
-        return collect($rows)
-            ->filter(fn ($row) => is_array($row) && trim((string) ($row['name'] ?? $row['description'] ?? '')) !== '')
-            ->map(function (array $row) {
-                $quantity = max(1, (int) ($row['quantity'] ?? $row['qty'] ?? 1));
-                $weight = $this->decimalFromMixed($row['weight'] ?? $row['totalWeight'] ?? null);
-                $amount = $this->decimalFromMixed($row['amount'] ?? $row['price'] ?? $row['bill'] ?? null);
-                return [
-                    'name' => trim((string) ($row['name'] ?? $row['description'] ?? 'Cargo item')),
-                    'quantity' => $quantity,
-                    'weight' => $weight,
-                    'amount' => $amount,
-                ];
-            })
-            ->values()
-            ->all();
     }
 
     private function cargoTotals(array $rows): array
@@ -218,13 +225,6 @@ class DraftQuoteController extends PortalController
                 'qty' => $row['quantity'],
             ]);
         }
-    }
-
-    private function decimalFromMixed($value): float
-    {
-        if ($value === null || $value === '') return 0.0;
-        $clean = preg_replace('/[^0-9.\-]/', '', (string) $value);
-        return is_numeric($clean) ? (float) $clean : 0.0;
     }
 
     private function shipmentEvidenceFromPayload(array $payload, int $clientId): array
