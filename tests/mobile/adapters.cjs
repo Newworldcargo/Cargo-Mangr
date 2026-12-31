@@ -6,6 +6,8 @@ const vm = require('node:vm');
 const { createHash } = require('node:crypto');
 const { stripTypeScriptTypes } = require('node:module');
 const clients = require('./clients.json');
+const checkConfirmation = process.argv[4] === '--customer-confirmation';
+if (checkConfirmation) Object.assign(clients.customer.files, require('./customer-confirmation.json'));
 const root = process.argv[2];
 const data = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
 
@@ -245,6 +247,10 @@ async function customerRestart(trace, proof, deliveryEvidence) {
         if (url === '/api/v1/profile') return { data: { id } };
         if (url === '/api/v1/mobile/customer/dashboard')
           return { data: writes ? trace.completedDashboard : trace.dashboard };
+        if (checkConfirmation) {
+          assert.equal(url, '/api/v1/mobile/customer/assignments/' + proof.id + '/confirmation?revision=' + proof.revision);
+          return { data: trace.confirmation };
+        }
         assert.equal(url, '/api/v1/shipments/' + proof.shipmentId + '/proof-of-delivery');
         return { data: trace.evidence };
       },
@@ -264,9 +270,9 @@ async function customerRestart(trace, proof, deliveryEvidence) {
     return service(() => false);
   }
   await assert.rejects((await open()).submit(proof, true), /App closed/);
-  await verifyRestart(open, proof.id, trace.receipts[0].receipt, 'shipment_evidence');
+  await verifyRestart(open, proof.id, trace.receipts[0].receipt, checkConfirmation ? 'confirmed' : 'shipment_evidence');
   assert.equal(writes, 1);
-  console.log('PASS six operator restarts and customer shipment evidence without repeated writes');
+  console.log('PASS six operator restarts and customer', checkConfirmation ? 'confirmation' : 'shipment evidence', 'without repeated writes');
 }
 
 async function testDelivery(pricing) {

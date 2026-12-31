@@ -14,6 +14,7 @@ FILTER = '|'.join([
     'PortalSavedMethodTest', 'test_phase_three_customer_wallet_is_read_only_and_checkout_is_price_bound',
     'test_float_top_up_mismatch_cannot_create_credit', 'test_mobile_conversation_adapter_replay',
     'test_booking_pin_is_scoped_to_the_active_driver_stop',
+    'test_customer_confirmation_lookup_requires_exact_owned_transition',
 ])
 
 
@@ -31,9 +32,15 @@ def stage_sources(clients, paths, target):
 def main():
     clients = json.loads((ROOT / 'tests/mobile/clients.json').read_text(encoding='utf8'))
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--customer-confirmation', action='store_true',
+                        help='Exercise the reviewed local customer confirmation adapter')
     for role in clients:
         parser.add_argument('--' + role, type=Path, default=ROOT.parent / ('staging-' + role))
     paths = vars(parser.parse_args())
+    confirmation = paths.pop('customer_confirmation')
+    if confirmation:
+        overrides = json.loads((ROOT / 'tests/mobile/customer-confirmation.json').read_text(encoding='utf8'))
+        clients['customer']['files'].update(overrides)
     with tempfile.TemporaryDirectory(prefix='nwc-contracts-') as folder:
         target = Path(folder)
         stage_sources(clients, paths, target)
@@ -46,7 +53,8 @@ def main():
                    CACHE_DRIVER='array', SESSION_DRIVER='array')
         subprocess.run(['php', 'vendor/phpunit/phpunit/phpunit', '--filter', FILTER],
                        cwd=ROOT, env=env, check=True)
-        subprocess.run(['node', 'tests/mobile/adapters.cjs', str(target), str(fixture)],
+        flags = ['--customer-confirmation'] if confirmation else []
+        subprocess.run(['node', 'tests/mobile/adapters.cjs', str(target), str(fixture), *flags],
                        cwd=ROOT, check=True)
 
 

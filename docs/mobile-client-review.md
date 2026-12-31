@@ -22,6 +22,12 @@ Run `python3 scripts/check-mobile-contracts.py --git` to read the three exact re
 
 Run `python3 scripts/replay-mobile-contracts.py` in a disposable checkout with Laravel dependencies, SQLite, the themes directory and Node 22.16 or newer. Use sibling directories named `staging-customer`, `staging-agent` and `staging-driver` or pass `--customer`, `--agent` and `--driver` paths. It verifies adapter hashes, uses an in-memory database, exports test responses into a temporary directory and runs the adapter replay. No device or remote API is needed.
 
+### Local Customer confirmation recovery
+
+For Customer integration commit `1869d25`, run `python3 scripts/replay-mobile-contracts.py --customer-confirmation`. This uses the separately reviewed recovery adapter hash in `tests/mobile/customer-confirmation.json` and keeps the staging branch checks unchanged. The replay requires the exact assignment receipt for both signed and manual checkout and verifies that a restart causes no second confirmation write.
+
+The native home screen keeps interrupted attempts visible even when the pending list is empty. A missing assignment receipt leaves the attempt unresolved. Clearing a reminder requires a separate decision and never submits a confirmation. Verify secure storage and the review dialog on a physical device before release.
+
 ### Selected delivery pin
 
 The authenticated Driver current-stop response may include `currentStop.bookingPin` with shipmentId, latitude and longitude. Only the selecting device receives it for an in-transit delivery with a matching accepted local booking, submitted portal draft, unchanged address and no open incident. This is the customer's pin. It does not certify road access or truck clearance. Older apps can ignore the field. Missing data leaves address-based handling available.
