@@ -68,6 +68,18 @@ class StagingRunnerTest(unittest.TestCase):
             key = host+':'+method+':/api/v1/'+path
             return next((value for pattern, value in rules if re.match(pattern, key)), None)
 
+        for role in ('agent', 'driver'):
+            path = f'mobile/{role}/assignments/17/incidents'
+            self.assertEqual('off', gate('POST', path))
+            self.assertIsNone(gate('GET', path))
+            self.assertIsNone(gate('POST', path, 'newworldcargo.com'))
+        for path in ('support/cases', 'support/cases/4/evidence', 'returns', 'returns/1/cancel',
+                     'pickups/1/cancel', 'shipments/2/actions'):
+            self.assertEqual('$nwc_staging_customer_gate', gate('POST', path))
+            self.assertIsNone(gate('DELETE', path))
+        for path in ('support/cases/4', 'returns/3', 'pickups/current'):
+            self.assertEqual('$nwc_staging_customer_gate', gate('GET', path))
+            self.assertIsNone(gate('POST', path))
         self.assertEqual('off', gate('POST', 'mobile/agent/assignments/17/actions'))
         self.assertEqual('off', gate('GET', 'mobile/driver/assignments?page=2'))
         self.assertEqual('off', gate('GET', 'mobile/driver/wallet'))
