@@ -6,7 +6,7 @@ use Illuminate\Support\Facades\Http;
 use InvalidArgumentException;
 use RuntimeException;
 
-/** Server-side NWC collection drafts. The engine is the sole route optimizer. */
+/** Private staging matching client. The engine is the sole route optimizer. */
 final class CollectionPlanner
 {
     private const HOST = 'http://127.0.0.1:9087';
@@ -90,9 +90,49 @@ final class CollectionPlanner
             if (($truck['capability'] ?? '') !== 'nwc_truck' || !is_bool($truck['verified'] ?? null)
                 || !is_bool($truck['online'] ?? null)) throw new InvalidArgumentException('INVALID_TRUCK');
         }
+        return $this->frame($trucks, $key);
+    }
+
+    private function frame(array $trucks, string $key): array
+    {
         $result = $this->request('fleet', '/v1/resources/bulk', $trucks, $key);
         if (($result['accepted'] ?? null) !== count($trucks)) throw new RuntimeException('INVALID_ENGINE_RESPONSE');
         return ['accepted'=>count($trucks)];
+    }
+
+    public function courier(string $id, string $vehicle, string $capability, int $grams, array $point, string $observed): array
+    {
+        self::fields($point, ['lat','lon']);
+        if (!preg_match('/^(agent|driver)_[1-9][0-9]*$/D', $capability) || $grams < 1) {
+            throw new InvalidArgumentException('INVALID_COURIER');
+        }
+        $row = ['id'=>$id, 'vehicle'=>$vehicle, 'capability'=>$capability, 'position'=>$point,
+            'capacity_g'=>$grams, 'observed_at'=>$observed, 'online'=>true, 'verified'=>true];
+        return $this->frame([$row], hash('sha256', json_encode($row, JSON_THROW_ON_ERROR)));
+    }
+
+    /** Preview only. Laravel owns the offer, acceptance and custody transaction. */
+    public function delivery(string $capability, string $ref, array $from, array $to, int $grams): array
+    {
+        self::fields($from, ['lat','lon']);
+        self::fields($to, ['lat','lon']);
+        $reply = $this->request('planner', '/v1/plans', [
+            'profile'=>'dispatch.delivery', 'assignment_mode'=>'offer', 'external_ref'=>$ref,
+            'capability'=>$capability, 'pickup'=>$from, 'destination'=>$to,
+            'mass_g'=>$grams, 'radius_m'=>config('nwc_matching.radius_m'),
+        ], $ref);
+        if (($reply['search_complete'] ?? null) !== true) throw new RuntimeException('INCOMPLETE_SEARCH');
+        if (($reply['state'] ?? '') === 'NO_FEASIBLE_MATCH') return [];
+        $rows = $reply['candidates'] ?? null;
+        if (($reply['state'] ?? '') !== 'ranked' || !is_array($rows) || !array_is_list($rows) || !$rows) {
+            throw new RuntimeException('INVALID_ENGINE_RESPONSE');
+        }
+        return array_map(static function ($row) {
+            if (!is_string($row['id'] ?? null) || !preg_match(self::ID, $row['id'])) {
+                throw new RuntimeException('INVALID_ENGINE_RESPONSE');
+            }
+            return $row['id'];
+        }, $rows);
     }
 
     public function shift(array $shift, string $key): array

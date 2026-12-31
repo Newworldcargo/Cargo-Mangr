@@ -67,3 +67,27 @@ Install deploy/matching/rehearse.py as scripts/rehearse-matching.py in the stagi
 ## Upgrading an existing 0.9 installation
 
 Build the pinned commit above. Back up the installed executable and principals.json privately. Stop only nwc-staging-matching and copy the closed engine.db with its original ownership and mode. Add plans.read to each planner principal without changing keys or other principals. Install the tested binary and restart. Run readiness and both rehearsals before enabling any new workflow. If startup fails, stop the unit, restore the previous executable and principals and assess database compatibility before restarting. Never overwrite newer decisions with a snapshot.
+
+## Local team matching
+
+Go 0.10 ranks two independent dispatch.delivery legs. The customer pickup goes to the approved branch handoff with an Agent. A Driver takes the parcel from that handoff to the recipient. The current mobile workflow requires both operators to accept before pickup. The handoff is a configured physical meeting point for this branch. Leave branches with variable meeting points disabled.
+
+1. Keep NWC_MATCHING_AUTO off until a real handoff and a dedicated vehicle per operator have been verified. Configure NWC_MATCHING_HUBS as a JSON object keyed by branch ID, each containing numeric lat and lon. Both the hub and booking pins must pass the existing local service-area check. NWC_MATCHING_RADIUS_M defaults to 5000 and supports 1 through 10000. Use the same private cache for CLI and HTTP workers. Set NWC_MATCHING_AUTO=true only for the approved pilot after consent and location retention review. Disabling it stops new matches and leaves committed jobs intact.
+2. Feed verified, consented check-ins during service through the trusted backend method DeliveryMatching::observe or the command below. Supply grant (current access event ID), role (agent or driver), vehicle (stable dedicated fleet reference), positive capacity_g, position (lat and lon), observed_at (Unix seconds) and consent=true. The trusted fleet source must validate vehicle, load capacity, location accuracy and permission. Never pass an unverified phone request or reuse customer live-location shares. Going offline invalidates the availability revision. Stop refreshing when consent ends. Observations expire for selection after 60 seconds. Go persists its most recent observation and backups independently.
+3. For an approved paid local booking, send to Dispatch without picking a driver. Open Mobile delivery, confirm the total load in grams and choose **Match and send offer**. An authorized dispatcher initiates selection. There is no background job that assigns on payment. Laravel requests POST /v1/plans twice in offer mode using role and branch capabilities. Go evaluates proximity, freshness and capacity. No customer names, phone numbers, addresses or payment records go into those requests.
+4. Laravel locks the shipment, rechecks payment, revision, branch, access, availability, float, distinct operators and existing work, assigns the captain and creates a single 15-minute mobile offer atomically. The audit event is shipment_team_match. The existing Agent and Driver acceptance, scan, payment, custody, incident and Customer confirmation contracts remain in effect. There are no new mobile endpoints. A declined or expired offer returns to staff for review. Existing jobs, manually assigned captains, international shipments and missions stay outside this action.
+5. On shortage, incomplete search or network failure, refresh before retrying or use manual dispatch. The integration does not create engine demands or employee_auto reservations. Those would compete with Laravel acceptance and expiration. Live rerouting and truck custody transfers require separate reconciliation before activation.
+
+~~~sh
+runuser -u nwc-staging -- php8.3 artisan nwc:matching courier < verified-check-in.json
+~~~
+
+### Verification
+
+Run the staging rehearsal above for both collection and generic delivery smoke checks. In an isolated Laravel test checkout with SQLite in memory, a disposable Redis and access to the private rehearsal credentials, run the three test classes CollectionPlannerTest, ShipmentDispatchTest and MobileOperationsTest. To exercise the real Go client in the automatic team case use the command below. The test only forwards loopback requests for the rehearsal tenant. External payment and notification transports stay simulated.
+
+~~~sh
+NWC_GO_REHEARSAL=1 vendor/bin/phpunit --filter 'automatic team'
+~~~
+
+Physical device acceptance still requires an authorized branch, fresh check-ins and verification of the handoff in the field. The rehearsal is independent of these inputs.

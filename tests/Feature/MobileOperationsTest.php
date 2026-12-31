@@ -253,14 +253,91 @@ class MobileOperationsTest extends TestCase
         $this->assertCount(2, Http::recorded(fn ($request) => $request->method() === 'POST'));
     }
 
+    private function exerciseMatching(string $screen, string $store): void
+    {
+        $s = $this->shipment->refresh();
+        $body = ['mobile_action'=>'match','mass_g'=>4000,'revision'=>(int)$s->revision];
+        $this->postJson($store,$body)->assertForbidden();
+        config(['nwc_matching.enabled'=>true,'nwc_matching.automatic'=>true,
+            'nwc_matching.hubs'=>[$s->branch_id=>['lat'=>-15.387,'lon'=>28.31]]]);
+        $this->get($screen)->assertOk()->assertSee('Match and send offer');
+        DB::table('shipment_payment_receipts')->where('shipment_id',$s->id)->update(['refunded'=>true]);
+        $this->postJson($store,$body)->assertStatus(409);
+        DB::table('shipment_payment_receipts')->where('shipment_id',$s->id)->update(['refunded'=>false]);
+        $this->actingAs($this->driver)->postJson($store,$body)->assertForbidden();
+        $this->actingAs($this->admin);
+        $this->postJson($store,['revision'=>99]+$body)->assertStatus(409);
+        $this->postJson($store,['mass_g'=>1]+$body)->assertStatus(409);
+        $factory = Http::getFacadeRoot();
+        $real = getenv('NWC_GO_REHEARSAL') === '1';
+        $dir = sys_get_temp_dir().'/match-'.bin2hex(random_bytes(6));
+        if (!$real) {
+            mkdir($dir,0700);
+            config(['nwc_matching.credentials'=>$dir]);
+            file_put_contents($dir.'/nwc_rehearsal.json', json_encode(['tenant'=>'nwc_rehearsal',
+                'planner'=>str_repeat('a',64),'fleet'=>str_repeat('b',64),'roster'=>str_repeat('c',64)]));
+        }
+        $class = \Modules\Cargo\Services\Mobile\CollectionPlanner::class;
+        $this->app->instance($class, new $class(true));
+        $rows = [];
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        Http::fake(function ($request) use (&$rows,$real) {
+            if (isset($request['channels'])) return Http::response(['result'=>['responses'=>array_fill(0,count($request['channels']),['result'=>[]])]]);
+            $this->assertTrue($request->hasHeader('X-Tenant','nwc_rehearsal'));
+            $this->assertContains($request->url(),['http://127.0.0.1:9087/v1/plans','http://127.0.0.1:9087/v1/resources/bulk']);
+            $data = json_decode($request->body(),true);
+            if (isset($data[0])) {
+                $rows[$data[0]['capability']] = $data[0]['id'];
+                $reply = ['accepted'=>1];
+            } else {
+                $this->assertSame('dispatch.delivery',$data['profile']);
+                $this->assertContains($data['mass_g'], [4000,6000]);
+                $this->assertSame(str_starts_with($data['capability'],'agent_') ? -15.387 : -15.4162,$data['destination']['lat']);
+                $this->assertSame(str_starts_with($data['capability'],'agent_') ? -15.3665 : -15.387,$data['pickup']['lat']);
+                $reply = ['search_complete'=>true,'state'=>'ranked','candidates'=>[['id'=>$rows[$data['capability']]]]];
+            }
+            if (!$real) return Http::response($reply);
+            return \GuzzleHttp\Promise\Create::promiseFor((new \GuzzleHttp\Client)->send($request->toPsrRequest(),
+                ['allow_redirects'=>false,'proxy'=>'','timeout'=>3,'http_errors'=>false]));
+        });
+        try {
+            foreach (['agent','driver'] as $role) {
+                $this->ready($role);
+                $grant = app(MobileAccess::class)->version($this->$role,$role);
+                app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class)->observe([
+                    'role'=>$role,'grant'=>$grant,'consent'=>true,'capacity_g'=>5000,'vehicle'=>$role,
+                    'position'=>['lat'=>-15.38,'lon'=>28.31],'observed_at'=>time()-1]);
+            }
+            $this->actingAs($this->admin);
+            $this->postJson($store,['mass_g'=>6000]+$body)->assertStatus(409);
+            $this->assertNull($s->refresh()->captain_id);
+            $this->assertDatabaseMissing('mobile_assignments',['shipment_id'=>$s->id]);
+            // Failure in the existing offer writer must roll back the newly selected captain too.
+            DB::table('users')->where('id',$this->customer->id)->update(['verified'=>false]);
+            $this->postJson($store,$body)->assertStatus(409);
+            $this->assertNull($s->refresh()->captain_id);
+            DB::table('users')->where('id',$this->customer->id)->update(['verified'=>true]);
+            $this->postJson($store,$body)->assertRedirect($screen);
+            $this->postJson($store,$body)->assertStatus(409);
+            $this->assertEquals(Driver::sole()->id,$s->refresh()->captain_id);
+        } finally {
+            Http::swap($factory);
+            if (!$real) {
+                unlink($dir.'/nwc_rehearsal.json');
+                rmdir($dir);
+            }
+        }
+    }
+
     public function bookingPricing(): array
     {
-        return ['staff price'=>[false], 'signed local quote'=>[true], 'isolated live gateway'=>[false, true], 'missed callback'=>[true, true]];
+        return ['automatic team'=>[true,false,true], 'staff price'=>[false], 'signed local quote'=>[true], 'isolated live gateway'=>[false, true], 'missed callback'=>[true, true]];
     }
 
     /** @dataProvider bookingPricing */
-    public function test_native_booking_enters_staff_review_and_dispatch_before_mobile_confirmation(bool $priced, bool $live = false): void
+    public function test_native_booking_enters_staff_review_and_dispatch_before_mobile_confirmation(bool $priced, bool $live = false, bool $auto = false): void
     {
+        if ($auto) $this->action('agent','decline',1)->assertOk();
         if ($priced) {
             \Modules\Cargo\Entities\ShipmentSetting::create(['key'=>'mobile_pricing_local_advance_enabled','value'=>'1']);
             config(['customerportalapi.booking_pricing.services.local.base_fee'=>55,
@@ -305,7 +382,7 @@ class MobileOperationsTest extends TestCase
         $this->actingAs($this->admin)->post($approve, ['ids'=>[$id]])->assertRedirect();
         $this->assertEquals(Shipment::APPROVED_STATUS, $this->shipment->refresh()->status_id);
         \Illuminate\Support\Facades\Event::assertDispatched(ShipmentAction::class);
-        $this->postJson(route('shipments.dispatch.store', $id), ['driver_id'=>Driver::sole()->id])->assertOk();
+        $this->postJson(route('shipments.dispatch.store', $id), $auto ? [] : ['driver_id'=>Driver::sole()->id])->assertOk();
         $store = route('shipments.dispatch.store',$this->shipment->id);
         $screen = route('shipments.dispatch.index',['mobile'=>$this->shipment->id]);
         $summary = app(\Modules\CustomerPortalApi\Services\ShipmentPaymentSummary::class)->forShipment($this->shipment);
@@ -319,14 +396,14 @@ class MobileOperationsTest extends TestCase
         $issue = ['mobile_action'=>'bill','price'=>$price,'confirm'=>1];
         $offer = ['mobile_action'=>'offer','last_job'=>0,'driver_id'=>Driver::sole()->id,'agent'=>$this->agent->id,
             'position'=>1,'minutes'=>30,'revision'=>(int) $this->shipment->fresh()->revision];
-        $this->postJson($store,$offer)->assertStatus(409);
+        if (!$auto) $this->postJson($store,$offer)->assertStatus(409);
         $this->actingAs($this->driver)->postJson($store,$issue)->assertForbidden();
         $this->actingAs($this->admin);
         if ($priced) $this->postJson($store,['price'=>'1.00']+$issue)->assertUnprocessable();
         $this->post($store,$issue)->assertSessionHasNoErrors()->assertRedirect($screen);
         $this->postJson($store,$issue)->assertUnprocessable();
         $bill = \App\Models\Transxn::sole();
-        $this->postJson($store,$offer)->assertStatus(409);
+        if (!$auto) $this->postJson($store,$offer)->assertStatus(409);
         config(['customerportalapi.payment_provider'=>'lipila','lipila.base_url'=>'https://api.lipila.dev',
             'lipila.callback_url'=>'https://staging.newworldcargo.com/api/v1/payments/lipila/webhook','lipila.enabled'=>true,
             'lipila.secret_key'=>'fixture','lipila.webhook_secret'=>base64_encode(random_bytes(32))]);
@@ -406,15 +483,21 @@ class MobileOperationsTest extends TestCase
         $this->terms('driver',['mode'=>'exempt','engagement'=>'internal','minimum'=>0,'commission'=>250]);
         $this->actingAs($this->admin);
         DB::table('shipment_payment_receipts')->where('shipment_id',$this->shipment->id)->update(['refunded'=>true]);
-        $this->postJson($store,$offer)->assertStatus(409);
+        if (!$auto) $this->postJson($store,$offer)->assertStatus(409);
         DB::table('shipment_payment_receipts')->where('shipment_id',$this->shipment->id)->update(['refunded'=>false]);
-        $this->get($screen)->assertOk()->assertSee('Send mobile offer');
-        $this->post($store,$offer)->assertSessionHasNoErrors()->assertRedirect($screen);
-        $this->postJson($store,$offer)->assertStatus(409);
+        if ($auto) {
+            $this->exerciseMatching($screen,$store);
+        } else {
+            $this->get($screen)->assertOk()->assertSee('Send mobile offer');
+            $this->post($store,$offer)->assertSessionHasNoErrors()->assertRedirect($screen);
+            $this->postJson($store,$offer)->assertStatus(409);
+        }
         $this->get(route('shipments.dispatch.index'))->assertOk()->assertSee('Mobile · Agent offer');
         $this->id = DB::table('mobile_assignments')->where('shipment_id',$this->shipment->id)->sole()->id;
-        $this->ready('agent');
-        $this->ready('driver');
+        if (!$auto) {
+            $this->ready('agent');
+            $this->ready('driver');
+        }
         $trace['assignment'] = $this->id;
         $trace['clock'] = now()->getTimestamp() * 1000;
         $trace['label'] = $this->shipment->code;

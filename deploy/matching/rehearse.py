@@ -65,3 +65,26 @@ try:
 finally:
     shift.update(version=1, until=None)
     check(command('shift', shift, 'end')['version']==2, 'close rehearsal shift')
+
+# Exercise the deployed Laravel client, using only the rehearsal fleet.
+preview = r"""
+require 'vendor/autoload.php';
+$app = require 'bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$go = new Modules\Cargo\Services\Mobile\CollectionPlanner(true);
+$hub = ['lat'=>-15.387,'lon'=>28.31];
+$legs = [
+    ['agent', ['lat'=>-15.3665,'lon'=>28.3206], $hub],
+    ['driver', $hub, ['lat'=>-15.4162,'lon'=>28.3074]],
+];
+foreach ($legs as [$role,$from,$to]) {
+    $id = bin2hex(random_bytes(12));
+    $scope = $role.'_'.random_int(10000000,99999999);
+    $go->courier($id,'vehicle_'.$id,$scope,5000,$from,gmdate('Y-m-d\TH:i:s\Z',time()-1));
+    if ($go->delivery($scope,$id,$from,$to,4000) !== [$id]) exit(1);
+    if ($go->delivery($scope,'heavy_'.$id,$from,$to,6000) !== []) exit(2);
+}
+echo 'ok';
+"""
+probe = subprocess.run(['php8.3', '-r', preview], text=True, capture_output=True, timeout=30)
+check(probe.returncode == 0 and probe.stdout.strip() == 'ok', 'dispatch.delivery pickup, delivery and load limits')

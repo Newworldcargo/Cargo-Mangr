@@ -2,5 +2,8 @@
 
 return [
     'enabled' => env('NWC_MATCHING_ENABLED', false),
+    'automatic' => env('NWC_MATCHING_AUTO', false),
+    'hubs' => json_decode(env('NWC_MATCHING_HUBS', '{}'), true) ?: [],
+    'radius_m' => (int) env('NWC_MATCHING_RADIUS_M', 5000),
     'credentials' => '/etc/nwc-staging-matching',
 ];

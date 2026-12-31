@@ -41,6 +41,21 @@
     @if($count ?? null)
         @include('cargo::adminLte.pages.dispatch.branch-count')
     @endif
+    @if($booking && !$job && !$item->captain_id && $cleared && $item->status_id == \Modules\Cargo\Entities\Shipment::APPROVED_STATUS
+        && \Modules\Cargo\Services\Mobile\DeliveryMatching::enabled($item->branch_id))
+        <form class="card mb-3" action="{{ route('shipments.dispatch.store',$item->id) }}" method="POST">
+            @csrf
+            <div class="card-body p-4">
+                <h4 class="h5">Match a local delivery team</h4>
+                <p>Match pickup and delivery through this branch. Both operators have 15 minutes to accept.</p>
+                <input type="hidden" name="revision" value="{{ (int) $item->revision }}">
+                <label>Confirmed total weight (grams)
+                    <input class="form-control" name="mass_g" type="number" min="1" max="100000000" required>
+                </label>
+                <button class="btn btn-primary" name="mobile_action" value="match">Match and send offer</button>
+            </div>
+        </form>
+    @endif
     @if($canOffer)
         <div class="card mb-3"><div class="card-body p-4">
             <h4 class="h5">Send mobile offer</h4>

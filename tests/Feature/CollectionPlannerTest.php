@@ -29,6 +29,25 @@ class CollectionPlannerTest extends TestCase
         parent::tearDown();
     }
 
+    public function test_delivery_only_returns_complete_rankings_and_never_reserves(): void
+    {
+        $complete = ['search_complete'=>true, 'state'=>'ranked','candidates'=>[['id'=>'first'],['id'=>'second']]];
+        Http::fakeSequence()->push($complete)->push(['state'=>'NO_FEASIBLE_MATCH','search_complete'=>true])
+            ->push(['search_complete'=>false]+$complete)->push(['state'=>'assigned']+$complete)
+            ->push(['candidates'=>[['id'=>'../bad']]]+$complete)->push([],503);
+        $planner = new CollectionPlanner;
+        $point = ['lat'=>-15.38,'lon'=>28.31];
+        $call = fn () => $planner->delivery('agent_1','booking',$point,$point,1000);
+        $this->assertSame(['first','second'],$call());
+        $this->assertSame([],$call());
+        foreach (['INCOMPLETE_SEARCH','INVALID_ENGINE_RESPONSE','INVALID_ENGINE_RESPONSE','MATCHING_HTTP_ERROR'] as $code) {
+            try { $call(); $this->fail('Bad plan accepted'); }
+            catch (\RuntimeException $error) { $this->assertSame($code,$error->getMessage()); }
+        }
+        Http::assertSentCount(6);
+        Http::assertNotSent(fn ($r) => $r->url() !== 'http://127.0.0.1:9087/v1/plans');
+    }
+
     public function test_staging_only_with_no_tenant_fallback(): void
     {
         Http::fake();

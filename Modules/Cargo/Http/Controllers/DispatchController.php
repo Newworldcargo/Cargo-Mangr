@@ -166,7 +166,19 @@ class DispatchController extends Controller
         abort_unless($service->canManage($request->user(), $shipment), 403);
         if ($request->has('mobile_action')) {
             abort_unless(StagingDeviceGrant::enabled() && !app(ImpersonationService::class)->isActive(),403);
-            $action = $request->validate(['mobile_action'=>'required|in:bill,offer,incident,ownership,conversation,branch_count'])['mobile_action'];
+            $action = $request->validate(['mobile_action'=>'required|in:bill,offer,match,incident,ownership,conversation,branch_count'])['mobile_action'];
+            if ($action === 'match') {
+                $data = $request->validate(['revision'=>'required|integer|min:0','mass_g'=>'required|integer|between:1,100000000']);
+                try {
+                    app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class)->offer(
+                        $request->user(), $shipment, $data['revision'], $data['mass_g']);
+                } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+                    if ($request->expectsJson() || !in_array($e->getStatusCode(), [409,503], true)) throw $e;
+                    return back()->withErrors(['match'=>'No offer sent. Check the load, payment and team availability or dispatch manually.']);
+                }
+                return redirect()->route('shipments.dispatch.index',['mobile'=>$shipment->id])
+                    ->with('dispatch_message','Team selected. Waiting for the agent and driver to accept.');
+            }
             if ($action === 'conversation') {
                 $input = $request->validate(['assignment' => 'required|integer|min:1'] + Conversation::rules(true));
                 $receipt = DB::transaction(fn () => app(Conversation::class)->staff(

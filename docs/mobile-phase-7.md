@@ -12,12 +12,16 @@
 | Consented location observations with observation time and accuracy, evidence references and physical scans | Route proposals, acknowledgements, custody decisions and discrepancies |
 | Business records, access checks, evidence retention, customer notices and financial journals | Versioned events for the host to reconcile against its records |
 
+### Generic local dispatch on staging
+
+For the optional local team action, Go ranks two legs through a verified branch handoff with /v1/plans. Laravel remains the only writer of both offers and assignments. The table above describes broader engine capabilities. The current action does not reserve a second job in Go. See the [release gates and operator contract](../deploy/matching/README.md#local-team-matching).
+
 ### Integration gates
 
 - Keep the engine behind the Laravel application. Apps continue reading NWC contracts. Do not send customer contact details, identity documents, wallet balances or credentials to a ranking function.
 - Before enabling a profile, verify approved units, storage capacity, collection cutoffs, registered nodes and policy version. Do not invent missing facts from a free-text address. Unsupported profiles must produce `PROFILE_DISABLED` before any side effect.
 - Use an opaque external reference, trace ID and idempotency key. Supply the expected version on updates. A discovery result is advisory. Only a committed response can justify a notification of confirmed work.
-- When the engine is integrated, bind each demand to one writer at creation. Never run manual and engine offer creation for the same demand. Existing assignments stay with their original writer until closed. Do not retry an uncertain reservation as a fresh manual booking.
+- Bind each demand to one writer at creation. Never run manual and engine offer creation for the same demand. Existing assignments stay with their original writer until closed. Do not retry an uncertain reservation as a fresh manual booking.
 - An engine event consumer is deferred. It must deduplicate by tenant and event ID, apply aggregate sequences in order, recover gaps and quarantine conflicting evidence. Preserve the authoritative physical receipt. A notification, socket message or route result cannot post commissions or establish proof of delivery.
 - Release the NWC pilot independently after N01–N09 and the NWC fixtures in §23. Start with one facility, one truck and one fixed round. Global capacity across installations requires a shared authority.
 
