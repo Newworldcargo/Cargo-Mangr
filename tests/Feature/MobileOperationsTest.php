@@ -260,7 +260,7 @@ class MobileOperationsTest extends TestCase
         $this->postJson($store,$body)->assertForbidden();
         config(['nwc_matching.enabled'=>true,'nwc_matching.automatic'=>true,
             'nwc_matching.hubs'=>[$s->branch_id=>['lat'=>-15.387,'lon'=>28.31]]]);
-        $this->get($screen)->assertOk()->assertSee('Match and send offer')->assertSee('Check truck availability');
+        $this->get($screen)->assertOk()->assertSee('Automatic search queued')->assertSee('Check truck availability');
         $preview = ['mobile_action'=>'truck_preview','scenario'=>'customer_customer']+$body;
         $this->postJson($store,['scenario'=>'customer_warehouse']+$preview)->assertUnprocessable();
         $this->actingAs($this->driver)->postJson($store,$preview)->assertForbidden();
@@ -341,7 +341,17 @@ class MobileOperationsTest extends TestCase
             $this->postJson($store,$body)->assertStatus(409);
             $this->assertNull($s->refresh()->captain_id);
             DB::table('users')->where('id',$this->customer->id)->update(['verified'=>true]);
-            $this->postJson($store,$body)->assertRedirect($screen);
+            $waiting = DB::table('mobile_match_requests')->where('active_shipment',$s->id)->sole();
+            $queue = app('queue')->connection('database');
+            auth()->forgetGuards();
+            foreach (['cancelled','waiting'] as $state) {
+                $queued = $queue->pop('nwc-matching');
+                $this->assertNotNull($queued);
+                $queued->fire();
+            }
+            $this->actingAs($this->admin);
+            (new \App\Jobs\MatchLocalShipment($waiting->id))->handle(app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class));
+            $this->assertDatabaseHas('mobile_match_requests',['id'=>$waiting->id,'state'=>'offered']);
             $this->postJson($store,$body)->assertStatus(409);
             $this->assertEquals(Driver::sole()->id,$s->refresh()->captain_id);
         } finally {
@@ -375,7 +385,25 @@ class MobileOperationsTest extends TestCase
             'pickup' => ['city' => 'Lusaka', 'latitude' => -15.3665, 'longitude' => 28.3206],
             'destination' => ['city' => 'Lusaka', 'latitude' => -15.4162, 'longitude' => 28.3074],
             'cargo' => ['items' => [], 'totalWeight' => 4, 'fragile' => false]];
-        $quote = $this->postJson('/api/v1/bookings/quote', $request)->assertCreated();
+        if ($auto) {
+            $factory = Http::getFacadeRoot();
+            Http::swap(new \Illuminate\Http\Client\Factory);
+            Http::fake(['https://routes.googleapis.com/directions/v2:computeRoutes'=>Http::response([
+                'routes'=>[['distanceMeters'=>8250,'duration'=>'1201s']]])]);
+            $file = tempnam(sys_get_temp_dir(),'routing-');
+            file_put_contents($file,str_repeat('x',32));
+            config(['nwc_routes.provider'=>'google','nwc_routes.key_file'=>$file,'nwc_routes.socket'=>'']);
+            $request['distanceKm'] = 1;
+            try {
+                $quote = $this->postJson('/api/v1/bookings/quote',$request)->assertCreated()
+                    ->assertJsonPath('data.distanceKm',8.25)->assertJsonPath('data.estimatedDurationMinutes',21);
+            } finally {
+                Http::swap($factory);
+                unlink($file);
+            }
+        } else {
+            $quote = $this->postJson('/api/v1/bookings/quote', $request)->assertCreated();
+        }
         $draft = $this->postJson('/api/v1/shipment-drafts', ['payload' => [
             'service' => 'local',
             'form' => ['pickup' => 'Roma, Lusaka', 'destination' => 'Longacres, Lusaka',
@@ -427,6 +455,30 @@ class MobileOperationsTest extends TestCase
         $this->post($store,$issue)->assertSessionHasNoErrors()->assertRedirect($screen);
         $this->postJson($store,$issue)->assertUnprocessable();
         $bill = \App\Models\Transxn::sole();
+        if ($auto) {
+            if (!\Illuminate\Support\Facades\Schema::hasTable('jobs')) {
+                DB::statement('CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT, payload TEXT,
+                    attempts INTEGER, reserved_at INTEGER, available_at INTEGER, created_at INTEGER)');
+            }
+            config(['nwc_matching.enabled'=>true,'nwc_matching.automatic'=>true,
+                'nwc_matching.hubs'=>[$this->shipment->branch_id=>['lat'=>-15.387,'lon'=>28.31]]]);
+            $queue = ['mobile_action'=>'queue_match','mass_g'=>4000,'revision'=>(int)$this->shipment->fresh()->revision];
+            $this->get($screen)->assertOk()->assertSee('Auto-match for 15 minutes');
+            $this->postJson($store,$queue)->assertRedirect($screen);
+            $this->postJson($store,$queue)->assertRedirect($screen);
+            $this->assertSame(1,DB::table('jobs')->where('queue','nwc-matching')->count());
+            $waiting = DB::table('mobile_match_requests')->sole();
+            $matching = app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class);
+            $job = new \App\Jobs\MatchLocalShipment($waiting->id);
+            $job->handle($matching);
+            $this->assertDatabaseHas('mobile_match_requests',['id'=>$waiting->id,'state'=>'waiting']);
+            $this->get($screen)->assertOk()->assertSee('Cancel search');
+            $this->postJson($store,['mobile_action'=>'cancel_match','request_id'=>$waiting->id])->assertRedirect($screen);
+            $job->handle($matching);
+            $this->assertDatabaseHas('mobile_match_requests',['id'=>$waiting->id,'state'=>'cancelled']);
+            $this->postJson($store,$queue)->assertRedirect($screen);
+            config(['nwc_matching.automatic'=>false]);
+        }
         if (!$auto) $this->postJson($store,$offer)->assertStatus(409);
         config(['customerportalapi.payment_provider'=>'lipila','lipila.base_url'=>'https://api.lipila.dev',
             'lipila.callback_url'=>'https://staging.newworldcargo.com/api/v1/payments/lipila/webhook','lipila.enabled'=>true,

@@ -41,7 +41,15 @@
     @if($count ?? null)
         @include('cargo::adminLte.pages.dispatch.branch-count')
     @endif
-    @if($booking && !$job && !$item->captain_id && $cleared && $item->status_id == \Modules\Cargo\Entities\Shipment::APPROVED_STATUS
+    @if($search && !$job && !$item->captain_id)
+        <form class="card mb-3 p-4" action="{{ route('shipments.dispatch.store',$item->id) }}" method="POST">
+            @csrf
+            <h4 class="h5">Automatic search queued</h4>
+            <p>{{ $search->mass_g }} g · {{ $cleared ? 'Waiting for an eligible team' : 'Waiting for verified payment' }} · Search ends {{ $search->expires_at }} (server time)</p>
+            <input type="hidden" name="request_id" value="{{ $search->id }}">
+            <div><button class="btn btn-outline-secondary" name="mobile_action" value="cancel_match">Cancel search</button></div>
+        </form>
+    @elseif($booking && !$job && !$item->captain_id && $bill && ($cleared || $bill->status === 'pending') && $item->status_id == \Modules\Cargo\Entities\Shipment::APPROVED_STATUS
         && \Modules\Cargo\Services\Mobile\DeliveryMatching::enabled($item->branch_id))
         <form class="card mb-3" action="{{ route('shipments.dispatch.store',$item->id) }}" method="POST">
             @csrf
@@ -52,7 +60,11 @@
                 <label>Confirmed total weight (grams)
                     <input class="form-control" name="mass_g" type="number" min="1" max="100000000" required>
                 </label>
-                <button class="btn btn-primary" name="mobile_action" value="match">Match and send offer</button>
+                <div class="mt-2">
+                    @if($cleared)<button class="btn btn-primary" name="mobile_action" value="match">Match and send offer</button>@endif
+                    <button class="btn btn-outline-primary" name="mobile_action" value="queue_match">Auto-match for 15 minutes</button>
+                </div>
+                <small class="text-muted">Automatic search waits for payment and current operator check-ins. You can cancel before an offer is sent.</small>
             </div>
         </form>
     @endif

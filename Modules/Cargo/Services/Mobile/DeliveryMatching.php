@@ -76,7 +76,7 @@ final class DeliveryMatching
         return $options;
     }
 
-    private function bookingPins(User $actor, Shipment $s, int $revision, int $grams): array
+    private function bookingPins(User $actor, Shipment $s, int $revision, int $grams, bool $awaitPayment = false): array
     {
         abort_unless(self::truckOptions($s->branch_id) && !app(ImpersonationService::class)->isActive()
             && app(ShipmentDispatchService::class)->canManage($actor,$s),403);
@@ -86,7 +86,7 @@ final class DeliveryMatching
             && !DB::table('mobile_assignments')->where('shipment_id',$s->id)->exists(),409);
         $b = LocalDeliveryBill::booking($s);
         abort_unless($b && $b->reference === $s->order_id && LocalDeliveryBill::portalDraft($s,$b)
-            && LocalDeliveryBill::cleared($s) && $b->pickup_address === $s->client_address
+            && (($awaitPayment && !$s->paid) || LocalDeliveryBill::cleared($s)) && $b->pickup_address === $s->client_address
             && $b->destination_address === $s->reciver_address && ($b->payload['service'] ?? '') === 'local'
             && $grams >= max(1, round(1000 * max($b->total_weight, $s->total_weight))) && $grams <= 100000000,409);
         $form = $b->payload['form'] ?? [];
@@ -139,10 +139,68 @@ final class DeliveryMatching
                 ->lockForUpdate()->first()) continue;
             return $row + ['profile'=>$op->grant->profile_id ?? null];
         }
-        abort(409,'No eligible team. Refresh availability or dispatch manually.');
+        throw new TeamUnavailable;
     }
 
-    public function offer(User $actor, Shipment $shipment, int $revision, int $grams): int
+    private function approvalFingerprint(User $actor, Shipment $s, int $grams): string
+    {
+        abort_unless(self::enabled($s->branch_id) && $actor->verified,403);
+        $pins = $this->bookingPins($actor,$s,(int)$s->revision,$grams,true);
+        $booking = LocalDeliveryBill::booking($s);
+        $invoice = \App\Models\Transxn::where('shipment_id',$s->id)->latest('id')->first();
+        abort_unless($booking->status==='accepted' && $booking->branch_id==$s->branch_id && $booking->client_id==$s->client_id
+            && $invoice && in_array($invoice->status,['pending','completed'],true) && $invoice->currency==='ZMW'
+            && $invoice->total>0 && $invoice->total==$booking->quoted_amount,409);
+        return $this->opaque(json_encode([$s->id,$s->branch_id,$s->client_id,$booking->id,$invoice->id,
+            (string)$invoice->total,$booking->payload,$pins,$grams,config('nwc_matching.hubs')[$s->branch_id]],JSON_THROW_ON_ERROR));
+    }
+
+    public function checkApproval(object $request, User $actor, Shipment $s): void
+    {
+        abort_unless($request->active_shipment==$s->id && $request->actor_id==$actor->id && $request->state==='waiting'
+            && $request->expires_at>now()->toDateTimeString()
+            && hash_equals($request->fingerprint,$this->approvalFingerprint($actor,$s,$request->mass_g)),409);
+    }
+
+    public function queue(User $actor, int $shipment, int $revision, int $grams): int
+    {
+        return DB::transaction(function () use ($actor,$shipment,$revision,$grams) {
+            $s = Shipment::lockForUpdate()->findOrFail($shipment);
+            abort_unless((int)$s->revision===$revision,409);
+            $fingerprint = $this->approvalFingerprint($actor,$s,$grams);
+            $existing = DB::table('mobile_match_requests')->where('active_shipment',$s->id)->lockForUpdate()->first();
+            if ($existing) {
+                if ($existing->expires_at>now()->toDateTimeString()) {
+                    abort_unless($existing->actor_id==$actor->id && hash_equals($existing->fingerprint,$fingerprint),409);
+                    return $existing->id;
+                }
+                DB::table('mobile_match_requests')->where('id',$existing->id)
+                    ->update(['active_shipment'=>null,'state'=>'expired','updated_at'=>now()]);
+            }
+            $id = DB::table('mobile_match_requests')->insertGetId([
+                'shipment_id'=>$s->id,'active_shipment'=>$s->id,'actor_id'=>$actor->id,'mass_g'=>$grams,
+                'fingerprint'=>$fingerprint,'state'=>'waiting','expires_at'=>now()->addMinutes(15),
+                'created_at'=>now(),'updated_at'=>now(),
+            ]);
+            // Use the same database transaction as the approval. No customer data in the queue.
+            \App\Jobs\MatchLocalShipment::dispatch($id)->onConnection('database')->onQueue('nwc-matching')->beforeCommit();
+            return $id;
+        });
+    }
+
+    public function cancel(User $actor, int $shipment, int $id): void
+    {
+        DB::transaction(function () use ($actor,$shipment,$id) {
+            $s = Shipment::lockForUpdate()->findOrFail($shipment);
+            abort_unless(app(ShipmentDispatchService::class)->canManage($actor,$s)
+                && !app(ImpersonationService::class)->isActive(),403);
+            abort_unless(DB::table('mobile_match_requests')->where('id',$id)->where('active_shipment',$shipment)
+                ->update(['active_shipment'=>null,'state'=>'cancelled','updated_at'=>now()]),409);
+            app(\App\Services\AuditLogService::class)->createLog('shipment_match_cancelled',$s,null,[],['request_id'=>$id]);
+        });
+    }
+
+    public function offer(User $actor, Shipment $shipment, int $revision, int $grams, ?int $approval = null): int
     {
         $points = $this->journey($actor,$shipment,$revision,$grams);
         $branch = $shipment->branch_id;
@@ -158,10 +216,16 @@ final class DeliveryMatching
         } catch (\RuntimeException $error) {
             abort(503,'Matching unavailable. Refresh Dispatch or select a team manually.');
         }
-        abort_unless(!empty($ids['driver']),409,'No eligible team available.');
-        return DB::transaction(function () use ($actor,$shipment,$revision,$grams,$branch,$points,$ids) {
+        if (empty($ids['driver'])) throw new TeamUnavailable;
+        return DB::transaction(function () use ($actor,$shipment,$revision,$grams,$branch,$points,$ids,$approval) {
             $s = Shipment::lockForUpdate()->findOrFail($shipment->id);
             abort_unless($s->branch_id == $branch && $this->journey($actor,$s,$revision,$grams) === $points,409);
+            if ($approval !== null) {
+                $request = DB::table('mobile_match_requests')->lockForUpdate()->find($approval);
+                abort_unless($request && $request->mass_g==$grams,409);
+                $actor = User::findOrFail($actor->id);
+                $this->checkApproval($request,$actor,$s);
+            }
             $agent = $this->select($ids['agent'],'agent_'.$branch,$grams,null);
             $driver = $this->select($ids['driver'],'driver_'.$branch,$grams,$agent);
             app(ShipmentDispatchService::class)->send($actor,$s->id,$driver['profile']);
@@ -171,6 +235,8 @@ final class DeliveryMatching
                 'profile'=>'dispatch.delivery','assignment_id'=>$job,'mass_g'=>$grams,
                 'agent_grant'=>$agent['grant'],'driver_grant'=>$driver['grant'],
             ],'Local team selected for a mobile offer.');
+            DB::table('mobile_match_requests')->where('active_shipment',$s->id)
+                ->update(['active_shipment'=>null,'state'=>$approval ? 'offered' : 'superseded','assignment_id'=>$job,'updated_at'=>now()]);
             return $job;
         },3);
     }

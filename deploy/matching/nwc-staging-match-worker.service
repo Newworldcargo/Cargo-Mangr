@@ -1,0 +1,23 @@
+[Unit]
+Description=NWC staging approved delivery matches only
+After=network.target nwc-staging-matching.service
+
+[Service]
+User=nwc-staging
+Group=nwc-staging
+WorkingDirectory=/srv/nwc-staging/app
+ExecStart=/usr/bin/php8.3 -d disable_functions=pcntl_fork,pcntl_waitpid,pcntl_wait,pcntl_wifexited,pcntl_wifstopped,pcntl_wifsignaled,pcntl_wifcontinued,pcntl_wexitstatus,pcntl_wtermsig,pcntl_wstopsig,pcntl_signal_dispatch,pcntl_get_last_error,pcntl_strerror,pcntl_sigprocmask,pcntl_sigwaitinfo,pcntl_sigtimedwait,pcntl_exec,pcntl_getpriority,pcntl_setpriority artisan queue:work database --queue=nwc-matching --sleep=10 --timeout=20 --max-time=1800 --memory=96 --no-interaction
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+MemoryMax=160M
+CPUQuota=30%
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/nwc-staging/app/storage
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

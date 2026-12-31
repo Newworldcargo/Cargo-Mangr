@@ -4,7 +4,7 @@ namespace Modules\Cargo\Http\Controllers;
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Modules\Cargo\Services\Mobile\{BranchCount, Conversation, Dispatch, LocalDeliveryBill};
+use Modules\Cargo\Services\Mobile\{BranchCount, Conversation, DeliveryMatching, Dispatch, LocalDeliveryBill};
 use Modules\CustomerPortalApi\Services\Portal\StagingDeviceGrant;
 use Modules\Users\Services\ImpersonationService;
 use Illuminate\Routing\Controller;
@@ -57,7 +57,9 @@ class DispatchController extends Controller
                 ->whereIn('g.id',DB::table('mobile_access_events')->where('app','agent')->selectRaw('MAX(id)')->groupBy('user_id'))
                 ->where('g.branch_id',$item->branch_id)->where('g.granted',true)->where('u.verified',true)
                 ->where('u.id','!=',$item->captain->user_id)->orderBy('u.name')->get(['u.name','u.id']) : [];
-            return response()->view('cargo::adminLte.pages.dispatch.mobile',compact('item','booking','bill','canIssue',
+            $search = DeliveryMatching::enabled($item->branch_id)
+                ? DB::table('mobile_match_requests')->where('active_shipment',$id)->where('expires_at','>',now())->first() : null;
+            return response()->view('cargo::adminLte.pages.dispatch.mobile',compact('search','item','booking','bill','canIssue',
                 'chat','threads','incident','ownership','canReviewIncident','cleared','job','count','events','earnings','active','canOffer','agents'))->header('Cache-Control','private, no-store');
         }
         $data = $request->validate(['search' => ['nullable', 'string', 'max:100'], 'assignment' => ['nullable', $mobileEnabled ? 'in:all,assigned,unassigned,incidents,late_incidents,support,overdue,handovers' : 'in:all,assigned,unassigned']]);
@@ -166,7 +168,7 @@ class DispatchController extends Controller
         abort_unless($service->canManage($request->user(), $shipment), 403);
         if ($request->has('mobile_action')) {
             abort_unless(StagingDeviceGrant::enabled() && !app(ImpersonationService::class)->isActive(),403);
-            $action = $request->validate(['mobile_action'=>'required|in:bill,offer,match,truck_preview,incident,ownership,conversation,branch_count'])['mobile_action'];
+            $action = $request->validate(['mobile_action'=>'required|in:bill,offer,match,queue_match,cancel_match,truck_preview,incident,ownership,conversation,branch_count'])['mobile_action'];
             if ($action === 'truck_preview') {
                 $data = $request->validate(['revision'=>'required|integer|min:0','mass_g'=>'required|integer|between:1,100000000',
                     'scenario'=>'required|string|max:40']);
@@ -181,10 +183,21 @@ class DispatchController extends Controller
                 return redirect()->route('shipments.dispatch.index',['mobile'=>$shipment->id])
                     ->with('truck_preview',['shipment'=>$shipment->id,'scenario'=>$data['scenario'],'legs'=>$legs,'grams'=>$data['mass_g']]);
             }
-            if ($action === 'match') {
+            if ($action === 'cancel_match') {
+                $data = $request->validate(['request_id'=>'required|integer|min:1']);
+                app(DeliveryMatching::class)->cancel($request->user(),$shipment->id,$data['request_id']);
+                return redirect()->route('shipments.dispatch.index',['mobile'=>$shipment->id])
+                    ->with('dispatch_message','Automatic search cancelled.');
+            }
+            if ($action === 'match' || $action === 'queue_match') {
                 $data = $request->validate(['revision'=>'required|integer|min:0','mass_g'=>'required|integer|between:1,100000000']);
                 try {
-                    app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class)->offer(
+                    if ($action === 'queue_match') {
+                        app(DeliveryMatching::class)->queue($request->user(),$shipment->id,$data['revision'],$data['mass_g']);
+                        return redirect()->route('shipments.dispatch.index',['mobile'=>$shipment->id])
+                            ->with('dispatch_message','Search queued. Offers require verified payment and fresh check-ins.');
+                    }
+                    app(DeliveryMatching::class)->offer(
                         $request->user(), $shipment, $data['revision'], $data['mass_g']);
                 } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
                     if ($request->expectsJson() || !in_array($e->getStatusCode(), [409,503], true)) throw $e;
