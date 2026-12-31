@@ -8,9 +8,9 @@ All three use `feature/mobile-staging-api`. These revisions describe GitHub sour
 
 | App | Source reviewed | Tested with Laravel fixtures |
 | --- | --- | --- |
-| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/601c137eeba8f65360d4ea5e75aae799df70868c/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form, checkout, notifications and proof export | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove, inbox and read actions |
-| [Agent](https://github.com/Greenwebb/ncw-agents/tree/f53670b53042e68d4010c54b74233e116f86373d/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
-| [Driver](https://github.com/Greenwebb/nwc-driver/tree/2d98d1562eec6129bf86bf5f8584fcf4d87d01cf/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/2122efaac2e0a861ca694bbf38f2d0542d429179/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form, checkout, notifications and proof export | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove, inbox and read actions |
+| [Agent](https://github.com/Greenwebb/ncw-agents/tree/a7eef944584a72c253bffde56a8729f3e4264d4d/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+| [Driver](https://github.com/Greenwebb/nwc-driver/tree/3da93d6bd1fc0fee04581d42e6ee632eae2e32a1/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
 
 ### Phase 12 interrupted delivery recovery
 
@@ -55,7 +55,7 @@ Use the Customer bearer session and `X-NWC-Mobile-Client: 1`. Include the sessio
 
 ### Payment recovery and statements
 
-Customer checks the latest attempt when reopening a bill and requires a matching string invoiceId. A missing or mismatched reference must never be treated as permission to collect again. Both operator apps now read pendingPurchase and reviewPurchases, suppress additional purchases on hold and use nextBefore for older entries. Keep integer statement IDs and amounts, and preserve the separate pending and review responses for older builds. A settlement approval alone does not confirm an external transfer. See [Phase 3](mobile-phase-3.md) and [the Phase 4 rehearsal](mobile-phase-4.md).
+Customer persists an account/environment/invoice-scoped UUID before collection. Recover a lost response by the exact request UUID or intent ID with GET only; the latest-invoice lookup is used only in the absence of a local operation. Confirm the matching final invoice before success or explicit retry. A missing or mismatched reference is not permission to collect again. See [P0.2 recovery, compatibility and rollout gates](mobile-payment-recovery.md). P0.2 review includes the Customer P0.1 transport change; the Agent and Driver revisions here are documentation-only updates, with identical pinned adapter hashes. The updated PHP tests and mobile replay need the disposable Laravel environment; source regression results are recorded separately. Both operator apps now read pendingPurchase and reviewPurchases, suppress additional purchases on hold and use nextBefore for older entries. Keep integer statement IDs and amounts, and preserve the separate pending and review responses for older builds. A settlement approval alone does not confirm an external transfer. See [Phase 3](mobile-phase-3.md) and [the Phase 4 rehearsal](mobile-phase-4.md).
 
 ### Dispatch recovery
 

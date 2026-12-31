@@ -532,7 +532,9 @@ class MobileOperationsTest extends TestCase
             $this->assertDatabaseCount('staging_live_collections', 1);
             Http::assertSent(fn ($request) => $request->url() === 'https://blz.lipila.io/api/v1/collections/mobile-money');
         }
-        $trace['intent'] = $this->getJson($base.'/intent')->assertOk()->assertJsonPath('data.status', 'succeeded')->json('data');
+        $this->getJson($base.'/intent')->assertOk()->assertJsonPath('data.status', 'succeeded');
+        $trace['intent'] = $this->getJson($base.'/requests/'.$trace['payment']['idempotencyKey'])
+            ->assertOk()->assertJsonPath('data.id', $created->json('data.id'))->assertJsonPath('data.status', 'succeeded')->json('data');
         $this->assertSame($live ? 'zamtel' : null, $trace['intent']['confirmedNetwork']);
         $this->assertSame($live ? 'Mobile money · Zamtel' : 'Mobile money', $trace['intent']['paymentMethodLabel']);
         $this->assertNull($trace['intent']['selectedNetwork']);
@@ -2187,6 +2189,8 @@ class MobileOperationsTest extends TestCase
         $this->getJson($receipt)->assertStatus(409);
         $id = $this->getJson($latest)->assertOk()->assertJsonPath('data.status','processing')
             ->assertJsonPath('data.invoiceId',(string) $bill->id)->json('data.id');
+        $requestStatus = '/api/v1/payments/invoices/'.$bill->id.'/requests/'.$input['idempotencyKey'];
+        $this->getJson($requestStatus)->assertOk()->assertJsonPath('data.id',$id)->assertJsonPath('data.status','processing');
         if ($path = getenv('NWC_MOBILE_FIXTURES')) {
             file_put_contents($path.'.intent', json_encode($this->getJson($latest)->assertOk()->json('data'), JSON_THROW_ON_ERROR));
         }
@@ -2194,6 +2198,7 @@ class MobileOperationsTest extends TestCase
         \Modules\CustomerPortalApi\Models\PortalPaymentIntent::where('intent_id',$id)->update(['last_checked_at'=>null]);
         $this->getJson($url.'/'.$id)->assertOk()->assertJsonPath('data.status','succeeded');
         $this->getJson($latest)->assertOk()->assertJsonPath('data.status','succeeded');
+        $this->getJson($requestStatus)->assertOk()->assertJsonPath('data.id',$id)->assertJsonPath('data.status','succeeded');
         $this->getJson('/api/v1/invoices/'.$bill->id)->assertOk()->assertJsonPath('data.status','paid');
         $this->getJson($receipt)->assertOk()->assertSee('105.00');
         $this->assertDatabaseCount('shipment_payment_receipts',1);

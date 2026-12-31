@@ -13,7 +13,7 @@ function load(role, name, bindings = {}, symbol) {
   const [file, hash] = Object.entries(clients[role].files).find(([key]) => path.basename(key) === name);
   const source = fs.readFileSync(path.join(root, role, file), 'utf8').replace(/\r\n/g, '\n').trimEnd();
   assert.equal(createHash('sha256').update(source).digest('hex'), hash, 'Review changed ' + file);
-  const code = symbol ? stripTypeScriptTypes(source).replace(/^import [^;]*;$/gm, '').replace(/^export /gm, '')
+  const code = symbol ? stripTypeScriptTypes(source).replace(/^import [^;]*;$/gm, '').replace(/^export \{[^\n]*\} from [^;]*;$/gm, '').replace(/^export /gm, '')
     + '\nmodule.exports = ' + symbol : source;
   const module = { exports: {} };
   vm.runInNewContext(code, { module, ...bindings }, { filename: file });
@@ -65,6 +65,23 @@ async function testOperator(role) {
   console.log('PASS', role, 'dashboard, manifest, statement pagination and review hold');
 }
 
+function customerBilling(apiClient, store, extra = {}) {
+  const createInvoicePaymentRecovery = load('customer', 'invoice-payment-recovery.ts', {}, 'createInvoicePaymentRecovery');
+  return load('customer', 'laravel-billing-actions-adapter.ts', {
+    apiClient, createInvoicePaymentRecovery, invoicePaymentStore: store,
+    mobileEnv: { apiBaseUrl: 'https://staging.newworldcargo.com/api/v1' }, ...extra,
+  }, 'laravelBillingActionsRepository');
+}
+function paymentStorage() {
+  const rows = new Map();
+  return {
+    async getItemAsync(key) { return rows.get(key) ?? null; },
+    async setItemAsync(key, value) { rows.set(key, value); },
+    async deleteItemAsync(key) { rows.delete(key); },
+    rows,
+  };
+}
+
 async function testCustomer() {
   const base = '/api/v1/payment-methods';
   const id = data.saved.id;
@@ -77,7 +94,7 @@ async function testCustomer() {
     ['patch', base + '/' + id + '/default', data.default],
     ['delete', base + '/' + id],
     ['get', recovery, intent],
-    ['get', recovery, { ...intent, status: 'failed' }],
+    ['get', recovery, { ...intent, status: 'failed', canRetry: true }],
     ['get', recovery, { ...intent, status: 'failed', invoiceId: 'other' }],
   ];
   const apiClient = {};
@@ -93,7 +110,7 @@ async function testCustomer() {
   const customer = (file, symbol, extras) => load('customer', file, { apiClient, ...extras }, symbol);
   await customer('customer-dashboard.ts', 'customerDashboardQuery')(1).queryFn();
   const isValidInternationalMobile = customer('auth-flow.ts', 'isValidInternationalMobile');
-  const billing = customer('laravel-billing-actions-adapter.ts', 'laravelBillingActionsRepository', { isValidInternationalMobile });
+  const billing = customerBilling(apiClient, paymentStorage(), { isValidInternationalMobile });
   assert.equal((await billing.savePaymentMethod('mobile', data.input)).id, id);
   const [saved] = await billing.listPaymentMethods();
   assert.equal(saved.phone, data.input.phone);
@@ -104,9 +121,9 @@ async function testCustomer() {
   assert.equal(payer().phone, '');
   assert.equal((await billing.setDefaultPaymentMethod(id))[0].isDefault, true);
   await billing.removePaymentMethod(id);
-  assert.equal(await billing.hasInvoiceAttempt(intent.invoiceId), true);
-  assert.equal(await billing.hasInvoiceAttempt(intent.invoiceId), false);
-  assert.equal(await billing.hasInvoiceAttempt(intent.invoiceId), true);
+  assert.equal(await billing.hasInvoiceAttempt(intent.invoiceId, {accountId: '1'}), true);
+  assert.equal(await billing.hasInvoiceAttempt(intent.invoiceId, {accountId: '1'}), false);
+  assert.equal(await billing.hasInvoiceAttempt(intent.invoiceId, {accountId: '1'}), true);
   assert.equal(requests.length, 0);
   console.log('PASS customer dashboard, saved methods and invoice recovery');
 }
@@ -287,7 +304,7 @@ async function testDelivery(pricing) {
     ['get', base + '/intent', null],
     ['get', base + '/checkout', trace.checkout],
     ['post', '/api/v1/payments/intents', undefined, trace.payment],
-    ['get', base + '/intent', trace.intent],
+    ['get', base + '/requests/' + trace.payment.idempotencyKey, trace.intent],
     ['get', '/api/v1/invoices/' + trace.id, trace.invoice],
     ['get', '/api/v1/mobile/customer/dashboard', trace.dashboard],
     ...trace.receipts.map(event => ['post', '/api/v1/mobile/customer/assignments/' + trace.assignment + '/confirm', event, trace.confirm]),
@@ -295,8 +312,9 @@ async function testDelivery(pricing) {
     ['patch', '/api/v1/notifications/' + trace.notices[0].id + '/read', trace.read],
     ['post', '/api/v1/notifications/read-all', null],
   ];
-  const transport = method => async (url, body) => {
+  const transport = method => async (url, body, options) => {
     const [verb, path, data, expected] = calls.shift();
+    if (url === '/api/v1/payments/intents') assert.equal(options.headers['Idempotency-Key'], trace.payment.idempotencyKey);
     assert.equal(method, verb);
     assert.equal(url, path);
     assert.deepEqual(body && JSON.parse(JSON.stringify(body)), expected);
@@ -304,15 +322,18 @@ async function testDelivery(pricing) {
     return { data };
   };
   const apiClient = { get: transport('get'), post: transport('post'), patch: transport('patch') };
-  const billing = load('customer', 'laravel-billing-actions-adapter.ts',
-    { apiClient, MobileApiError: class extends Error {} }, 'laravelBillingActionsRepository');
+  const store = paymentStorage();
+  const billing = customerBilling(apiClient, store);
   const input = {
     method: 'mobile', mobileMoney: { phone: trace.payment.phone },
     invoice: { id: String(trace.id), amount: { amount: trace.invoice.total.amountMinor / 100, currencyCode: 'ZMW' } },
-    requestId: trace.payment.idempotencyKey,
+    requestId: trace.payment.idempotencyKey, session: {accountId: String(trace.profileId || 1)},
   };
   assert.equal((await billing.confirmInvoicePayment(input)).state, 'delayed');
-  assert.equal((await billing.confirmInvoicePayment({ ...input, checkOnly: true })).state, 'confirmed');
+  assert.equal(JSON.parse([...store.rows.values()][0]).requestId, trace.payment.idempotencyKey);
+  const reopened = customerBilling(apiClient, store);
+  assert.equal((await reopened.confirmInvoicePayment({ ...input, checkOnly: true })).state, 'confirmed');
+  assert.equal(store.rows.size, 0);
 
   const clock = class extends Date { static now() { return trace.clock; } };
   assert.equal(trace.steps.length, 6);
