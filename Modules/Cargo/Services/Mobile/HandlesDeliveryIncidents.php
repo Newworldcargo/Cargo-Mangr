@@ -155,6 +155,7 @@ trait HandlesDeliveryIncidents
             if ($decision !== 'receive_return') $changes['decision_note'] = $input['note'];
             switch ($decision) {
                 case 'resume':
+                    abort_unless(LocalDeliveryBill::cleared($s), 409, 'Dispatch must verify payment before resuming delivery.');
                     // Re-present a disputed parcel before inviting another confirmation.
                     if ($next === 'handover') $next = 'collected';
                     if ($next === 'awaiting_customer') $next = 'in_transit';

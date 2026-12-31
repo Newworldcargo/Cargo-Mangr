@@ -12,7 +12,7 @@ final class Workboard
     public function active(Operator $operator)
     {
         $g = $operator->grant;
-        $query = Dispatch::eligible()->join('mobile_assignments as a', 'a.active_shipment', '=', 'shipments.id')
+        $query = Dispatch::eligible(false)->join('mobile_assignments as a', 'a.active_shipment', '=', 'shipments.id')
             ->leftJoin('mobile_delivery_incidents as incident', 'incident.open_assignment', '=', 'a.id')
             ->join('shipment_dispatch_entries as queue', 'queue.id', '=', 'a.dispatch_id')
             ->join('clients as c', 'c.id', '=', 'a.client_id')

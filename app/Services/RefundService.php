@@ -2,16 +2,40 @@
 
 namespace App\Services;
 
-use App\Models\Transxn;
+use App\Models\{RefundRequest, Transxn};
 use Modules\Cargo\Entities\Shipment;
 use RuntimeException;
+use Illuminate\Support\Facades\{DB, Schema};
 
 class RefundService
 {
-    public function applyRefund(Shipment $shipment, float $amount, string $type, ?string $reason = null): array
+    public function applyRefund(Shipment $shipment, float $amount, string $type, ?string $reason = null, ?int $requestId = null): array
     {
-        $transaction = $shipment->receipt;
-        if (!$transaction instanceof Transxn) {
+        // The shipment lock is shared with offer/dispatch and online settlement.
+        // Re-read the bill under it; the caller may have loaded an old paid snapshot.
+        return DB::transaction(function () use ($shipment, $amount, $type, $reason, $requestId) {
+            $current = Shipment::lockForUpdate()->findOrFail($shipment->id);
+            if (Schema::hasTable('mobile_assignments') && DB::table('mobile_assignments')
+                ->where('active_shipment', $current->id)->lockForUpdate()->first()) {
+                throw new RuntimeException('An active mobile delivery must be resolved by Dispatch before refunding.');
+            }
+            if (!$current->paid) {
+                throw new RuntimeException('Shipment is not eligible for refund.');
+            }
+            $pending = RefundRequest::where('shipment_id', $current->id)
+                ->where('status', RefundRequest::STATUS_PENDING)->lockForUpdate()->first();
+            if ($requestId !== null ? (!$pending || (int) $pending->id !== $requestId) : (bool) $pending) {
+                throw new RuntimeException('Review the pending refund request before refunding.');
+            }
+            return $this->applyLockedRefund($current, $amount, $type, $reason, $pending?->transxn_id);
+        }, 3);
+    }
+
+    private function applyLockedRefund(Shipment $shipment, float $amount, string $type, ?string $reason, ?int $expectedBill): array
+    {
+        $transaction = Transxn::where('shipment_id', $shipment->id)
+            ->where('status', '!=', Transxn::STATUS_VOIDED_DUPLICATE)->latest('id')->lockForUpdate()->first();
+        if (!$transaction instanceof Transxn || ($expectedBill !== null && (int) $transaction->id !== $expectedBill)) {
             throw new RuntimeException('Transaction not found for this shipment.');
         }
 
@@ -78,6 +102,7 @@ class RefundService
         }
 
         return [
+            'transaction_id' => $transaction->id,
             'refund_amount' => $refundAmount,
             'refunded_total' => $newRefundedAmount,
             'status' => $transaction->status,

@@ -2272,7 +2272,7 @@ class ShipmentController extends Controller
 
             $refundRecord = RefundRequest::create([
                 'shipment_id' => $shipment->id,
-                'transxn_id' => $shipment->receipt->id,
+                'transxn_id' => $result['transaction_id'],
                 'requested_by' => $user->id,
                 'reviewed_by' => $user->id,
                 'status' => RefundRequest::STATUS_APPROVED,

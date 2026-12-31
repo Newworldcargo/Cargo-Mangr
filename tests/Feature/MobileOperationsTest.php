@@ -728,6 +728,17 @@ class MobileOperationsTest extends TestCase
         DB::table('shipment_payment_receipts')->where('shipment_id',$this->shipment->id)->update(['refunded'=>true]);
         if (!$auto) $this->postJson($store,$offer)->assertStatus(409);
         DB::table('shipment_payment_receipts')->where('shipment_id',$this->shipment->id)->update(['refunded'=>false]);
+        $clearance = fn () => \Modules\Cargo\Services\Mobile\LocalDeliveryBill::cleared($this->shipment->fresh());
+        $this->assertTrue($clearance());
+        $details = $bill->fresh()->online_payment_details;
+        DB::table('transxns')->where('id', $bill->id)->update(['online_payment_details'=>json_encode(['source'=>'other'] + $details)]);
+        $this->assertFalse($clearance());
+        DB::table('transxns')->where('id', $bill->id)->update(['online_payment_details'=>json_encode($details)]);
+        $draftQuery = DB::table('customer_portal_shipment_drafts')->where('shipment_id', $this->shipment->id);
+        $draftQuery->update(['status'=>'draft']);
+        $this->assertFalse($clearance());
+        $draftQuery->update(['status'=>'submitted']);
+        $this->assertTrue($clearance());
         if ($auto) {
             $this->exerciseMatching($screen,$store);
         } else {
@@ -742,6 +753,16 @@ class MobileOperationsTest extends TestCase
             $this->ready('driver');
         }
         $trace['assignment'] = $this->id;
+        foreach (['partial', 'full'] as $type) {
+            try {
+                app(\App\Services\RefundService::class)->applyRefund($this->shipment->fresh(), 1, $type, 'Fixture');
+                $this->fail('An active assignment must not be refunded');
+            } catch (\RuntimeException $e) {
+                $this->assertStringContainsString('active mobile delivery', $e->getMessage());
+            }
+        }
+        $this->assertDatabaseHas('transxns', ['id'=>$bill->id, 'status'=>'completed']);
+        $this->assertDatabaseHas('shipment_payment_receipts', ['shipment_id'=>$this->shipment->id, 'refunded'=>false]);
         $trace['clock'] = now()->getTimestamp() * 1000;
         $trace['label'] = $this->shipment->code;
         $step = function (string $role, string $action) use (&$trace) {
@@ -754,6 +775,15 @@ class MobileOperationsTest extends TestCase
             } else {
                 $body['reference'] = $this->shipment->code;
             }
+            // An external reversal or back-office mismatch must stop the next
+            // physical transition without changing assignment revision or fees.
+            $receipts = DB::table('shipment_payment_receipts')->where('shipment_id', $this->shipment->id);
+            $receipts->update(['refunded'=>true]);
+            $before = DB::table('operator_entries')->count();
+            $this->send($role, 'POST', "assignments/$this->id/actions", $body)->assertStatus(409);
+            $this->assertDatabaseHas('mobile_assignments', ['id'=>$this->id, 'revision'=>$body['revision'], 'state'=>$item['state']]);
+            $this->assertSame($before, DB::table('operator_entries')->count());
+            $receipts->update(['refunded'=>false]);
             $result = $this->send($role, 'POST', "assignments/$this->id/actions", $body)->assertOk()->json('data');
             $activity = $this->send($role, 'GET', 'activity?after=0')->assertOk()->json('data');
             $event = collect($activity['events'])->firstWhere('receipt', $result['receipt']);
@@ -791,6 +821,11 @@ class MobileOperationsTest extends TestCase
         $this->assertDatabaseHas('mobile_assignments', ['id'=>$this->id,'state'=>'awaiting_customer','revision'=>7]);
         $this->assertDatabaseCount('operator_entries', 1);
         $trace['confirm'] = ['received' => true, 'revision' => 7];
+        DB::table('shipment_payment_receipts')->where('shipment_id',$this->shipment->id)->update(['refunded'=>true]);
+        $this->send('customer', 'POST', $confirmPath, $trace['confirm'])->assertStatus(409);
+        $this->assertDatabaseHas('mobile_assignments', ['id'=>$this->id,'state'=>'awaiting_customer','revision'=>7]);
+        $this->assertDatabaseCount('operator_entries', 1);
+        DB::table('shipment_payment_receipts')->where('shipment_id',$this->shipment->id)->update(['refunded'=>false]);
         for ($i = 0; $i < 2; $i++) {
             $trace['receipts'][] = $this->send('customer', 'POST', $confirmPath, $trace['confirm'])
                 ->assertOk()->assertJsonPath('data.state', 'delivered')->json('data');
@@ -916,6 +951,10 @@ class MobileOperationsTest extends TestCase
             'destination_address'=>'Destination', 'payload'=>json_encode(['service'=>'local', 'form'=>$form]),
         ]);
         $this->assertArrayNotHasKey('bookingPin', $this->send('driver', 'GET', 'current-stop')->assertOk()->json('data.currentStop'));
+        $this->action('driver', 'present', 6)->assertStatus(409); // fabricated booking has no valid bill
+        DB::table('customer_portal_shipment_drafts')->where('online_booking_id', $booking)->delete();
+        DB::table('online_booking_requests')->where('id', $booking)->delete();
+        DB::table('shipments')->where('id', $id)->update(['booking_source'=>$this->shipment->booking_source]);
         $this->action('driver', 'present', 6)->assertOk();
         $this->send('driver', 'GET', 'current-stop')->assertJsonPath('data.currentStop', null);
     }
@@ -1406,6 +1445,27 @@ class MobileOperationsTest extends TestCase
         $this->offer();
     }
 
+    public function test_billing_mismatch_never_hides_active_custody_or_blocks_safe_return(): void
+    {
+        $this->acceptedJob(true);
+        $this->action('agent', 'collect', 3)->assertOk();
+        DB::table('shipments')->where('id', $this->shipment->id)->update(['amount_to_be_collected'=>25]);
+        $this->send('agent', 'GET', 'assignments')->assertJsonPath('data.items.0.custodian', 'agent');
+        $this->action('agent', 'release', 4)->assertStatus(409);
+        $this->assertDatabaseHas('mobile_assignments', ['id'=>$this->id, 'state'=>'collected', 'revision'=>4]);
+        $this->reportIssue('agent', 'handover_failed', 4)->assertOk();
+        $this->decideIssue('resume', 5)->assertStatus(409);
+        $this->decideIssue('authorize_return', 5)->assertRedirect();
+        $this->send('agent', 'POST', "assignments/{$this->id}/incidents",
+            ['action'=>'tender', 'revision'=>6, 'reference'=>'BOX-1'])->assertOk();
+        $this->send('agent','GET','wallet')->assertJsonPath('data.reservedMinor',500);
+        $this->decideIssue('receive_return', 7, 'BOX-1')->assertRedirect();
+        $this->assertDatabaseHas('mobile_assignments', ['id'=>$this->id, 'state'=>'returned', 'active_shipment'=>null]);
+        $this->send('agent','GET','wallet')->assertJsonPath('data.reservedMinor',0)
+            ->assertJsonPath('data.pendingCommissionMinor',0);
+        $this->assertDatabaseCount('operator_entries', 1);
+    }
+
     public function test_incident_handover_keeps_agent_custody_until_two_scans(): void
     {
         $this->acceptedJob();
@@ -1679,6 +1739,27 @@ class MobileOperationsTest extends TestCase
         $this->action('agent', 'accept', 1)->assertStatus(409);
         $this->assertSame(Shipment::APPROVED_STATUS, (int) $this->shipment->fresh()->status_id);
         $this->assertDatabaseCount('shipment_log', 0);
+    }
+
+    public function test_zero_collection_online_booking_cannot_bypass_clearance(): void
+    {
+        $service = \Modules\Cargo\Services\Mobile\LocalDeliveryBill::class;
+        $this->assertTrue($service::cleared($this->shipment->fresh()));
+        DB::table('shipments')->where('id', $this->shipment->id)->update(['booking_source'=>'online_booking']);
+        $this->assertFalse($service::cleared($this->shipment->fresh()));
+        $this->ready('agent');
+        $this->action('agent', 'accept', 1)->assertStatus(409);
+        $this->action('agent', 'decline', 1)->assertOk();
+        $this->assertDatabaseHas('mobile_assignments', ['id'=>$this->id, 'state'=>'declined']);
+    }
+
+    public function test_operator_identity_exposes_only_current_access_version_for_recovery(): void
+    {
+        foreach (['agent', 'driver'] as $role) {
+            $response = $this->send($role, 'GET', 'auth/me')->assertOk();
+            $this->assertSame(app(MobileAccess::class)->version($this->$role, $role), $response->json('data.access_version'));
+            $this->assertSame($this->$role->id, $response->json('data.user_id'));
+        }
     }
 
     public function test_cross_app_tokens_archived_grants_and_production_are_denied(): void

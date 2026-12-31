@@ -35,17 +35,17 @@ final class Dispatch
         return $actor === $role ? array_keys($steps) : [];
     }
 
-    public static function eligible()
+    public static function eligible(bool $requireCollection = true)
     {
         // Mission and consignment transitions have their own accounting and status rules.
         return Shipment::query()->whereNull('mission_id')
             ->when(Schema::hasColumn('shipments', 'consignment_id'), fn ($q) => $q->whereNull('consignment_id'))
             ->where('is_flagged', 0)
-            ->where(fn ($q) => $q->where('amount_to_be_collected',0)
+            ->when($requireCollection, fn ($query) => $query->where(fn ($q) => $q->where('amount_to_be_collected',0)
                 ->orWhere(fn ($local) => $local->where('booking_source','online_booking')
                     ->whereExists(fn ($b) => $b->selectRaw('1')->from('online_booking_requests as ob')
                         ->whereColumn('ob.shipment_id','shipments.id')->where('ob.service','local')
-                        ->whereColumn('ob.quoted_amount','shipments.amount_to_be_collected'))))
+                        ->whereColumn('ob.quoted_amount','shipments.amount_to_be_collected')))))
             ->whereNotNull('shipments.client_id')->whereNotNull('captain_id');
     }
 
@@ -112,7 +112,9 @@ final class Dispatch
             $event = DB::table('mobile_access_events')->find($id);
             abort_unless($event && Operator::current($event->user_id, $role)->grant->id == $id, 409);
         }
-        $s = self::eligible()->whereKey($job->shipment_id)->where('branch_id', $job->branch_id)
+        // Pending custody remains reviewable even when billing eligibility
+        // changes. All forward actions independently require clearance.
+        $s = self::eligible(false)->whereKey($job->shipment_id)->where('branch_id', $job->branch_id)
             ->where('captain_id', $job->driver_id)->where('client_id', $job->client_id)
             ->where('revision', $job->shipment_revision)->lockForUpdate()->first();
         abort_unless($s && app(ShipmentDispatchService::class)->eligible($s)
@@ -150,8 +152,10 @@ final class Dispatch
         abort_if(DB::table('mobile_delivery_incidents')->where('open_assignment', $id)->lockForUpdate()->first(),
             409, 'Dispatch review in progress.');
         $s = $this->lockShipment($job);
-        if ($action === 'accept' || $action === 'collect') {
-            abort_unless(LocalDeliveryBill::cleared($s),409,'Dispatch must verify payment before collection.');
+        // Revalidate settlement at every forward transition, even after pickup.
+        // Declining an offer and exception/return handling must not require payment.
+        if ($action !== 'decline') {
+            abort_unless(LocalDeliveryBill::cleared($s),409,'Dispatch must verify payment before continuing this delivery.');
         }
         if ($action === 'accept') {
             if ($role === 'agent') {
