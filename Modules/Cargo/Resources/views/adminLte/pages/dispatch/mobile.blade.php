@@ -63,6 +63,9 @@
     @elseif(!$active && !$item->captain && $cleared)
         <div class="alert alert-info">Assign a driver in Dispatch to send an offer.</div>
     @endif
+    @if($chat)
+        @include('cargo::adminLte.pages.dispatch.conversation')
+    @endif
     @if($job)
         @if($incident)
             @include('cargo::adminLte.pages.dispatch.incident')

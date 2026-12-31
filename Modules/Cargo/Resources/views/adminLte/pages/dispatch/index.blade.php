@@ -13,6 +13,8 @@
                 <option value="{{ $value }}" @selected(request('assignment', 'all') === $value)>{{ $label }}</option>
             @endforeach
             @if($mobileEnabled)
+                <option value="support" @selected(request('assignment') === 'support')>Open support</option>
+                <option value="overdue" @selected(request('assignment') === 'overdue')>Overdue support</option>
                 <option value="incidents" @selected(request('assignment') === 'incidents')>Open incidents</option>
             @endif
         </select></div>
@@ -41,6 +43,9 @@
                         @endif
                     </td>
                     <td>@if($mobileEnabled && $service->canManage(auth()->user(), $item))
+                        @foreach($reviews->get($item->id, []) as $case)
+                            <a class="btn btn-sm btn-light-warning" href="{{ route('shipments.dispatch.index',['mobile'=>$item->id,'thread'=>$case->open_assignment]) }}">{{ now()->gte($case->review_by) ? 'Overdue support' : 'Support' }} #{{ $case->open_assignment }}</a>
+                        @endforeach
                         <a class="btn btn-sm btn-light-primary" href="{{ route('shipments.dispatch.index',['mobile'=>$item->id]) }}">Mobile delivery</a>
                     @endif
                     @if($service->canManage(auth()->user(), $item) && $service->eligible($item))

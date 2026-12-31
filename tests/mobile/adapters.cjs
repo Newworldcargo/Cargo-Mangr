@@ -194,7 +194,7 @@ async function testDelivery(pricing) {
   const clock = class extends Date { static now() { return trace.clock; } };
   assert.equal(trace.steps.length, 6);
   await testFunding(trace);
-  for (const { role, manifest, body, result, activity } of trace.steps) {
+  for (const { role, manifest, body, result, activity, ack } of trace.steps) {
     const createDispatch = transport => operatorDispatch(role, clock, transport);
     const dispatch = createDispatch(async (url, payload, token, verb) => {
       const prefix = '/mobile/' + role + '/assignments';
@@ -228,11 +228,22 @@ async function testDelivery(pricing) {
       ['GET', '/mobile/' + role + '/activity?after=0'],
     ]);
     await testRecovery(role, clock, item, body, result, activity);
-    const { mergeActivity, acknowledge } = load(role, 'work-dashboard.js');
-    const inbox = mergeActivity({ rows: [], after: 0 }, activity, role);
+    const { mergeActivity, acknowledge, activityReader } = load(role, 'work-dashboard.js');
+    const inbox = mergeActivity({ scope: role + ":fixture", rows: [], after: 0 }, activity, role);
     const alerts = activity.events.filter(e => e.notification && e.actor !== role);
     assert.equal(inbox.unreadCount, alerts.length);
-    assert.equal(acknowledge(inbox, alerts.map(e => e.receipt)).unreadCount, 0);
+    const ids = alerts.map(e => e.receipt);
+    assert.equal(acknowledge(inbox, ids).unreadCount, 0);
+    if (ack) {
+      const read = activityReader(role, async (path, body, token, verb) => {
+        assert.equal(verb, 'POST');
+        assert.equal(path, '/mobile/' + role + '/activity/read');
+        assert.deepEqual([...body.receipts], ids);
+        return { status: 200, json: { data: ack } };
+      });
+      const applyRead = await read('fixture', inbox, ids, () => false);
+      assert.equal(applyRead(inbox).unreadCount, 0);
+    }
     if (item.state === 'collected' || item.state === 'handover') {
       assert.equal(item.custodian, 'agent');
       const check = recoveryApi(role, clock, () => manifest);
@@ -264,10 +275,12 @@ async function testDelivery(pricing) {
   assert.equal((await inbox.markRead(notices[0].id)).unread, false);
   await inbox.markAllRead();
   const documentUrl = '/api/v1/shipments/' + proof.shipmentId + '/proof-of-delivery-document';
-  calls.push(['get', documentUrl, trace.proofDocument], ['get', documentUrl, undefined]);
+  const proofUrl = '/api/v1/shipments/' + proof.shipmentId + '/proof-of-delivery';
+  calls.push(['get', proofUrl, trace.evidence], ['get', documentUrl, trace.proofDocument], ['get', proofUrl, null]);
+  const deliveryEvidence = load('customer', 'delivery-evidence.ts', { apiClient }, 'deliveryEvidence');
   const files = [];
   const download = load('customer', 'customer-document-export.ts', {
-    apiClient, featureFlags: { useLaravelShipments: true },
+    apiClient, deliveryEvidence, featureFlags: { useLaravelShipments: true },
     fileService: { async saveTextFile(file) { files.push(file); return { ok: true, value: file }; } },
   }, 'exportProofOfDelivery');
   const shipment = { id: String(proof.shipmentId), reference: trace.label };

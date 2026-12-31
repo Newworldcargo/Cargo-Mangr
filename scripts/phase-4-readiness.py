@@ -10,6 +10,7 @@ SCOPE = [
     'Modules/Cargo/Resources/views/adminLte/pages/dispatch', 'config/mobile_operations.php',
     'database/migrations/2026_12_31_000004_mobile_delivery_incidents.php',
     'database/migrations/2026_12_31_000005_mobile_activity_reads.php',
+    'database/migrations/2026_12_31_000006_mobile_conversations.php',
     'Modules/Cargo/Services/Mobile', 'Modules/Cargo/Http/Controllers/DispatchController.php',
     'Modules/Cargo/Services/ShipmentDispatchService.php', 'Modules/CustomerPortalApi',
     'app/Http/Controllers/Api/MobileOperationsController.php',
@@ -47,6 +48,9 @@ if ($live = Modules\CustomerPortalApi\Services\StagingCollection::forUser('custo
 }
 foreach ([
     ['GET', 'mobile/customer/dashboard', 'customerDashboard'],
+    ['GET', 'mobile/customer/conversations', 'conversations'],
+    ['GET', 'mobile/agent/conversations/1', 'conversations'],
+    ['POST', 'mobile/driver/conversations/1', 'conversations'],
     ['POST', 'mobile/customer/assignments/1/confirm', 'confirm'],
     ['GET', 'mobile/agent/wallet', 'show'],
     ['POST', 'mobile/agent/activity/read', 'acknowledge'],

@@ -7,7 +7,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Modules\Cargo\Entities\{OnlineBookingRequest, Shipment};
-use Modules\Cargo\Services\Mobile\{Dispatch, LocationExchange, Operator, OperatorWallet, Realtime, ServiceStop, Workboard};
+use Modules\Cargo\Services\Mobile\{Conversation, Dispatch, LocationExchange, Operator, OperatorWallet, Realtime, ServiceStop, Workboard};
 use Modules\CustomerPortalApi\Models\StagingCustomerCredential;
 use Modules\CustomerPortalApi\Services\Portal\{PortalBffService, PortalCustomerAccess, StagingDeviceGrant, StagingOtp};
 
@@ -40,6 +40,27 @@ final class MobileOperationsController
                 'float.feeMinor'=>'sometimes|integer|min:0','float.confirmUntil'=>'sometimes|string|max:40',
                 'available' => 'required|boolean', 'revision' => 'required|integer|min:0']);
             return $this->response($operator->setAvailability((bool) $input['available'], $input['revision'], $input['float'] ?? []));
+        }, 3);
+    }
+
+    public function conversations(Request $request, string $role, Conversation $chat, ?int $assignment = null): JsonResponse
+    {
+        return DB::transaction(function () use ($request, $role, $chat, $assignment) {
+            if ($role === 'customer') {
+                [$user, $access] = $this->customer($request);
+            } else {
+                $operator = Operator::session($request, $role);
+                $user = $operator->user;
+                $access = $operator->grant;
+            }
+            if ($request->isMethod('post')) {
+                abort_unless($assignment && $request->isJson() && !$request->query(), 415);
+                $input = $request->validate(Conversation::rules());
+            } else {
+                $input = $request->validate($assignment
+                    ? ['after' => 'sometimes|integer|min:0'] : ['before' => 'sometimes|integer|min:1']);
+            }
+            return $this->response($chat->participant($role, $user->id, $access, $assignment, $input));
         }, 3);
     }
 

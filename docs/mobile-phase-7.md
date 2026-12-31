@@ -46,10 +46,10 @@ Use the active role bearer token for `POST /api/v1/mobile/{role}/activity/read`.
 - Call the app's acknowledge helper with the returned IDs. On a timeout, retry only the same receipt list. Never clear a whole cursor range.
 - An invalid list returns 422. An unknown, own-action, out-of-scope or wrong-grant receipt rejects the whole batch with 404. On a role change, logout or revocation clear the cached activity and pending acknowledgements.
 - On a fresh activity read, acknowledged history remains in events with the same cursor, receipt and revision, a UTC readAt timestamp and notification false. Older apps can ignore readAt. To reconcile across devices, rebuild the activity snapshot from cursor zero. Existing cursors only return newer events.
-- Server acknowledgements are per grant. The reviewed operator adapters still acknowledge locally. The mobile developer must call this endpoint for persistence across restarts.
+- Server acknowledgements are per grant. The Phase 8 operator adapters expose readActivity for persistent acknowledgements. Verify screen wiring and restart behavior on devices.
 
 ## Mobile handoff
 
 The reviewed Customer build already calls the inbox read paths and server proof document export. Verify download storage, offline refresh and account switches on devices. The latest operator adapters support confirmed incident and tender commands alongside read-only drafts. The mobile UI team still owns wiring and device acceptance. See [Phase 5](mobile-phase-5.md) and [reviewed source commits](mobile-client-review.md).
 
-Shared participant chat and automatic supervisor escalation are outside this release. The Phase 5 deadline remains a visual flag in Dispatch. No automated matching is enabled.
+[Delivery conversations and support reviews](mobile-conversations.md) now have separate routes and deadlines. The Phase 5 custody deadline remains a visual flag in Dispatch. No automated matching is enabled.

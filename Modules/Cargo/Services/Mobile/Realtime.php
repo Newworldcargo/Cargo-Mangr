@@ -101,7 +101,16 @@ final class Realtime
         $availability = DB::table('mobile_availability as v')
             ->join('mobile_access_events as g', 'g.id', '=', 'v.grant_id')
             ->whereNull('v.relayed_at')->limit(100)->get(['g.app','v.grant_id','v.revision']);
+        $messages = DB::table('mobile_messages as m')
+            ->join('mobile_assignments as a', 'a.id', '=', 'm.assignment_id')
+            ->whereNull('m.relayed_at')->orderBy('m.id')->limit(100)
+            ->get(['m.id','a.agent_grant','a.driver_grant','a.customer_id','a.client_id']);
         $targets = [];
+        foreach ($messages as $m) {
+            $targets['agent'][$m->agent_grant] = null;
+            $targets['driver'][$m->driver_grant] = null;
+            $targets['customer'][$m->customer_id] = $m->client_id;
+        }
         foreach ($events as $e) {
             $targets['agent'][$e->agent_grant] = null;
             if ($e->state !== 'agent_offer' && $e->revision > 1) $targets['driver'][$e->driver_grant] = null;
@@ -118,6 +127,9 @@ final class Realtime
             }
         }
         $this->publish($channels, ['type' => 'refresh']);
+        if ($messages->isNotEmpty()) {
+            DB::table('mobile_messages')->whereIn('id', $messages->pluck('id'))->update(['relayed_at' => now()]);
+        }
         if ($events->isNotEmpty()) {
             DB::table('mobile_dispatch_events')->whereIn('id', $events->pluck('id'))->update(['relayed_at' => now()]);
         }
@@ -125,7 +137,7 @@ final class Realtime
             DB::table('mobile_availability')->where('grant_id', $v->grant_id)->where('revision', $v->revision)
                 ->update(['relayed_at' => now()]);
         }
-        return $events->count() + $availability->count();
+        return $events->count() + $availability->count() + $messages->count();
     }
 
     public function refreshOwner(int $assignment): void

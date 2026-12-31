@@ -68,6 +68,16 @@ class StagingRunnerTest(unittest.TestCase):
             key = host+':'+method+':/api/v1/'+path
             return next((value for pattern, value in rules if re.match(pattern, key)), None)
 
+        for role in ('customer', 'agent', 'driver'):
+            expected = '$nwc_staging_customer_gate' if role == 'customer' else 'off'
+            thread = f'mobile/{role}/conversations'
+            for path in (thread, thread+'?before=42', thread+'/42?after=0'):
+                self.assertEqual(expected, gate('GET', path))
+            self.assertEqual(expected, gate('POST', thread+'/42'))
+            for path in (thread, thread+'/0', thread+'/42?after=0', thread+'/42/staff'):
+                self.assertIsNone(gate('POST', path))
+            self.assertIsNone(gate('POST', thread+'/42', 'newworldcargo.com'))
+            self.assertIsNone(gate('DELETE', thread+'/42'))
         for role in ('agent', 'driver'):
             self.assertEqual('off', gate('POST', f'mobile/{role}/activity/read'))
             self.assertIsNone(gate('GET', f'mobile/{role}/activity/read'))

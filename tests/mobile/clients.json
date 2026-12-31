@@ -2,10 +2,10 @@
   "agent": {
     "repo": "Greenwebb/ncw-agents",
     "branch": "feature/mobile-staging-api",
-    "sha": "8e95bd59fd5d0d9420ff9a46bac374d8935c44a6",
+    "sha": "9bbcd2c34143c6b69e965a6079a1b9c51f4e6b44",
     "files": {
       "src/infrastructure/auth/dispatch.js": "ba65b8a36bd62a9d3e39ca2e426c9b9d6e6de461f0d4cc1c848b6969b536029f",
-      "src/infrastructure/auth/work-dashboard.js": "eab2f0c1eb5bb98fd7d0da2987531e03100d128d5455a9ce572cfc2b3e650f11",
+      "src/infrastructure/auth/work-dashboard.js": "8a0faa39b8575dd0483191455678945ce17a26aecd2550576dc2410e191a08c1",
       "src/infrastructure/auth/operator-wallet.js": "0503b689de74b74ad4ad9a56900faccc5b624257a942410d7028fd62e28c5dfb",
       "src/infrastructure/auth/delivery-exceptions.js": "1ddac2136b9efdffe6bd844681ead8732e0f3f843a6b4a349d9b1b6e8fa83f08"
     }
@@ -13,10 +13,10 @@
   "driver": {
     "repo": "Greenwebb/nwc-driver",
     "branch": "feature/mobile-staging-api",
-    "sha": "95ce19869e74575b13c916fa06ff3e559681eaf4",
+    "sha": "4761938ffdaf565a9a8ffc1f9ae974c322de7f05",
     "files": {
       "src/infrastructure/auth/dispatch.js": "ba65b8a36bd62a9d3e39ca2e426c9b9d6e6de461f0d4cc1c848b6969b536029f",
-      "src/infrastructure/auth/work-dashboard.js": "eab2f0c1eb5bb98fd7d0da2987531e03100d128d5455a9ce572cfc2b3e650f11",
+      "src/infrastructure/auth/work-dashboard.js": "8a0faa39b8575dd0483191455678945ce17a26aecd2550576dc2410e191a08c1",
       "src/infrastructure/auth/operator-wallet.js": "0503b689de74b74ad4ad9a56900faccc5b624257a942410d7028fd62e28c5dfb",
       "src/infrastructure/auth/delivery-exceptions.js": "1ddac2136b9efdffe6bd844681ead8732e0f3f843a6b4a349d9b1b6e8fa83f08"
     }
@@ -24,14 +24,15 @@
   "customer": {
     "repo": "georgemunganga/new-world-cargo-mobile",
     "branch": "feature/mobile-staging-api",
-    "sha": "9a6b291607a5c4cbdad351f770c104c0ecc35182",
+    "sha": "678dd846739a2f3701feb97cfe0adb86fab7fe4a",
     "files": {
       "src/domain/auth/auth-flow.ts": "aab5ecdccb9367ded9cc70c982d84ff61ee0866a9d756e565a0914d779d7bc2c",
       "src/infrastructure/laravel/laravel-billing-actions-adapter.ts": "33479f8e92e25ac555f68d3314d97b6af4dbd406eebc12161cc0142b1ae2a266",
       "src/infrastructure/laravel/customer-dashboard.ts": "ea3e49ecef56757a7f3f1dd0cf2ebb241d713cbf293fb742c8b49418ead15d79",
       "src/domain/saved-payer.ts": "a7ffef82c8bd336b0d5d1603a78235f898bec3c6dcb16fa8c8ad0c1758c69860",
       "src/infrastructure/laravel/laravel-notifications-adapter.ts": "b92ee04f8bd31bc6ab7566854b2af14ede2132a52b07996c891e83f5945c0127",
-      "src/infrastructure/device/customer-document-export.ts": "4a83a2a74da58d3d310f73c3f0114301b1367da69711d38be5be4a54fc9854da"
+      "src/infrastructure/device/customer-document-export.ts": "cd163a7fd9a1e564283ca072807253d68b37f140745132dee1884e439a66f27e",
+      "src/infrastructure/laravel/delivery-evidence.ts": "64763a14014c16d595bc006a5519f9e14a51fb124e7eb2b8f78cb34714475789"
     }
   }
 }

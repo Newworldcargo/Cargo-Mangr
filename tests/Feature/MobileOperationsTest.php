@@ -434,7 +434,12 @@ class MobileOperationsTest extends TestCase
             $this->assertSame($this->id, $event['assignmentId']);
             $this->assertSame($role, $event['actor']);
             $this->assertSame($body['revision'] + 1, $event['revision']);
-            $trace['steps'][] = compact('role', 'manifest', 'body', 'result', 'activity');
+            $ack = null;
+            if ($action === 'accept') {
+                $receipts = collect($activity['events'])->where('notification',true)->pluck('receipt')->all();
+                $ack = $this->send($role, 'POST', 'activity/read', compact('receipts'))->assertOk()->json('data');
+            }
+            $trace['steps'][] = compact('role', 'manifest', 'body', 'result', 'activity', 'ack');
             return $item['floatQuote'] ?? null;
         };
         $estimate = $step('agent', 'accept');
@@ -467,6 +472,8 @@ class MobileOperationsTest extends TestCase
         $this->assertSame($trace['receipts'][0]['receipt'], $trace['receipts'][1]['receipt']);
         $this->assertSame(1, DB::table('mobile_dispatch_events')->where('assignment_id',$this->id)
             ->where('action','confirm')->count());
+        $trace['evidence'] = $this->getJson('/api/v1/shipments/'.$this->shipment->id.'/proof-of-delivery')
+            ->assertOk()->json('data');
         $trace['proofDocument'] = $this->getJson('/api/v1/shipments/'.$this->shipment->id.'/proof-of-delivery-document')
             ->assertOk()->json('data');
         $this->assertStringContainsString($trace['receipts'][0]['receipt'], $trace['proofDocument']['content']);
@@ -541,6 +548,123 @@ class MobileOperationsTest extends TestCase
         $this->send('agent', 'POST', "assignments/{$this->id}/actions",
             ['revision'=>1, 'action'=>'accept', 'float'=>$quote ?? []])->assertOk();
         $this->action('driver', 'accept', 2)->assertOk();
+    }
+
+    private function chatInput(string $action = 'message', string $body = 'Waiting at reception'): array
+    {
+        return ['requestId'=>(string) \Illuminate\Support\Str::uuid()] + compact('action','body');
+    }
+
+    public function test_conversation_scope_replay_and_privacy(): void
+    {
+        $path = "conversations/$this->id";
+        $this->send('agent', 'GET', $path)->assertNotFound();
+        $this->acceptedJob();
+        $this->send('customer', 'GET', 'conversations')->assertOk()->assertJsonPath('data.items.0.assignmentId', $this->id);
+        $input = $this->chatInput();
+        $this->withHeader('X-CSRF-Token', 'invalid')->send('customer', 'POST', $path, $input)->assertStatus(419);
+        $this->withHeader('X-CSRF-Token', $this->csrf);
+        $receipt = $this->send('customer', 'POST', $path, $input)->assertOk()->json('data.receipt');
+        $this->send('customer', 'POST', $path, $input)->assertOk()->assertJsonPath('data.receipt', $receipt);
+        $this->send('customer', 'POST', $path, ['body'=>'Different text'] + $input)->assertStatus(409);
+        $this->send('driver', 'POST', $path, $this->chatInput('message','Call 123456789'))->assertStatus(422);
+        $this->send('driver', 'POST', $path, $this->chatInput('resolve'))->assertUnprocessable();
+        $this->send('agent', 'GET', 'conversations/999999')->assertNotFound();
+        $this->withToken($this->tokens['agent'])->getJson("/api/v1/mobile/driver/$path")->assertUnauthorized();
+        foreach (['customer','agent','driver'] as $role) {
+            $result = $this->send($role, 'GET', $path)->assertOk()->assertJsonCount(1, 'data.messages')
+                ->assertJsonPath('data.messages.0.body', $input['body'])->assertJsonPath('data.messages.0.actor', 'customer')
+                ->assertDontSee('user_id')->assertDontSee($this->customer->email);
+            $this->send($role, 'GET', $path.'?after='.$result->json('data.nextAfter'))->assertJsonCount(0, 'data.messages');
+        }
+        $this->assertDatabaseCount('mobile_messages', 1);
+        $this->assertNotSame($input['body'], DB::table('mobile_messages')->value('body'));
+        $this->assertDatabaseCount('mobile_dispatch_events', 3);
+        $this->assertDatabaseCount('operator_entries', 0);
+        $access = app(MobileAccess::class);
+        $access->decide($this->admin, $this->agent->id, 'agent', ['action'=>'revoke',
+            'reason'=>'Removed', 'version'=>$access->latest($this->agent->id,'agent')->id]);
+        $this->send('agent', 'GET', $path)->assertForbidden();
+    }
+
+    public function test_conversation_support_owner_deadline_and_receipt_do_not_move_custody(): void
+    {
+        $this->acceptedJob();
+        $path = "conversations/$this->id";
+        $input = $this->chatInput('escalate','Please check the pickup instructions');
+        $this->send('driver', 'POST', $path, $input)->assertOk();
+        $this->send('driver', 'POST', $path, $input)->assertOk();
+        $this->send('customer', 'POST', $path, $this->chatInput('escalate'))->assertStatus(409);
+        $review = $this->send('agent','GET',$path)->assertJsonPath('data.support.overdue',false)->json('data.support.id');
+        $store = route('shipments.dispatch.store', $this->shipment->id);
+        $screen = route('shipments.dispatch.index', ['mobile'=>$this->shipment->id]);
+        $data = ['mobile_action'=>'conversation', 'assignment'=>$this->id, 'reviewId'=>$review];
+        $claim = $data + $this->chatInput('claim','');
+        $this->actingAs($this->driver)->postJson($store, $claim)->assertForbidden();
+        $this->actingAs($this->admin)->get($screen)->assertOk()->assertSee('Claim request')->assertSee($input['body']);
+        $this->get(route('shipments.dispatch.index',['assignment'=>'support']))->assertOk()->assertSee('BOX-1');
+        $overdue = route('shipments.dispatch.index',['assignment'=>'overdue']);
+        $this->get($overdue)->assertOk()->assertDontSee('BOX-1');
+        DB::table('mobile_support_reviews')->update(['review_by'=>now()->subMinute()]);
+        $this->get($overdue)->assertOk()->assertSee('BOX-1');
+        $resolve = $data + $this->chatInput('resolve','Pickup details verified');
+        $this->postJson($store, $resolve)->assertForbidden();
+        $this->postJson($store, $claim)->assertRedirect();
+        $this->postJson($store, $data + $this->chatInput('message', 'Checking instructions'))->assertRedirect();
+        $this->postJson($store, $resolve)->assertRedirect();
+        $this->postJson($store, $resolve)->assertRedirect();
+        $this->get($overdue)->assertOk()->assertDontSee('BOX-1');
+        $chat = $this->send('customer','GET',$path)->assertOk()->assertJsonCount(4,'data.messages')
+            ->assertJsonPath('data.support.status','resolved')->json('data');
+        $this->assertSame($chat['messages'][3]['receipt'], $chat['support']['closureReceipt']);
+        $this->assertDatabaseCount('mobile_delivery_incidents', 0);
+        $this->assertDatabaseHas('mobile_assignments',['id'=>$this->id, 'state'=>'assigned','revision'=>3]);
+    }
+
+    public function test_conversation_pages_and_other_customer_are_isolated(): void
+    {
+        $this->acceptedJob();
+        $path = "conversations/$this->id";
+        $this->send('customer', 'POST', $path, $this->chatInput())->assertOk();
+        $row = (array) DB::table('mobile_messages')->sole();
+        unset($row['id']);
+        for ($i=0; $i<50; $i++) {
+            DB::table('mobile_messages')->insert(['receipt'=>(string) \Illuminate\Support\Str::uuid(),
+                'request_id'=>(string) \Illuminate\Support\Str::uuid()] + $row);
+        }
+        $first = $this->send('driver','GET',$path)->assertJsonCount(50,'data.messages')
+            ->assertJsonPath('data.hasMore',true)->json('data.nextAfter');
+        $last = $this->send('driver','GET',"$path?after=$first")->assertJsonCount(1,'data.messages')
+            ->assertJsonPath('data.hasMore',false)->json('data.nextAfter');
+        $this->assertGreaterThan($first, $last);
+        $this->send('driver','GET','conversations')->assertJsonPath('data.items.0.lastMessageId', $last);
+        $owner = User::create(['role'=>4,'verified'=>true,'name'=>'Other',
+            'email'=>'other@example.test','password'=>bcrypt('fixture')]);
+        config(['mobile_staging.otp_users'=>config('mobile_staging.otp_users') + [$owner->id=>$owner->email]]);
+        Client::create(['name'=>'Other','email'=>$owner->email,'user_id'=>$owner->id,'code'=>872,
+            'responsible_mobile'=>'+260970000002','is_archived'=>0]);
+        $other = $this->postJson('/api/v1/auth/login', ['identifier'=>$owner->email,
+            'password'=>'fixture'])->assertOk()->json('meta.mobileSession');
+        $this->tokens['customer'] = $other['token'];
+        $this->withHeader('X-CSRF-Token', $other['csrfToken']);
+        $this->send('customer','GET','conversations')->assertJsonCount(0, 'data.items');
+        $this->send('customer','GET',$path)->assertNotFound();
+        $this->send('customer','POST',$path,$this->chatInput())->assertNotFound();
+    }
+
+    public function test_conversation_replacement_has_separate_history_and_old_writes_are_blocked(): void
+    {
+        $this->acceptedJob();
+        $old = "conversations/$this->id";
+        $this->send('agent', 'POST', $old, $this->chatInput())->assertOk();
+        $this->reportIssue('agent','reassignment',3)->assertOk();
+        $this->decideIssue('reassign',4)->assertRedirect();
+        $this->send('agent','POST',$old,$this->chatInput())->assertStatus(409);
+        $this->id = $this->offer();
+        $this->action('agent','accept',1)->assertOk();
+        $this->action('driver','accept',2)->assertOk();
+        $this->send('customer','GET',"conversations/$this->id")->assertOk()->assertJsonCount(0,'data.messages');
+        $this->send('driver','GET',$old)->assertOk()->assertJsonCount(1,'data.messages')->assertJsonPath('data.canSend',false);
     }
 
     private function reportIssue(string $role, string $issue, int $revision)
@@ -972,6 +1096,11 @@ class MobileOperationsTest extends TestCase
         $this->send('driver', 'PUT', 'availability', ['available' => false, 'revision' => 1])->assertOk();
         $this->assertSame(1, $relay->relay());
         $this->assertSame([$driver], $calls[4]['channels']);
+        $this->send('agent','POST',"conversations/$this->id",$this->chatInput())->assertOk();
+        $this->assertSame(1, $relay->relay());
+        $this->assertSame(['type'=>'refresh'], $calls[5]['data']);
+        $this->assertEqualsCanonicalizing([$agent, $driver, $customer], $calls[5]['channels']);
+        $this->assertSame(0, $relay->relay());
         $this->assertDatabaseCount('shipment_log', 1);
     }
 

@@ -4,7 +4,7 @@ namespace Modules\Cargo\Http\Controllers;
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Modules\Cargo\Services\Mobile\{Dispatch, LocalDeliveryBill};
+use Modules\Cargo\Services\Mobile\{Conversation, Dispatch, LocalDeliveryBill};
 use Modules\CustomerPortalApi\Services\Portal\StagingDeviceGrant;
 use Modules\Users\Services\ImpersonationService;
 use Illuminate\Routing\Controller;
@@ -33,6 +33,10 @@ class DispatchController extends Controller
                 && $booking->currency === 'ZMW' && LocalDeliveryBill::canIssue($request->user(),$item);
             $cleared = LocalDeliveryBill::cleared($item);
             $job = DB::table('mobile_assignments')->where('shipment_id',$id)->latest('id')->first();
+            $threads = app(Conversation::class)->threads($id);
+            $selection = $request->validate(['thread'=>'sometimes|integer|min:1', 'after'=>'sometimes|integer|min:0']);
+            $thread = $selection['thread'] ?? $threads->first();
+            $chat = $thread ? app(Conversation::class)->staff($request->user(), $id, $thread, $selection) : null;
             $incident = $job ? DB::table('mobile_delivery_incidents')->where('open_assignment', $job->id)->first() : null;
             $earnings = $job && $branches->isTopAdmin($request->user())
                 ? DB::table('operator_work_terms')->where('assignment_id',$job->id)->orderBy('role')->get()
@@ -46,9 +50,9 @@ class DispatchController extends Controller
                 ->where('g.branch_id',$item->branch_id)->where('g.granted',true)->where('u.verified',true)
                 ->where('u.id','!=',$item->captain->user_id)->orderBy('u.name')->get(['u.name','u.id']) : [];
             return response()->view('cargo::adminLte.pages.dispatch.mobile',compact('item','booking','bill','canIssue',
-                'incident','cleared','job','events','earnings','active','canOffer','agents'))->header('Cache-Control','private, no-store');
+                'chat','threads','incident','cleared','job','events','earnings','active','canOffer','agents'))->header('Cache-Control','private, no-store');
         }
-        $data = $request->validate(['search' => ['nullable', 'string', 'max:100'], 'assignment' => ['nullable', $mobileEnabled ? 'in:all,assigned,unassigned,incidents' : 'in:all,assigned,unassigned']]);
+        $data = $request->validate(['search' => ['nullable', 'string', 'max:100'], 'assignment' => ['nullable', $mobileEnabled ? 'in:all,assigned,unassigned,incidents,support,overdue' : 'in:all,assigned,unassigned']]);
         $entries = ShipmentDispatchEntry::with(['shipment.branch', 'shipment.captain'])
             ->whereHas('shipment', function ($query) use ($request, $branches, $data) {
                 if (!$branches->isTopAdmin($request->user())) {
@@ -58,6 +62,13 @@ class DispatchController extends Controller
                     $query->whereIn('shipments.id', DB::table('mobile_delivery_incidents as i')
                         ->join('mobile_assignments as a', 'a.id', '=', 'i.open_assignment')->select('a.active_shipment'));
                 }
+                if (in_array($data['assignment'] ?? '', ['support','overdue'], true)) {
+                    $query->whereIn('shipments.id', DB::table('mobile_support_reviews as r')
+                        ->join('mobile_assignments as a', 'a.id', '=', 'r.open_assignment')
+                        ->whereColumn('a.branch_id', 'shipments.branch_id')->whereColumn('a.client_id', 'shipments.client_id')
+                        ->when($data['assignment'] === 'overdue', fn ($q) => $q->where('r.review_by','<=',now()))
+                        ->select('a.shipment_id'));
+                }
                 if ($search = trim($data['search'] ?? '')) {
                     $query->where(function ($q) use ($search) {
                         $q->where('code', 'like', '%' . $search . '%')->orWhere('reciver_name', 'like', '%' . $search . '%');
@@ -66,15 +77,21 @@ class DispatchController extends Controller
                 if (($data['assignment'] ?? '') === 'assigned') $query->whereNotNull('captain_id')->where('captain_id', '>', 0);
                 if (($data['assignment'] ?? '') === 'unassigned') $query->where(fn ($q) => $q->whereNull('captain_id')->orWhere('captain_id', 0));
             })->orderBy('created_at')->orderBy('id')->paginate(25)->withQueryString();
-        $states = collect();
+        $states = $reviews = collect();
         if ($mobileEnabled && $entries->count()) {
+            $reviews = DB::table('mobile_support_reviews as r')
+                ->join('mobile_assignments as a','a.id','=','r.open_assignment')
+                ->join('shipments as s','s.id','=','a.shipment_id')
+                ->whereColumn('a.branch_id','s.branch_id')->whereColumn('a.client_id','s.client_id')
+                ->whereIn('a.shipment_id', $entries->pluck('shipment_id'))->orderBy('r.review_by')
+                ->get(['a.shipment_id','r.open_assignment','r.review_by'])->groupBy('shipment_id');
             $states = DB::table('mobile_assignments')->whereIn('id',DB::table('mobile_assignments')
                 ->whereIn('shipment_id',$entries->pluck('shipment_id'))->groupBy('shipment_id')->selectRaw('MAX(id)'))
                 ->addSelect(['shipment_id','state','expires_at', 'review_by' => DB::table('mobile_delivery_incidents')
                     ->select('review_by')->whereColumn('open_assignment','mobile_assignments.id')])->get()->keyBy('shipment_id');
         }
         breadcrumb([['name' => __('cargo::view.dashboard'), 'path' => fr_route('admin.dashboard')], ['name' => 'Dispatch']]);
-        return view('cargo::adminLte.pages.dispatch.index', compact('entries', 'service', 'mobileEnabled', 'states'));
+        return view('cargo::adminLte.pages.dispatch.index', compact('entries', 'service', 'mobileEnabled', 'states', 'reviews'));
     }
 
     public function drivers(Request $request, Shipment $shipment, ShipmentDispatchService $service)
@@ -90,7 +107,14 @@ class DispatchController extends Controller
         abort_unless($service->canManage($request->user(), $shipment), 403);
         if ($request->has('mobile_action')) {
             abort_unless(StagingDeviceGrant::enabled() && !app(ImpersonationService::class)->isActive(),403);
-            $action = $request->validate(['mobile_action'=>'required|in:bill,offer,incident'])['mobile_action'];
+            $action = $request->validate(['mobile_action'=>'required|in:bill,offer,incident,conversation'])['mobile_action'];
+            if ($action === 'conversation') {
+                $input = $request->validate(['assignment' => 'required|integer|min:1'] + Conversation::rules(true));
+                $receipt = DB::transaction(fn () => app(Conversation::class)->staff(
+                    $request->user(), $shipment->id, $input['assignment'], $input), 3);
+                return redirect()->route('shipments.dispatch.index', ['mobile'=>$shipment->id, 'thread'=>$input['assignment']])
+                    ->with('dispatch_message', 'Conversation updated. Receipt '.$receipt['receipt']);
+            }
             if ($action === 'incident') {
                 $data = $request->validate([
                     'assignment' => 'required|integer|min:1', 'revision' => 'required|integer|min:1|max:2147483647',
