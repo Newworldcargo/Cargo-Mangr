@@ -523,6 +523,184 @@ class MobileOperationsTest extends TestCase
         $this->assertEquals($other->id,$this->shipment->fresh()->captain_id);
     }
 
+    private function acceptedJob(bool $funded = false): void
+    {
+        $this->withHeader('X-CSRF-Token', $this->csrf)->withSession(['_token' => $this->csrf]);
+        session()->save();
+        $this->withCredentials()->withCookie(config('session.cookie'), session()->getId());
+        if ($funded) $this->fund($this->terms('agent', ['mode'=>'fixed', 'fee'=>500, 'commission'=>250]), 600);
+        $this->ready('agent');
+        $this->ready('driver');
+        $quote = $this->send('agent', 'GET', 'assignments')->assertOk()->json('data.items.0.floatQuote');
+        $this->send('agent', 'POST', "assignments/{$this->id}/actions",
+            ['revision'=>1, 'action'=>'accept', 'float'=>$quote ?? []])->assertOk();
+        $this->action('driver', 'accept', 2)->assertOk();
+    }
+
+    private function reportIssue(string $role, string $issue, int $revision)
+    {
+        return $this->send($role, 'POST', "assignments/{$this->id}/incidents",
+            ['action' => 'report'] + compact('issue', 'revision'));
+    }
+
+    private function decideIssue(string $decision, int $revision, ?string $reference = null)
+    {
+        return $this->actingAs($this->admin)->postJson(route('shipments.dispatch.store', $this->shipment->id),
+            ['mobile_action' => 'incident', 'assignment' => $this->id, 'note' => 'Verified by dispatch']
+                + compact('decision', 'revision') + ($reference ? compact('reference') : []));
+    }
+
+    public function test_incident_ends_location_access_and_a_revoked_session_cannot_report(): void
+    {
+        $path = $this->pickup();
+        $this->reportIssue('agent', 'pickup_failed', 3)->assertOk();
+        $this->send('customer', 'GET', 'dashboard')->assertJsonPath('data.locationAssignments', []);
+        $this->send('customer', 'POST', "$path/request")->assertNotFound();
+        $this->send('agent', 'POST', 'current-stop/start', ['assignmentId'=>$this->id, 'revision'=>4])->assertStatus(409);
+        $access = app(MobileAccess::class);
+        $access->decide($this->admin, $this->agent->id, 'agent', ['action'=>'revoke',
+            'reason'=>'Removed', 'version'=>$access->latest($this->agent->id, 'agent')->id]);
+        $this->reportIssue('agent', 'pickup_failed', 3)->assertForbidden();
+    }
+
+    public function test_incident_customer_support_checks_ownership_and_reuses_identical_active_cases(): void
+    {
+        $this->withToken($this->tokens['customer'])->withHeader('X-CSRF-Token', $this->csrf);
+        $url = '/api/v1/support/cases';
+        $body = ['category'=>'local-delivery','subject'=>'Damaged · BOX-1','detail'=>'Outer packaging damaged'];
+        $this->postJson($url, $body)->assertStatus(422);
+        $this->postJson($url, $body + ['shipmentNumber'=>'UNKNOWN'])->assertNotFound();
+        $body['shipmentNumber'] = 'BOX-1';
+        $id = $this->postJson($url, $body)->assertCreated()->json('data.id');
+        $this->postJson($url, $body)->assertOk()->assertJsonPath('data.id', $id);
+        $this->assertDatabaseCount('supports', 1);
+        $this->postJson($url, ['category'=>'general','subject'=>'Help','detail'=>'General question'])->assertCreated();
+        $this->assertDatabaseCount('mobile_delivery_incidents', 0);
+    }
+
+    public function test_incident_customer_pickup_return_and_shipment_cancellation_boundaries(): void
+    {
+        $this->withToken($this->tokens['customer'])->withHeader('X-CSRF-Token', $this->csrf);
+        $s = $this->shipment;
+        $pickup = $this->postJson('/api/v1/pickups', ['shipmentId'=>$s->id, 'collectionPoint'=>'Reception'])
+            ->assertCreated()->json('data.id');
+        $url = "/api/v1/pickups/$pickup/cancel";
+        $this->withHeader('If-Match', '2')->postJson($url)->assertStatus(409);
+        $this->withHeader('If-Match', '1')->postJson($url)->assertOk()->assertJsonPath('data.revision', 2);
+        $this->postJson($url)->assertStatus(409);
+        $this->assertEquals(Shipment::APPROVED_STATUS, $s->fresh()->status_id);
+        $this->action('agent', 'decline', 1)->assertOk();
+        $this->withToken($this->tokens['customer']);
+        $s->status_id = Shipment::SAVED_STATUS;
+        $s->paid = 1;
+        $s->revision = 1;
+        $s->saveOrFail();
+        $cancel = fn () => $this->postJson("/api/v1/shipments/{$s->id}/actions", ['action'=>'cancel']);
+        $cancel()->assertStatus(409);
+        $s->paid = 0;
+        $s->saveOrFail();
+        $cancel()->assertOk()->assertJsonPath('data.status','cancelled')->assertJsonPath('data.revision', 2);
+        $cancel()->assertStatus(409);
+        $body = ['shipmentId'=>$s->id, 'reason'=>'Broken', 'handover'=>'drop_off'];
+        $this->postJson('/api/v1/returns', $body)->assertStatus(422);
+        $s->refresh()->update(['status_id'=>Shipment::DELIVERED_STATUS]);
+        $id = $this->postJson('/api/v1/returns', $body)->assertCreated()->json('data.id');
+        $this->postJson('/api/v1/returns', $body)->assertOk()->assertJsonPath('data.id', $id);
+        $this->postJson("/api/v1/returns/$id/cancel")->assertOk()->assertJsonPath('data.revision', 2);
+        $this->postJson("/api/v1/returns/$id/cancel")->assertStatus(409);
+        $this->assertEquals(Shipment::DELIVERED_STATUS, $s->fresh()->status_id);
+    }
+
+    public function test_incident_reassignment_requires_staff_and_a_fresh_offer(): void
+    {
+        $this->acceptedJob();
+        $this->reportIssue('driver', 'pickup_failed', 3)->assertStatus(409);
+        $this->reportIssue('agent', 'pickup_failed', 2)->assertStatus(409);
+        $receipt = $this->reportIssue('agent', 'pickup_failed', 3)->assertOk()->json('data.receipt');
+        $this->reportIssue('agent', 'pickup_failed', 3)->assertJsonPath('data.receipt', $receipt);
+        $this->reportIssue('agent', 'reassignment', 3)->assertStatus(409);
+        $this->action('agent', 'collect', 4)->assertStatus(409);
+        $this->actingAs($this->driver)->postJson(route('shipments.dispatch.store', $this->shipment->id),
+            ['mobile_action'=>'incident', 'assignment'=>$this->id, 'decision'=>'reassign',
+                'revision'=>4, 'note'=>'Try another operator'])->assertForbidden();
+        $this->actingAs($this->admin)->get(route('shipments.dispatch.index', ['mobile'=>$this->shipment->id]))
+            ->assertOk()->assertSee('Pickup failed');
+        $this->get(route('shipments.dispatch.index', ['assignment'=>'incidents']))->assertOk()->assertSee('On hold');
+        $this->withToken($this->tokens['customer'])->patchJson("/api/v1/shipments/{$this->shipment->id}/delivery",
+            ['recipientName'=>'Changed'])->assertStatus(409);
+        $this->decideIssue('authorize_return', 4)->assertStatus(409);
+        $this->decideIssue('reassign', 3)->assertStatus(409);
+        $this->decideIssue('reassign', 4)->assertRedirect();
+        $this->decideIssue('reassign', 4)->assertRedirect();
+        $this->assertDatabaseCount('mobile_delivery_incidents', 1);
+        $this->assertDatabaseHas('mobile_assignments', ['id'=>$this->id, 'state'=>'released', 'active_shipment'=>null]);
+        $this->assertNotEquals($this->id, $this->offer());
+        $this->action('agent', 'collect', 5)->assertStatus(409);
+    }
+
+    public function test_incident_handover_keeps_agent_custody_until_two_scans(): void
+    {
+        $this->acceptedJob();
+        $this->action('agent', 'collect', 3)->assertOk();
+        $this->action('agent', 'release', 4)->assertOk();
+        $this->reportIssue('driver', 'damaged', 5)->assertStatus(409);
+        $this->reportIssue('driver', 'handover_failed', 5)->assertOk();
+        $this->action('driver', 'receive', 6)->assertStatus(409);
+        $this->send('agent', 'GET', 'assignments')->assertJsonPath('data.items.0.custodian', 'agent')
+            ->assertJsonPath('data.items.0.actions', [])->assertJsonPath('data.items.0.incidentStatus', 'review');
+        $this->decideIssue('reassign', 6)->assertStatus(409);
+        $this->decideIssue('authorize_return', 6)->assertRedirect();
+        $this->decideIssue('receive_return', 7, 'BOX-1')->assertStatus(409);
+        $tender = fn ($role, $reference) => $this->send($role, 'POST', "assignments/{$this->id}/incidents",
+            ['action'=>'tender', 'revision'=>7, 'reference'=>$reference]);
+        $tender('driver', 'BOX-1')->assertStatus(409);
+        $tender('agent', 'WRONG')->assertStatus(422);
+        $receipt = $tender('agent', 'BOX-1')->assertOk()->json('data.receipt');
+        $tender('agent', 'BOX-1')->assertJsonPath('data.receipt', $receipt);
+        $this->decideIssue('receive_return', 8, 'WRONG')->assertStatus(422);
+        $this->decideIssue('receive_return', 8, 'BOX-1')->assertRedirect();
+        $this->decideIssue('receive_return', 8, 'BOX-1')->assertRedirect();
+        $this->assertDatabaseHas('mobile_assignments', ['id'=>$this->id, 'state'=>'returned', 'active_shipment'=>null]);
+        $this->assertEquals(Shipment::IN_STOCK_STATUS, $this->shipment->fresh()->status_id);
+        $this->assertNotEquals($this->id, $this->offer());
+    }
+
+    public function test_incident_failed_delivery_releases_reservation_only_after_branch_receipt(): void
+    {
+        $this->acceptedJob(true);
+        $this->action('agent', 'collect', 3)->assertOk();
+        $this->action('agent', 'release', 4)->assertOk();
+        $this->action('driver', 'receive', 5)->assertOk();
+        $this->reportIssue('driver', 'delivery_failed', 6)->assertOk();
+        $this->decideIssue('authorize_return', 7)->assertRedirect();
+        $this->send('driver', 'GET', 'assignments')->assertJsonPath('data.items.0.canTenderReturn', true);
+        $this->send('driver', 'POST', "assignments/{$this->id}/incidents",
+            ['action'=>'tender', 'revision'=>8, 'reference'=>'BOX-1'])->assertOk();
+        $this->send('agent', 'GET', 'wallet')->assertJsonPath('data.reservedMinor', 500);
+        $this->decideIssue('receive_return', 9, 'BOX-1')->assertRedirect();
+        $this->send('agent', 'GET', 'wallet')->assertJsonPath('data.reservedMinor', 0)
+            ->assertJsonPath('data.availableMinor', 600)->assertJsonPath('data.pendingCommissionMinor', 0);
+        $this->assertDatabaseCount('operator_entries', 1);
+    }
+
+    public function test_incident_dispute_requires_a_new_presentation(): void
+    {
+        $this->acceptedJob();
+        $this->action('agent', 'collect', 3)->assertOk();
+        $this->action('agent', 'release', 4)->assertOk();
+        $this->action('driver', 'receive', 5)->assertOk();
+        $this->action('driver', 'present', 6)->assertOk();
+        $this->reportIssue('driver', 'disputed_delivery', 7)->assertOk();
+        $this->send('customer', 'GET', 'dashboard')->assertJsonPath('data.awaitingConfirmation', []);
+        $this->withHeader('X-CSRF-Token', $this->csrf);
+        $this->send('customer', 'POST', "assignments/{$this->id}/confirm",
+            ['received'=>true, 'revision'=>8])->assertStatus(409);
+        $this->decideIssue('resume', 8)->assertRedirect();
+        $this->action('driver', 'present', 9)->assertOk();
+        $this->assertDatabaseMissing('mobile_dispatch_events', ['action'=>'confirm']);
+        $this->send('customer', 'GET', 'dashboard')->assertJsonPath('data.awaitingConfirmation.0.revision', 10);
+    }
+
     public function test_dispatch_to_customer_confirmation_and_receipts(): void
     {
         $this->send('agent', 'GET', 'dashboard')->assertOk()->assertJsonPath('data.offers', 1);

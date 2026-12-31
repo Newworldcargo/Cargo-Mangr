@@ -13,6 +13,7 @@ final class Workboard
     {
         $g = $operator->grant;
         $query = Dispatch::eligible()->join('mobile_assignments as a', 'a.active_shipment', '=', 'shipments.id')
+            ->leftJoin('mobile_delivery_incidents as incident', 'incident.open_assignment', '=', 'a.id')
             ->join('shipment_dispatch_entries as queue', 'queue.id', '=', 'a.dispatch_id')
             ->join('clients as c', 'c.id', '=', 'a.client_id')
             ->whereColumn('queue.shipment_id', 'shipments.id')
@@ -33,7 +34,7 @@ final class Workboard
             $query->where('shipments.captain_id', $g->profile_id)->where('a.state', '!=', 'agent_offer');
         }
         return $query->select('shipments.id', 'shipments.status_id', 'shipments.code', 'shipments.barcode',
-            'shipments.client_address', 'shipments.reciver_address', 'a.id as assignment', 'a.state', 'a.revision as version', 'a.position', 'a.expires_at');
+            'shipments.client_address', 'shipments.reciver_address', 'a.id as assignment', 'a.state', 'a.revision as version', 'a.position', 'a.expires_at', 'incident.status as incident_status');
     }
 
     private function events(Operator $operator)
@@ -107,9 +108,11 @@ final class Workboard
                 'kind' => $driver ? 'delivery' : 'collection', 'address' => $destination,
                 'navigationVerified' => false,
             ] : null,
-            'custodian' => match ($s->state) {
-                'collected', 'handover' => 'agent', 'in_transit', 'awaiting_customer' => 'driver', default => null,
-            },
+            'custodian' => Dispatch::custodian($s->state),
+            'incidentStatus' => $s->incident_status,
+            'reportableIssues' => $s->incident_status ? [] : Dispatch::issues($s->state, $operator->grant->app),
+            'canTenderReturn' => $s->incident_status === 'return_authorized'
+                && Dispatch::custodian($s->state) === $operator->grant->app,
         ];
     }
 }

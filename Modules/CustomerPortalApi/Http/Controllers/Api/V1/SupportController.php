@@ -3,9 +3,12 @@
 namespace Modules\CustomerPortalApi\Http\Controllers\Api\V1;
 
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Modules\CustomerPortalApi\Http\Resources\SupportCaseResource;
 use Modules\CustomerPortalApi\Models\PortalFile;
+use Modules\CustomerPortalApi\Http\Resources\ShipmentResource;
+use Modules\Cargo\Entities\Shipment;
 use Modules\Cargo\Entities\Support as SupportCase;
 
 class SupportController extends PortalController
@@ -29,7 +32,7 @@ class SupportController extends PortalController
             'category' => ['required', 'string', 'max:80'],
             'subject' => ['required', 'string', 'max:255'],
             'detail' => ['required', 'string', 'max:10000'],
-            'shipmentNumber' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'shipmentNumber' => ['required_if:category,local-delivery', 'nullable', 'string', 'max:255'],
             'attachmentFileId' => ['sometimes', 'nullable', 'uuid'],
         ]);
 
@@ -53,8 +56,36 @@ class SupportController extends PortalController
             }
         }
 
+        if ($request->input('category') === 'local-delivery') {
+            return DB::transaction(function () use ($request, $user, $attachmentFileId) {
+                $owned = Shipment::where('client_id', $this->customerContext->requireClient()->id)
+                    ->where('code', $request->input('shipmentNumber'))->limit(2)->lockForUpdate()->get();
+                if ($owned->count() !== 1 || (string) $owned->first()->code !== $request->input('shipmentNumber')
+                    || (new ShipmentResource($owned->first()))->resolve($request)['service'] !== 'local') {
+                    return $this->problem($request, 'NOT_FOUND', 'Local shipment not found.', 404);
+                }
+                // The shipment lock serializes retries even when no case exists yet.
+                $matches = SupportCase::where('user_id', $user->id)->where('category', 'local-delivery')
+                    ->where('shipment_number', $request->input('shipmentNumber'))->whereIn('status', ['open', 'in_progress'])
+                    ->where('subject', $request->input('subject'))->where('message', $request->input('detail'))
+                    ->lockForUpdate()->get();
+                foreach ($matches as $case) {
+                    if ($case->subject === $request->input('subject') && $case->message === $request->input('detail')
+                        && ($case->attachments[0] ?? null) === $attachmentFileId) {
+                        return $this->success($request, (new SupportCaseResource($case))->resolve($request));
+                    }
+                }
+                return $this->createCase($request, $user->id, $attachmentFileId);
+            }, 3);
+        }
+
+        return $this->createCase($request, $user->id, $attachmentFileId);
+    }
+
+    private function createCase(Request $request, $userId, $attachmentFileId)
+    {
         $case = new SupportCase();
-        $case->user_id = $user->id;
+        $case->user_id = $userId;
         $case->category = $request->input('category');
         $case->subject = $request->input('subject');
         $case->priority = 'normal';

@@ -12,6 +12,9 @@
             @foreach(['all' => 'All assignments', 'unassigned' => 'Unassigned', 'assigned' => 'Assigned'] as $value => $label)
                 <option value="{{ $value }}" @selected(request('assignment', 'all') === $value)>{{ $label }}</option>
             @endforeach
+            @if($mobileEnabled)
+                <option value="incidents" @selected(request('assignment') === 'incidents')>Open incidents</option>
+            @endif
         </select></div>
         <button class="btn btn-primary" type="submit"><i class="fas fa-search mr-1" aria-hidden="true"></i> Search</button>
         @if(request('search') || request('assignment', 'all') !== 'all')<a href="{{ fr_route('shipments.dispatch.index') }}" class="btn btn-outline-secondary">Clear</a>@endif
@@ -30,6 +33,9 @@
                     <td class="text-nowrap">{{ $entry->created_at->format('d M Y, H:i') }}</td>
                     <td>{{ $item->getStatus() }}
                         @if($state = $states->get($item->id))
+                            @if($state->review_by)
+                                <span class="badge badge-warning">{{ now()->gte($state->review_by) ? "Escalate" : "On hold" }}</span>
+                            @endif
                             @php($stage = \Modules\Cargo\Services\Mobile\Dispatch::expired($state) ? 'expired' : $state->state)
                             <div><span class="badge {{ in_array($stage,['declined','expired']) ? 'badge-warning' : 'badge-light' }}">Mobile · {{ ucfirst(str_replace('_',' ',$stage)) }}</span></div>
                         @endif

@@ -134,7 +134,9 @@ class ShipmentResource extends JsonResource
     {
         $status = $this->portalStatus()['status'];
         $actions = ['report_issue'];
-        if ($status === 'pending' && in_array((int) $this->status_id, [Shipment::SAVED_STATUS, Shipment::REQUESTED_STATUS], true)) {
+        if ($status === 'pending' && in_array((int) $this->status_id, [Shipment::SAVED_STATUS, Shipment::REQUESTED_STATUS], true)
+            && !$this->consignment_id && !$this->mission_id && !$this->paid
+            && !Transxn::where('shipment_id', $this->id)->where('status', '!=', Transxn::STATUS_VOIDED_DUPLICATE)->exists()) {
             $actions[] = 'cancel';
         }
         if ($status === 'delivered') {

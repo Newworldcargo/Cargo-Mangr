@@ -71,6 +71,21 @@ final class MobileOperationsController
         return $this->response($this->board->item($operator, $s));
     }
 
+    public function incident(Request $request, string $role, int $assignment): JsonResponse
+    {
+        return DB::transaction(function () use ($request, $role, $assignment) {
+            $operator = Operator::session($request, $role);
+            abort_unless($request->isJson() && !$request->query(), 415);
+            $input = $request->validate([
+                'revision' => 'required|integer|min:1|max:2147483647',
+                'action' => 'required|in:report,tender',
+                'issue' => 'required_if:action,report|prohibited_if:action,tender|string|max:24',
+                'reference' => 'required_if:action,tender|prohibited_if:action,report|string|max:80',
+            ]);
+            return $this->response(Workboard::receipt($this->dispatch->incident($operator, $assignment, $input)));
+        }, 3);
+    }
+
     public function act(Request $request, string $role, int $assignment): JsonResponse
     {
         return DB::transaction(function () use ($request, $role, $assignment) {
@@ -151,6 +166,7 @@ final class MobileOperationsController
             ->where('a.customer_id', $user->id)->where('s.client_id', $client->id)
             ->whereColumn('a.branch_id', 's.branch_id')->whereColumn('a.driver_id', 's.captain_id')
             ->whereColumn('a.shipment_revision', 's.revision')->where('s.status_id', Shipment::RECIVED_STATUS)
+            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mobile_delivery_incidents')->whereColumn('open_assignment', 'a.id'))
             ->where('a.state', 'awaiting_customer')->orderBy('a.id')->get(['a.id', 'a.revision', 's.code', 'a.shipment_id as shipmentId']);
         return $this->response([
             'pendingBookings' => OnlineBookingRequest::where('client_id', $client->id)->where('status', 'pending')->count(),

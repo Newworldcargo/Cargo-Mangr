@@ -3,6 +3,7 @@
 namespace Modules\CustomerPortalApi\Http\Controllers\Api\V1;
 
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Validator;
 use Modules\Cargo\Entities\Shipment;
@@ -55,21 +56,23 @@ class PickupController extends PortalController
 
     public function cancel(Request $request, $pickup)
     {
-        $model = PortalPickup::where('client_id', $this->customerContext->requireClient()->id)->whereKey($pickup)->first();
-        if (!$model) {
-            return $this->problem($request, 'NOT_FOUND', 'Pickup not found.', 404);
-        }
-        if ($this->revisionConflict($request, $model)) {
-            return $this->problem($request, 'REVISION_CONFLICT', 'The pickup has changed since it was loaded.', 409);
-        }
-        if (!in_array($model->status, ['requested', 'scheduled'], true)) {
-            return $this->problem($request, 'INVALID_STATE_TRANSITION', 'This pickup can no longer be cancelled.', 409);
-        }
-        $model->status = 'cancelled';
-        $model->revision = ((int) ($model->revision ?: 1)) + 1;
-        $model->save();
+        return DB::transaction(function () use ($request, $pickup) {
+            $model = PortalPickup::where('client_id', $this->customerContext->requireClient()->id)->whereKey($pickup)->lockForUpdate()->first();
+            if (!$model) {
+                return $this->problem($request, 'NOT_FOUND', 'Pickup not found.', 404);
+            }
+            if ($this->revisionConflict($request, $model)) {
+                return $this->problem($request, 'REVISION_CONFLICT', 'The pickup has changed since it was loaded.', 409);
+            }
+            if (!in_array($model->status, ['requested', 'scheduled'], true)) {
+                return $this->problem($request, 'INVALID_STATE_TRANSITION', 'This pickup can no longer be cancelled.', 409);
+            }
+            $model->status = 'cancelled';
+            $model->revision = ((int) ($model->revision ?: 1)) + 1;
+            $model->save();
 
-        return $this->success($request, (new PickupResource($model->fresh()))->resolve($request));
+            return $this->success($request, (new PickupResource($model->fresh()))->resolve($request));
+        }, 3);
     }
 
     public function rescheduleByShipment(Request $request, $shipment)
@@ -104,11 +107,7 @@ class PickupController extends PortalController
             return $this->problem($request, 'NOT_FOUND', 'Pickup not found for this shipment.', 404);
         }
 
-        $model->status = 'cancelled';
-        $model->revision = ((int) ($model->revision ?: 1)) + 1;
-        $model->save();
-
-        return $this->success($request, (new PickupResource($model->fresh()))->resolve($request));
+        return $this->cancel($request, $model->id);
     }
 
     public function helpByShipment(Request $request, $shipment)

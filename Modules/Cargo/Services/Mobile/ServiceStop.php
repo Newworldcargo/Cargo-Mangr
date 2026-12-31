@@ -67,7 +67,7 @@ final class ServiceStop
     {
         $role = $operator->grant->app;
         $job = $this->board->active($operator)->where('a.id', $assignment)->lockForUpdate()->firstOrFail();
-        abort_unless($job->state === self::state($role) && $job->version == $revision, 409);
+        abort_unless(!$job->incident_status && $job->state === self::state($role) && $job->version == $revision, 409);
         $current = $this->status($operator);
         abort_if($current['busy'], 409, 'Finish the existing stop on the original device.');
         if ($current['currentStop']) {

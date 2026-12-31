@@ -25,6 +25,7 @@ final class LocationExchange
         abort_unless($this->gateway->enabled(), 503);
         abort_unless($request->isJson() && !$request->query(), 415);
         $job = DB::table('mobile_assignments')->whereNotNull('active_shipment')
+            ->whereNotIn('id', DB::table('mobile_delivery_incidents')->whereNotNull('open_assignment')->select('open_assignment'))
             ->whereIn('state', ['assigned', 'in_transit'])->find($id);
         abort_unless($job, 404);
         return $job;

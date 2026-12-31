@@ -27,7 +27,7 @@ Customer checks the latest attempt when reopening a bill and requires a matching
 
 Each operator adapter now imports `delivery-exceptions.js` alongside `dispatch.js`. Include both files in the private replay directory. After a lost action response, read `GET /api/v1/mobile/{role}/activity?after=0` using the original role session. Continue with the returned cursor. Confirm the original action only when the assignment ID, next revision, actor, action, expected state and nonempty receipt match. A later assignment for the same shipment cannot prove an earlier action.
 
-The current operator exception command prepares a draft after reading the manifest. It cannot file an incident, authorize a replacement, move custody, confirm delivery or adjust a wallet. A disputed handoff must remain unconfirmed while dispatch investigates. Customer support and returns are separate workflows. Their new Phase 5 adapters have not been verified by the Phase 4 rehearsal.
+The current operator exception command prepares a draft after reading the manifest. See the [Phase 5 backend contract](mobile-phase-5.md) for the separate submission and return steps. It cannot file an incident, authorize a replacement, move custody, confirm delivery or adjust a wallet. A disputed handoff must remain unconfirmed while dispatch investigates. Customer support and returns are separate workflows. Their new Phase 5 adapters have not been verified by the Phase 4 rehearsal.
 
 ## Repeat for each mobile-facing backend change
 

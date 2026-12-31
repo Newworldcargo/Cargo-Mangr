@@ -64,12 +64,15 @@
         <div class="alert alert-info">Assign a driver in Dispatch to send an offer.</div>
     @endif
     @if($job)
+        @if($incident)
+            @include('cargo::adminLte.pages.dispatch.incident')
+        @endif
         <div class="card"><div class="card-body p-4">
             <h4 class="h5">Assignment #{{ $job->id }} · Activity</h4>
             @if($active && $job->expires_at)
                 <p>Offer expires {{ $job->expires_at }} ({{ config('app.timezone') }}).</p>
             @elseif(!$active && $job->state !== 'delivered')
-                <p class="alert alert-warning">The previous offer ended. Check both operators before sending a new offer.</p>
+                <p class="alert alert-warning">The previous assignment ended. Check both operators before sending a new offer.</p>
             @elseif($active && !$cleared)
                 <p class="alert alert-warning">Payment needs review. Contact Finance and confirm custody before taking further action.</p>
             @endif

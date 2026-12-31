@@ -20,6 +20,7 @@ Route::prefix('v1/mobile')->middleware('throttle:90,1,mobile-operations')->group
         Route::get('activity', 'Api\MobileOperationsController@activity');
         Route::get('assignments', 'Api\MobileOperationsController@assignments');
         Route::post('assignments/{assignment}/scan', 'Api\MobileOperationsController@scan');
+        Route::post('assignments/{assignment}/incidents', 'Api\MobileOperationsController@incident');
         Route::post('assignments/{assignment}/actions', 'Api\MobileOperationsController@act');
     });
 });

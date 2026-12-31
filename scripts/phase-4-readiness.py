@@ -7,6 +7,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 STAGE = Path('/srv/nwc-staging/app')
 SCOPE = [
+    'Modules/Cargo/Resources/views/adminLte/pages/dispatch', 'config/mobile_operations.php',
+    'database/migrations/2026_12_31_000004_mobile_delivery_incidents.php',
     'Modules/Cargo/Services/Mobile', 'Modules/Cargo/Http/Controllers/DispatchController.php',
     'Modules/Cargo/Services/ShipmentDispatchService.php', 'Modules/CustomerPortalApi',
     'app/Http/Controllers/Api/MobileOperationsController.php',
@@ -47,6 +49,8 @@ foreach ([
     ['POST', 'mobile/customer/assignments/1/confirm', 'confirm'],
     ['GET', 'mobile/agent/wallet', 'show'],
     ['POST', 'mobile/driver/assignments/1/actions', 'act'],
+    ['POST', 'mobile/driver/assignments/1/incidents', 'incident'],
+    ['POST', 'mobile/agent/assignments/1/incidents', 'incident'],
     ['GET', 'payments/invoices/1/checkout', 'checkout'],
     ['POST', 'payments/lipila/webhook', Modules\CustomerPortalApi\Http\Controllers\Api\V1\LipilaWebhookController::class],
 ] as [$verb, $uri, $action]) {

@@ -15,6 +15,8 @@ use Modules\CustomerPortalApi\Services\Portal\StagingOtp;
 
 final class Dispatch
 {
+    use HandlesDeliveryIncidents;
+
     // One directed offer per shipment. Both operators commit before custody begins.
     private const STEPS = [
         'agent_offer' => ['agent', ['accept' => 'driver_offer', 'decline' => 'declined']],
@@ -28,6 +30,7 @@ final class Dispatch
 
     public static function actions(object $job, string $role): array
     {
+        if (isset($job->incident_status)) return [];
         [$actor, $steps] = self::STEPS[$job->state] ?? [null, []];
         return $actor === $role ? array_keys($steps) : [];
     }
@@ -100,9 +103,9 @@ final class Dispatch
     }
 
     /** Recheck the live dispatch and both authorizations before a custody change. */
-    private function lockShipment(object $job): Shipment
+    private function lockShipment(object $job, bool $requireTeam = true): Shipment
     {
-        foreach (['agent', 'driver'] as $role) {
+        foreach ($requireTeam ? ['agent', 'driver'] : [] as $role) {
             $id = $job->{$role.'_grant'};
             $event = DB::table('mobile_access_events')->find($id);
             abort_unless($event && Operator::current($event->user_id, $role)->grant->id == $id, 409);
@@ -142,6 +145,8 @@ final class Dispatch
         abort_unless($job->active_shipment && !self::expired($job) && $job->revision == $input['revision']
             && in_array($action, self::actions($job, $role), true), 409, 'Refresh the assignment.');
 
+        abort_if(DB::table('mobile_delivery_incidents')->where('open_assignment', $id)->lockForUpdate()->first(),
+            409, 'Dispatch review in progress.');
         $s = $this->lockShipment($job);
         if ($action === 'accept' || $action === 'collect') {
             abort_unless(LocalDeliveryBill::cleared($s),409,'Dispatch must verify payment before collection.');
@@ -203,7 +208,7 @@ final class Dispatch
         DB::table('mobile_assignments')->where('id', $job->id)->update([
             'revision' => $revision, 'state' => $state, 'expires_at' => $expiry, 'updated_at' => now(),
             'shipment_revision' => $job->shipment_revision,
-            'active_shipment' => in_array($state, ['expired', 'declined', 'delivered'], true) ? null : $job->shipment_id,
+            'active_shipment' => in_array($state, ['expired', 'declined', 'delivered', 'released', 'returned'], true) ? null : $job->shipment_id,
         ]);
         $id = DB::table('mobile_dispatch_events')->insertGetId([
             'assignment_id' => $job->id, 'revision' => $revision, 'actor' => $actor, 'user_id' => $user,
