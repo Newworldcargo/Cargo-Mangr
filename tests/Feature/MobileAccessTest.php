@@ -409,4 +409,42 @@ class MobileAccessTest extends TestCase
         $this->user->update(['password'=>bcrypt('replacement')]);
         $this->getJson('/api/v1/mobile/agent/auth/me', ['Authorization'=>'Bearer '.$token])->assertUnauthorized();
     }
+
+    public function test_production_operator_reads_require_fresh_grants_and_cannot_post(): void
+    {
+        $this->app['env'] = 'production';
+        config(['app.debug'=>false, 'app.url'=>'https://admin.example.test',
+            'mobile_release.origin'=>'https://admin.example.test', 'cache.default'=>'file',
+            'mobile_release.access_admin'=>true, 'mobile_release.operator_sessions'=>true,
+            'mobile_release.operator_reads'=>false]);
+        foreach (['mobile_activity_reads','mobile_dispatch_events','mobile_assignments','mobile_availability'] as $table) {
+            \Illuminate\Support\Facades\Schema::drop($table);
+        }
+        $migration = require database_path('migrations/2026_12_31_000012_operator_read_schema.php');
+        $migration->up();
+        $migration->up();
+        $access = app(MobileAccess::class);
+        foreach (['agent','driver'] as $role) {
+            $access->decide($this->admin, $this->user->id, $role, $this->input());
+            $token = $this->login($role)->assertOk()->json('data.access_token');
+            $headers = ['Authorization'=>'Bearer '.$token];
+            $prefix = '/api/v1/mobile/'.$role.'/';
+            $this->getJson($prefix.'dashboard', $headers)->assertNotFound();
+            config(['mobile_release.operator_reads'=>true]);
+            $this->getJson($prefix.'dashboard', $headers)->assertOk()->assertJsonPath('data.role', $role);
+            $this->getJson($prefix.'assignments', $headers)->assertOk()->assertJsonCount(0, 'data.items');
+            $this->getJson($prefix.'activity', $headers)->assertOk()->assertJsonCount(0, 'data.events');
+            $this->getJson($prefix.'wallet', $headers)->assertOk()->assertJsonPath('data.purchasesEnabled',false);
+            $other = $role === 'driver' ? 'agent' : 'driver';
+            $this->getJson('/api/v1/mobile/'.$other.'/dashboard', $headers)->assertUnauthorized();
+            $this->putJson($prefix.'availability', ['available'=>true,'revision'=>0], $headers)->assertNotFound();
+            $this->postJson($prefix.'matching/check-in', [], $headers)->assertNotFound();
+            $access->decide($this->admin, $this->user->id, $role,
+                ['action'=>'revoke','version'=>$access->latest($this->user->id,$role)->id] + $this->input());
+            $this->getJson($prefix.'dashboard', $headers)->assertForbidden();
+            config(['mobile_release.operator_reads'=>false]);
+        }
+        $this->assertDatabaseCount('mobile_availability',0);
+        $this->assertDatabaseCount('operator_entries',0);
+    }
 }

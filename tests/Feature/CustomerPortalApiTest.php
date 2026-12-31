@@ -879,6 +879,7 @@ class CustomerPortalApiTest extends TestCase
     public function test_google_distance_is_server_owned_and_bound_to_the_booking(): void
     {
         [$user] = $this->createCustomer('route@example.test');
+        ShipmentSetting::create(['key'=>'mobile_pricing_currency','value'=>'ZMW']);
         $this->createBranch();
         ShipmentSetting::create(['key'=>'mobile_pricing_local_advance_enabled','value'=>'1']);
         $file = tempnam(sys_get_temp_dir(),'routing-');
@@ -901,6 +902,8 @@ class CustomerPortalApiTest extends TestCase
             $post('bookings/quote',['pickup'=>['latitude'=>0,'longitude'=>0]]+$request)->assertStatus(422);
             Http::assertNothingSent();
             $quote = $post('bookings/quote',$request)->assertCreated()->assertJsonPath('data.total',112.5)
+                ->assertJsonPath('data.currency','ZMW')->assertJsonPath('data.quotePayload.currency','ZMW')
+                ->assertJsonPath('data.formattedTotal','K 112.50')
                 ->assertJsonPath('data.distanceKm',8.25)->assertJsonPath('data.distanceSource','google_routes')
                 ->assertJsonPath('data.estimatedDurationMinutes',21)->json('data');
             Http::assertSent(fn ($r) => $r->url()==='https://routes.googleapis.com/directions/v2:computeRoutes'
@@ -914,6 +917,8 @@ class CustomerPortalApiTest extends TestCase
                 $id = $post('shipment-drafts',compact('payload'))->assertCreated()->json('data.id');
                 return $post("shipment-drafts/$id/submit");
             };
+            $submit(array_replace_recursive($payload,['pricing'=>['quotePayload'=>['currency'=>'USD']]]))
+                ->assertStatus(422)->assertJsonPath('error.code','QUOTE_REQUIRED');
             $submit(array_replace_recursive($payload,['form'=>['destinationLatitude'=>-15.415]]))
                 ->assertStatus(422)->assertJsonPath('error.code','QUOTE_REQUIRED');
             $submit(array_replace_recursive($payload,['cargoRows'=>[['quantity'=>5]]]))->assertStatus(422);

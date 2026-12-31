@@ -107,3 +107,14 @@ if (\App\Support\MobileRelease::sessions()) {
         Route::post('logout', 'Api\MobileStagingController@logout');
     });
 }
+
+// Production read pilot. Keep the staging route set and all mutations separate.
+if (\App\Support\MobileRelease::operatorReads()) {
+    Route::prefix('v1/mobile/{role}')->where(['role'=>'agent|driver'])
+        ->middleware('throttle:90,1,mobile-operations')->group(function () {
+            Route::get('dashboard', 'Api\MobileOperationsController@dashboard');
+            Route::get('assignments', 'Api\MobileOperationsController@assignments');
+            Route::get('activity', 'Api\MobileOperationsController@activity');
+            Route::get('wallet', 'Api\OperatorWalletController@show');
+        });
+}

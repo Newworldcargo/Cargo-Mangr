@@ -122,7 +122,7 @@ final class Workboard
         $destination = $driver ? $s->reciver_address : $s->client_address;
         return [
             'id' => (int) $s->assignment, 'revision' => (int) $s->version, 'state' => $s->state,
-            'actions' => Dispatch::actions($s, $operator->grant->app),
+            'actions' => app()->environment('production') ? [] : Dispatch::actions($s, $operator->grant->app),
             'floatQuote' => $accepted ? null : ($quotes[$s->id] ?? null),
             'expiresAt' => $s->expires_at ? Carbon::parse($s->expires_at)->toIso8601String() : null,
             'shipmentId' => (int) $s->id, 'status_id' => (int) $s->status_id,

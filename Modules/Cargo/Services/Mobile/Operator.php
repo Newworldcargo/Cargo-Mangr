@@ -3,6 +3,8 @@
 namespace Modules\Cargo\Services\Mobile;
 
 use App\Models\User;
+use App\Support\MobileRelease;
+use Modules\Users\Services\OperatorSessions;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Modules\CustomerPortalApi\Services\Portal\StagingDeviceGrant;
@@ -17,10 +19,17 @@ final class Operator
 
     public static function session(Request $request, string $role): self
     {
-        abort_unless(StagingDeviceGrant::enabled(), 404);
-        $device = StagingDeviceGrant::lookup($role, (string) $request->bearerToken(), DB::transactionLevel() > 0);
+        if (app()->environment('production')) {
+            abort_unless(MobileRelease::operatorReads() && $request->isMethod('GET')
+                && in_array($request->path(), array_map(fn ($path) => "api/v1/mobile/$role/$path",
+                    ['dashboard','assignments','activity','wallet']), true), 404);
+            $device = OperatorSessions::lookup($role, (string) $request->bearerToken());
+        } else {
+            abort_unless(StagingDeviceGrant::enabled(), 404);
+            $device = StagingDeviceGrant::lookup($role, (string) $request->bearerToken(), DB::transactionLevel() > 0);
+        }
         abort_unless($device && (int) $device->access_version > 0, 401);
-        $operator = self::current($device->user_id, $role);
+        $operator = self::resolveGrant($device->user_id, $role);
         abort_unless((int) $operator->grant->id === (int) $device->access_version
             && StagingDeviceGrant::matches($device, $operator->user), 401);
         return new self($operator->user, $operator->grant, $device->device_hash);
@@ -29,6 +38,11 @@ final class Operator
     public static function current(int $id, string $role): self
     {
         abort_unless(StagingDeviceGrant::enabled() && in_array($role, ['agent', 'driver'], true), 404);
+        return self::resolveGrant($id, $role);
+    }
+
+    private static function resolveGrant(int $id, string $role): self
+    {
         $user = User::whereKey($id)->when(DB::transactionLevel() > 0, fn ($q) => $q->lockForUpdate())->first();
         $access = app(MobileAccess::class);
         $version = $access->version($user, $role);

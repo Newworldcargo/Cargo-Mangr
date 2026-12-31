@@ -26,4 +26,10 @@ final class MobileRelease
         return app()->environment('staging', 'testing')
             || (self::production('access_admin') && self::production('operator_sessions'));
     }
+
+    public static function operatorReads(): bool
+    {
+        return self::sessions() && self::production('operator_reads')
+            && !in_array(config('cache.default'), ['null','array'], true);
+    }
 }
