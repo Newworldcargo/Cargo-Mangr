@@ -6,7 +6,7 @@ use InvalidArgumentException;
 
 class MobileBookingQuoteCalculator
 {
-    public function calculate(array $request, array $rates): array
+    public function calculate(array $request, array $rates, ?array $road = null): array
     {
         $service = (string) ($request['service'] ?? '');
         if ($service === 'import' && isset($request['receivingHub'])) {
@@ -14,7 +14,7 @@ class MobileBookingQuoteCalculator
         }
         $pickup = (array) ($request['pickup'] ?? []);
         $destination = (array) ($request['destination'] ?? []);
-        $distanceKm = $this->distanceKm($pickup, $destination);
+        $distanceKm = $road ? $road['meters'] / 1000 : $this->distanceKm($pickup, $destination);
         $cargo = (array) ($request['cargo'] ?? []);
         $weightKg = max(0, (float) ($cargo['totalWeight'] ?? 0));
 
@@ -73,7 +73,9 @@ class MobileBookingQuoteCalculator
         return [
             'total' => $total,
             'distanceKm' => $distanceKm,
-            'estimatedDurationMinutes' => $distanceKm > 0 ? max(15, (int) round($distanceKm * (float) ($serviceRates['minutes_per_km'] ?? 4))) : null,
+            'distanceSource' => $road ? 'google_routes' : 'straight_line',
+            'estimatedDurationMinutes' => $road ? (int) ceil($road['seconds'] / 60)
+                : ($distanceKm > 0 ? max(15, (int) round($distanceKm * (float) ($serviceRates['minutes_per_km'] ?? 4))) : null),
             'pricingStatus' => 'priced',
             'breakdown' => $breakdown,
         ];

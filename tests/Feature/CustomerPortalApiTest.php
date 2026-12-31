@@ -833,6 +833,63 @@ class CustomerPortalApiTest extends TestCase
         ]);
     }
 
+    public function test_google_distance_is_server_owned_and_bound_to_the_booking(): void
+    {
+        [$user] = $this->createCustomer('route@example.test');
+        $this->createBranch();
+        ShipmentSetting::create(['key'=>'mobile_pricing_local_advance_enabled','value'=>'1']);
+        $file = tempnam(sys_get_temp_dir(),'routing-');
+        file_put_contents($file,str_repeat('x',32));
+        config(['nwc_routes.provider'=>'google','nwc_routes.key_file'=>$file,'nwc_routes.socket'=>'',
+            'customerportalapi.booking_pricing.services.local.base_fee'=>55,
+            'customerportalapi.booking_pricing.services.local.per_km'=>6,
+            'customerportalapi.booking_pricing.services.local.per_kg'=>2]);
+        $post = fn ($url,$body=[]) => $this->actingAs($user,'web')->withSession(['_token'=>'csrf'])
+            ->withHeader('X-CSRF-Token','csrf')->postJson('/api/v1/'.$url,$body);
+        $items = [['name'=>'Box','quantity'=>2,'weight'=>2]];
+        $request = ['service'=>'local','bookingType'=>'local_delivery','distanceKm'=>0.1,
+            'pickup'=>['latitude'=>-15.3665,'longitude'=>28.3206],
+            'destination'=>['latitude'=>-15.4162,'longitude'=>28.3074],
+            'cargo'=>['items'=>$items,'totalWeight'=>4,'fragile'=>false]];
+        Http::fakeSequence()->push(['routes'=>[['distanceMeters'=>8250,'duration'=>'1201s']]])
+            ->push(['error'=>['message'=>'sensitive upstream message']],503)->push(['routes'=>[]]);
+        try {
+            $post('bookings/quote',['cargo'=>['totalWeight'=>1]+$request['cargo']]+$request)->assertStatus(422);
+            $post('bookings/quote',['pickup'=>['latitude'=>0,'longitude'=>0]]+$request)->assertStatus(422);
+            Http::assertNothingSent();
+            $quote = $post('bookings/quote',$request)->assertCreated()->assertJsonPath('data.total',112.5)
+                ->assertJsonPath('data.distanceKm',8.25)->assertJsonPath('data.distanceSource','google_routes')
+                ->assertJsonPath('data.estimatedDurationMinutes',21)->json('data');
+            Http::assertSent(fn ($r) => $r->url()==='https://routes.googleapis.com/directions/v2:computeRoutes'
+                && $r->hasHeader('X-Goog-Api-Key',str_repeat('x',32)) && !isset($r['cargo'])
+                && $r['origin']['location']['latLng']===$request['pickup']);
+            $payload = ['service'=>'local','form'=>['pickup'=>'Roma','destination'=>'CBD','recipient'=>'Recipient','phone'=>'260970000000',
+                'pickupLatitude'=>-15.3665,'pickupLongitude'=>28.3206,'destinationLatitude'=>-15.4162,'destinationLongitude'=>28.3074,
+                'distanceKm'=>0.1], 'cargoRows'=>$items,'pricing'=>['request'=>$request,'quoteSource'=>'server',
+                    'quotePayload'=>$quote['quotePayload'],'quoteSignature'=>$quote['quoteSignature']]];
+            $submit = function ($payload) use ($post) {
+                $id = $post('shipment-drafts',compact('payload'))->assertCreated()->json('data.id');
+                return $post("shipment-drafts/$id/submit");
+            };
+            $submit(array_replace_recursive($payload,['form'=>['destinationLatitude'=>-15.415]]))
+                ->assertStatus(422)->assertJsonPath('error.code','QUOTE_REQUIRED');
+            $submit(array_replace_recursive($payload,['cargoRows'=>[['quantity'=>5]]]))->assertStatus(422);
+            $submit($payload)->assertCreated();
+            $booking = OnlineBookingRequest::sole();
+            $this->assertSame(8.25,$booking->payload['form']['distanceKm']);
+            $this->assertEquals(4,$booking->total_weight);
+            Http::assertSentCount(1);
+            foreach ([503,200] as $_) {
+                $post('bookings/quote',$request)->assertStatus(503)->assertJsonPath('error.code','ROUTE_UNAVAILABLE')
+                    ->assertDontSee('sensitive upstream message');
+            }
+        } finally {
+            unlink($file);
+        }
+        $post('bookings/quote',$request)->assertStatus(503);
+        Http::assertSentCount(3);
+    }
+
     public function test_customer_draft_submit_creates_booking_before_staff_acceptance()
     {
         ShipmentSetting::create(['key' => 'mobile_pricing_local_advance_enabled', 'value' => '1']);

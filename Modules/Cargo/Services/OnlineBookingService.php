@@ -81,6 +81,12 @@ class OnlineBookingService
             $form = (array) ($payload['form'] ?? []);
             $service = $this->normaliseService((string) ($payload['service'] ?? 'custom'));
             $weight = collect($cargoRows)->sum(fn ($row) => (float) ($row['weight'] ?? 0));
+            if ($service === 'local' && $quote) {
+                $weight = max($weight, (float)($quote->snapshot['request']['cargo']['totalWeight'] ?? 0));
+                // Only expose the server price basis to downstream booking and dispatch views.
+                $payload['form']['distanceKm'] = $quote->snapshot['calculation']['distanceKm'] ?? null;
+                $payload['form']['distanceSource'] = $quote->snapshot['calculation']['distanceSource'] ?? null;
+            }
             $amount = $quote ? ((int) $quote->amount_minor / 100) : 0;
 
             $booking = OnlineBookingRequest::create([

@@ -4,7 +4,9 @@ namespace Modules\CustomerPortalApi\Http\Controllers\Api\V1;
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Facades\RateLimiter;
 use InvalidArgumentException;
+use Modules\CustomerPortalApi\Services\Pricing\{RoadRouting, RoadRoutingUnavailable};
 use Modules\Cargo\Entities\ShipmentSetting;
 use Modules\Cargo\Services\MobilePricingSettings;
 use Modules\Cargo\Services\UnsupportedMobilePricingRoute;
@@ -43,6 +45,7 @@ class MobileBookingQuoteController extends PortalController
             'onwardDelivery' => ['nullable', 'in:collection,local,intercity'],
             'onwardVehicleType' => ['nullable', 'in:scooter,small_van,cargo_van'],
             'fulfilment' => ['nullable', 'string', 'max:60'],
+            'scheduledAt' => ['nullable','string','max:80'],
             'schedule' => ['nullable', 'string', 'max:60'],
             'cargo' => ['required', 'array'],
             'cargo.items' => ['sometimes', 'array', 'max:100'],
@@ -70,12 +73,36 @@ class MobileBookingQuoteController extends PortalController
             ]);
         }
 
+        $client = $this->customerContext->requireClient();
+        $advance = $pricingSettings->advancePricingEnabled($input['service']);
         try {
-            $calculation = $pricingSettings->advancePricingEnabled($input['service'])
+            $road = null;
+            if ($advance && $input['service'] === 'local') {
+                $items = $input['cargo']['items'] ?? [];
+                $weights = Validator::make(['items'=>$items], [
+                    'items.*'=>'array','items.*.quantity'=>'sometimes|integer|between:1,100000',
+                    'items.*.weight'=>'nullable|numeric|between:0,100000',
+                ]);
+                if ($weights->fails()) return $this->problem($request,'VALIDATION_FAILED','Check cargo weights and quantities.',422);
+                $kg = collect($items)->sum(fn ($row) => ($row['quantity'] ?? 1)*($row['weight'] ?? 0));
+                if ($kg > 0 && abs($kg-($input['cargo']['totalWeight'] ?? 0)) > 0.000001) {
+                    return $this->problem($request,'VALIDATION_FAILED','Check the total cargo weight.',422);
+                }
+                $routing = app(RoadRouting::class);
+                if ($routing->enabled()) {
+                    if (RateLimiter::hit('road-quote:'.$client->id,60) > 10) {
+                        return $this->problem($request,'TOO_MANY_QUOTES','Please wait a minute before requesting another route.',429,[],true);
+                    }
+                    $road = $routing->local($input['pickup'],$input['destination']);
+                }
+            }
+            $calculation = $advance
                 ? (app(\Modules\CustomerPortalApi\Services\Pricing\ImportTariffQuote::class)->calculate($input,$this->pricingRates())
-                    ?? $calculator->calculate($input, $pricingSettings->ratesFor($input,$this->pricingRates())))
+                    ?? $calculator->calculate($input, $pricingSettings->ratesFor($input,$this->pricingRates()), $road))
                 : ['total' => 0, 'distanceKm' => $input['distanceKm'] ?? null,
                     'estimatedDurationMinutes' => null, 'pricingStatus' => 'pending_operations_pricing', 'breakdown' => []];
+        } catch (RoadRoutingUnavailable $exception) {
+            return $this->problem($request,'ROUTE_UNAVAILABLE','We could not verify the road distance. Please try again.',503,[],true);
         } catch (UnsupportedMobilePricingRoute $exception) {
             return $this->problem($request, 'UNSUPPORTED_ROUTE', $exception->getMessage(), 422, [], false);
         } catch (InvalidArgumentException $exception) {
@@ -85,7 +112,6 @@ class MobileBookingQuoteController extends PortalController
                 'pricingStatus'=>'pending_operations_pricing','breakdown'=>[]];
         }
 
-        $client = $this->customerContext->requireClient();
         $currency = $calculation['currency'] ?? strtoupper((string) (ShipmentSetting::getVal('mobile_pricing_currency') ?: config('customerportalapi.booking_pricing.currency', 'ZMW')));
         if ($input['service']==='import' && $calculation['pricingStatus']==='pending_operations_pricing') {
             $hub=$input['receivingHub']??$input['destination'];
@@ -127,6 +153,7 @@ class MobileBookingQuoteController extends PortalController
             'formattedTotal' => $calculation['pricingStatus'] === 'pending_operations_pricing'
                 ? 'Price to be confirmed by our team' : $this->formattedTotal((float) $calculation['total'], $currency),
             'distanceKm' => $calculation['distanceKm'],
+            'distanceSource' => $calculation['distanceSource'] ?? null,
             'estimatedDurationMinutes' => $calculation['estimatedDurationMinutes'],
             'expiresAt' => $expiresAt->toIso8601String(),
             'quotePayload' => $quotePayload,

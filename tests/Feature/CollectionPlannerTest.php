@@ -104,6 +104,30 @@ class CollectionPlannerTest extends TestCase
         Http::assertSentCount(2);
     }
 
+    public function test_google_matrix_reorders_directed_times_and_rejects_missing_pairs(): void
+    {
+        $manifest = ['depot'=>['lat'=>-15.35,'lon'=>28.3],'visits'=>[['position'=>['lat'=>-15.38,'lon'=>28.29]]]];
+        $rows = [];
+        foreach ([[1,0,'239.5s'],[0,0,'0s'],[1,1,'0s'],[0,1,'300s']] as [$i,$j,$d]) {
+            $rows[] = ['originIndex'=>$i,'destinationIndex'=>$j,'duration'=>$d,'condition'=>'ROUTE_EXISTS','status'=>[]];
+        }
+        $file = $this->dir.'/test-key';
+        file_put_contents($file,str_repeat('x',32));
+        config(['nwc_routes.provider'=>'google','nwc_routes.key_file'=>$file,'nwc_routes.socket'=>'']);
+        Http::fakeSequence()->push($rows)->push(array_slice($rows,1))->push([$rows[1],...array_slice($rows,1)])
+            ->push([['condition'=>'ROUTE_NOT_FOUND']+$rows[0],...array_slice($rows,1)]);
+        try {
+            $planner = new CollectionPlanner;
+            $this->assertSame(['travel_s'=>[[0,300],[240,0]]],$planner->travelTimes($manifest));
+            foreach (range(1,3) as $_) {
+                try { $planner->travelTimes($manifest); $this->fail('Bad matrix accepted'); }
+                catch (\Modules\CustomerPortalApi\Services\Pricing\RoadRoutingUnavailable $e) {
+                    $this->assertSame('ROAD_ROUTING_UNAVAILABLE',$e->getMessage());
+                }
+            }
+        } finally { unlink($file); }
+    }
+
     public function test_staging_only_with_no_tenant_fallback(): void
     {
         Http::fake();

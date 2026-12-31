@@ -167,6 +167,22 @@ final class CollectionPlanner
         return ['version'=>$shift['version'], 'until'=>$shift['until']];
     }
 
+    /** Prepare once per approved plan. The caller retains the exact matrix for retries. */
+    public function travelTimes(array $manifest): array
+    {
+        if (isset($manifest['stops']) === isset($manifest['visits']) || isset($manifest['travel_s'])) {
+            throw new InvalidArgumentException('INVALID_MATRIX_REQUEST');
+        }
+        $stops = $manifest['stops'] ?? $manifest['visits'];
+        if (!is_array($stops) || !array_is_list($stops) || !$stops || count($stops) > 12) {
+            throw new InvalidArgumentException('INVALID_MATRIX_REQUEST');
+        }
+        $points = [self::pin($manifest['depot'] ?? [])];
+        foreach ($stops as $stop) $points[] = self::pin($stop['position'] ?? []);
+        $pins = array_map(fn ($p) => ['latitude'=>$p['lat'],'longitude'=>$p['lon']],$points);
+        return ['travel_s'=>app(\Modules\CustomerPortalApi\Services\Pricing\RoadRouting::class)->matrix($pins)];
+    }
+
     public function plan(array $round, string $key): array
     {
         // Never translate a customer address into a collection or use the Ntumai profile.

@@ -132,6 +132,9 @@ class DraftQuoteController extends PortalController
                     (int) $client->id,
                     $service
                 );
+                if ($service === 'local') {
+                    app(MobileBookingQuoteSigner::class)->validateLocalDraft($quote, $payload, $cargoRows);
+                }
                 if (($quote->assumptions['pricingStatus'] ?? '') !== 'priced') {
                     throw new \InvalidArgumentException('A priced quote is required.');
                 }
