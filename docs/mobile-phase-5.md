@@ -23,7 +23,7 @@ Parcel issues are `missing`, `damaged` and `return_to_branch`.
 
 ### Showing review progress in Agent and Driver
 
-The assignment list and scan response now include an optional `incidentReview` on each item. It is null without an open hold. Older builds can ignore it. The reviewed `manifestItem` mapper currently drops it. Preserve this object when adding a case number and deadline to the existing hold display.
+The assignment list and scan response now include an optional `incidentReview` on each item. It is null without an open hold. Older builds can ignore it. The reviewed Agent and Driver mappers keep the deadline and status flags but omit the case number. Retain the ID as well if displaying a support reference.
 
 ```json
 {"incidentStatus":"return_authorized","incidentReview":{"id":12,"reviewBy":"2026-12-31T14:30:00+00:00","overdue":true,"claimed":true}}

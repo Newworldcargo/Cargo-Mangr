@@ -32,16 +32,9 @@ def stage_sources(clients, paths, target):
 def main():
     clients = json.loads((ROOT / 'tests/mobile/clients.json').read_text(encoding='utf8'))
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--integration', action='store_true',
-                        help='Exercise the reviewed local integration adapters')
     for role in clients:
         parser.add_argument('--' + role, type=Path, default=ROOT.parent / ('staging-' + role))
     paths = vars(parser.parse_args())
-    integration = paths.pop('integration')
-    if integration:
-        overrides = json.loads((ROOT / 'tests/mobile/integration-adapters.json').read_text(encoding='utf8'))
-        for role, files in overrides.items():
-            clients[role]['files'].update(files)
     with tempfile.TemporaryDirectory(prefix='nwc-contracts-') as folder:
         target = Path(folder)
         stage_sources(clients, paths, target)
@@ -54,8 +47,7 @@ def main():
                    CACHE_DRIVER='array', SESSION_DRIVER='array')
         subprocess.run(['php', 'vendor/phpunit/phpunit/phpunit', '--filter', FILTER],
                        cwd=ROOT, env=env, check=True)
-        flags = ['--integration'] if integration else []
-        subprocess.run(['node', 'tests/mobile/adapters.cjs', str(target), str(fixture), *flags],
+        subprocess.run(['node', 'tests/mobile/adapters.cjs', str(target), str(fixture)],
                        cwd=ROOT, check=True)
 
 

@@ -8,9 +8,9 @@ All three use `feature/mobile-staging-api`. These revisions describe GitHub sour
 
 | App | Source reviewed | Tested with Laravel fixtures |
 | --- | --- | --- |
-| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/d2e6e9788c368142129f4a0d1e14f0e4ff3e2b00/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form, checkout, notifications and proof export | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove, inbox and read actions |
-| [Agent](https://github.com/Greenwebb/ncw-agents/tree/aa71a956acf8654429145476fbebc415ddbbfd1f/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
-| [Driver](https://github.com/Greenwebb/nwc-driver/tree/5b9ad5ef2e000843c0a22d6ddbbfd2826f7f3f90/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/2648cd934ca18af8a5611699665c14110ed61a81/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form, checkout, notifications and proof export | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove, inbox and read actions |
+| [Agent](https://github.com/Greenwebb/ncw-agents/tree/ca5dd552987d819627bc23bdb8457bd6511cb90d/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+| [Driver](https://github.com/Greenwebb/nwc-driver/tree/bfb23aa22c9b460df43a5838793e68e72f1b06c7/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
 
 ### Phase 12 interrupted delivery recovery
 
@@ -24,9 +24,9 @@ Run `python3 scripts/check-mobile-contracts.py --git` to read the three exact re
 
 Run `python3 scripts/replay-mobile-contracts.py` in a disposable checkout with Laravel dependencies, SQLite, the themes directory and Node 22.16 or newer. Use sibling directories named `staging-customer`, `staging-agent` and `staging-driver` or pass `--customer`, `--agent` and `--driver` paths. It verifies adapter hashes, uses an in-memory database, exports test responses into a temporary directory and runs the adapter replay. No device or remote API is needed.
 
-### Local screen integration
+### Staging screen integration
 
-Run `python3 scripts/replay-mobile-contracts.py --integration` with the three local integration branches. The separate hashes in `tests/mobile/integration-adapters.json` cover Customer account matching and the Operator review display fields. The default command checks the published staging adapters. Both modes require exact Customer confirmation and test interrupted actions without resending them.
+The default replay covers Customer account matching and the operator review display using the same staging revisions as the remote check.
 
 The native home screen keeps interrupted attempts visible even when the pending list is empty. A missing assignment receipt leaves the attempt unresolved. Clearing a reminder requires a separate decision and never submits a confirmation. Verify secure storage and the review dialog on a physical device before release.
 

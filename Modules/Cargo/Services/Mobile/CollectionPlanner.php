@@ -1,0 +1,161 @@
+<?php
+
+namespace Modules\Cargo\Services\Mobile;
+
+use Illuminate\Support\Facades\Http;
+use InvalidArgumentException;
+use RuntimeException;
+
+/** Server-side NWC collection drafts. The engine is the sole route optimizer. */
+final class CollectionPlanner
+{
+    private const HOST = 'http://127.0.0.1:9087';
+    private const ID = '/^[A-Za-z0-9_-]{1,96}$/D';
+    private array $credentials;
+
+    public function __construct(bool $rehearsal = false)
+    {
+        if (!app()->environment('staging') || !config('nwc_matching.enabled')) {
+            throw new RuntimeException('MATCHING_DISABLED');
+        }
+        $tenant = $rehearsal ? 'nwc_rehearsal' : 'nwc_stage';
+        $path = config('nwc_matching.credentials').'/'.$tenant.'.json';
+        $keys = is_readable($path) ? json_decode(file_get_contents($path), true) : null;
+        if (($keys['tenant'] ?? null) !== $tenant) throw new RuntimeException('MATCHING_NOT_CONFIGURED');
+        foreach (['planner', 'fleet', 'roster'] as $name) {
+            if (!is_string($keys[$name] ?? null) || !preg_match('/^[a-f0-9]{64}$/D', $keys[$name])) {
+                throw new RuntimeException('MATCHING_NOT_CONFIGURED');
+            }
+        }
+        $this->credentials = $keys;
+    }
+
+    private function request(string $principal, string $path, ?array $payload = null, ?string $key = null): array
+    {
+        $client = Http::acceptJson()->withOptions([
+            'allow_redirects'=>false, 'connect_timeout'=>0.35, 'timeout'=>3, 'proxy'=>'',
+        ]);
+        if ($path !== '/readyz') {
+            $client->withToken($this->credentials[$principal])
+                ->withHeaders(['X-Tenant'=>$this->credentials['tenant']]);
+        }
+        if ($payload !== null) {
+            if (!preg_match(self::ID, $key ?? '')) throw new InvalidArgumentException('INVALID_COMMAND_ID');
+            $json = json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+            if (strlen($json) > 16384) throw new InvalidArgumentException('BODY_LIMIT');
+            $client->withHeaders(['Idempotency-Key'=>$key])->withBody($json, 'application/json');
+        }
+        try {
+            $response = $payload === null ? $client->get(self::HOST.$path) : $client->post(self::HOST.$path);
+        } catch (\Throwable $e) {
+            throw new RuntimeException('MATCHING_UNAVAILABLE');
+        }
+        $data = $response->json();
+        if (!$response->successful()) {
+            $code = $data['code'] ?? null;
+            throw new RuntimeException(is_string($code) && preg_match('/^[A-Z_]{2,64}$/D', $code)
+                ? $code : 'MATCHING_HTTP_ERROR', $response->status());
+        }
+        if (!is_array($data)) throw new RuntimeException('INVALID_ENGINE_RESPONSE');
+        return $data;
+    }
+
+    public function ready(): array
+    {
+        if (($this->request('planner', '/readyz')['ready'] ?? false) !== true) {
+            throw new RuntimeException('MATCHING_NOT_READY');
+        }
+        return ['ready'=>true, 'tenant'=>$this->credentials['tenant']];
+    }
+
+    private static function fields(array $row, array $allowed): void
+    {
+        if (array_diff(array_keys($row), $allowed)) throw new InvalidArgumentException('UNEXPECTED_FIELD');
+    }
+
+    public function observe(array $trucks, string $key): array
+    {
+        if (!array_is_list($trucks) || !$trucks || count($trucks) > 32) throw new InvalidArgumentException('INVALID_FRAME');
+        foreach ($trucks as $truck) {
+            self::fields($truck, ['id','vehicle','position','observed_at','online','verified','capability','capacity_g','completed','jobs']);
+            self::fields($truck['position'] ?? [], ['lat','lon']);
+            if (($truck['capability'] ?? '') !== 'nwc_truck' || !is_bool($truck['verified'] ?? null)
+                || !is_bool($truck['online'] ?? null)) throw new InvalidArgumentException('INVALID_TRUCK');
+        }
+        $result = $this->request('fleet', '/v1/resources/bulk', $trucks, $key);
+        if (($result['accepted'] ?? null) !== count($trucks)) throw new RuntimeException('INVALID_ENGINE_RESPONSE');
+        return ['accepted'=>count($trucks)];
+    }
+
+    public function shift(array $shift, string $key): array
+    {
+        self::fields($shift, ['rider','vehicle','version','until','equipment','evidence_ref']);
+        self::fields($shift['equipment'] ?? [], ['volume_l','aperture_mm','helpers']);
+        if (!is_int($shift['version'] ?? null) || !array_key_exists('until', $shift)
+            || ($shift['until'] !== null && !is_array($shift['equipment'] ?? null))) {
+            throw new InvalidArgumentException('INVALID_SHIFT');
+        }
+        $result = $this->request('roster', '/v1/dispatch/shifts', $shift, $key);
+        if (($result['rider'] ?? null) !== ($shift['rider'] ?? '') || ($result['version'] ?? null) !== $shift['version'] + 1) {
+            throw new RuntimeException('INVALID_ENGINE_RESPONSE');
+        }
+        return ['version'=>$result['version'], 'until'=>$result['until']];
+    }
+
+    public function roster(string $driver): array
+    {
+        if (!preg_match(self::ID, $driver)) throw new InvalidArgumentException('INVALID_DRIVER');
+        $shift = $this->request('roster', '/v1/dispatch/shifts/'.$driver);
+        if (($shift['rider'] ?? null) !== $driver || !is_int($shift['version'] ?? null)) {
+            throw new RuntimeException('INVALID_ENGINE_RESPONSE');
+        }
+        return ['version'=>$shift['version'], 'until'=>$shift['until']];
+    }
+
+    public function plan(array $round, string $key): array
+    {
+        // Never translate a customer address into a collection or use the Ntumai profile.
+        if (array_diff(array_keys($round), ['office','depot','radius_m','start_at','return_by','travel_s','visits'])
+            || empty($round['visits']) || empty($round['travel_s'])) throw new InvalidArgumentException('INVALID_ROUND');
+        self::fields($round['depot'] ?? [], ['lat','lon']);
+        foreach ($round['visits'] as $visit) {
+            self::fields($visit, ['agent','position','ready_at','finish_by','service_s','release_ref','parcels']);
+            self::fields($visit['position'] ?? [], ['lat','lon']);
+            foreach ($visit['parcels'] ?? [] as $parcel) {
+                self::fields($parcel, ['ref','mass_g','volume_l','clearance_mm','helpers']);
+            }
+        }
+        $result = $this->request('planner', '/v1/routes', $round, $key);
+        if (($result['office'] ?? null) !== ($round['office'] ?? '') || ($result['state'] ?? '') !== 'draft') {
+            throw new RuntimeException('INVALID_ENGINE_RESPONSE');
+        }
+        if (empty($result['reason'])) {
+            $expected = array_column($round['visits'], 'agent');
+            $received = array_column($result['sequence'] ?? [], 'agent');
+            sort($expected);
+            sort($received);
+            if ($received !== $expected) throw new RuntimeException('INCOMPLETE_SEQUENCE');
+        }
+        return $this->summary($result);
+    }
+
+    public function route(string $id): array
+    {
+        if (!preg_match('/^[a-f0-9]{32}$/D', $id)) throw new InvalidArgumentException('INVALID_ROUTE_ID');
+        $result = $this->request('planner', '/v1/routes/'.$id);
+        if (($result['id'] ?? null) !== $id) throw new RuntimeException('INVALID_ENGINE_RESPONSE');
+        return $this->summary($result);
+    }
+
+    private function summary(array $route): array
+    {
+        if (!preg_match('/^[a-f0-9]{32}$/D', $route['id'] ?? '') || !is_int($route['version'] ?? null)
+            || !is_string($route['state'] ?? null) || $route['version'] < 1
+            || (empty($route['reason']) && (empty($route['driver']) || empty($route['vehicle'])
+                || empty($route['sequence']) || empty($route['return_at'])))) {
+            throw new RuntimeException('INVALID_ENGINE_RESPONSE');
+        }
+        // Never forward GPS, release authorities or raw parcel manifests to the console.
+        return array_intersect_key($route, array_flip(['id','version','office','state','reason','driver','vehicle','sequence','return_at']));
+    }
+}

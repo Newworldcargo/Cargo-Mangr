@@ -6,8 +6,6 @@ const vm = require('node:vm');
 const { createHash } = require('node:crypto');
 const { stripTypeScriptTypes } = require('node:module');
 const clients = require('./clients.json');
-const integration = process.argv[4] === '--integration';
-if (integration) for (const [role, files] of Object.entries(require('./integration-adapters.json'))) Object.assign(clients[role].files, files);
 const root = process.argv[2];
 const data = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
 
@@ -30,14 +28,10 @@ function testIncidentReview(role) {
   assert.equal(incidentReview.claimed, true);
   assert.equal(incidentReview.overdue, true);
   const parsed = manifestItem(role, item);
-  const baseline = manifestItem(role, legacy);
-  if (integration) {
-    assert.equal(parsed.incidentReview.claimed, true);
-    assert.equal(parsed.incidentReview.overdue, true);
-    assert.equal(parsed.incidentReview.reviewBy, incidentReview.reviewBy);
-    assert.equal(baseline.incidentReview, null);
-    assert.deepEqual({...parsed, incidentReview:null}, {...baseline});
-  } else assert.deepEqual(parsed, baseline);
+  assert.deepEqual({ ...parsed, incidentReview: null }, { ...manifestItem(role, legacy) });
+  assert.deepEqual({ ...parsed.incidentReview }, {
+    claimed: true, overdue: true, reviewBy: incidentReview.reviewBy,
+  });
   assert.equal(parsed.actions.length, 0);
   assert.equal(incidentEvent(role, parsed, 'tender'), role === 'agent');
   console.log('PASS', role, 'incident hold and return authorization with and without review progress');

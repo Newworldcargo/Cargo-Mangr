@@ -23,3 +23,26 @@ curl --fail http://127.0.0.1:9087/readyz
 Only loopback is bound. Never add a public reverse proxy. The service runs under a separate dynamic user and holds a single local bbolt writer. Private state and three daily backup slots live under /var/lib/nwc-staging-matching. Local copies do not cover host loss. Follow the [upstream maintenance runbook](https://github.com/Greenwebb/matching-engine/blob/b58702c4de47ed92b6208838d5493f7c4f42c68c/docs/RESILIENCE.md) before restoration or retention changes. Monitor disk usage, service restarts and memory. Admission settings are limits, not measured capacity.
 
 The systemd manager loads a private credential copy at startup. Rotate the matching client and principal files together and restart the service. Separate rehearsal and staging tenants use different keys. Neither can publish dispatches or change custody. To stop the pilot disable the Laravel integration first, then stop the unit. Preserve the state directory and credentials. Do not start a second writer.
+
+## Laravel operator interface
+
+On staging only, set NWC_MATCHING_ENABLED=true after installing the service. Laravel reads the matching tenant file from /etc/nwc-staging-matching. No keys belong in the repository or mobile builds. Use a trusted backend caller or the staging service account. The same operations are available on Modules/Cargo/Services/Mobile/CollectionPlanner.php.
+
+```sh
+php artisan nwc:matching ready
+php artisan nwc:matching observe --key="$frame_id" < verified-trucks.json
+php artisan nwc:matching shift --key="$approval_id" < approved-shift.json
+php artisan nwc:matching roster --id="$driver_id"
+php artisan nwc:matching plan --key="$round_id" < approved-round.json
+php artisan nwc:matching route --id="$route_id"
+```
+
+Use the [NWC request format](https://github.com/Greenwebb/matching-engine/blob/b58702c4de47ed92b6208838d5493f7c4f42c68c/NWC.md) and [shift schema](https://github.com/Greenwebb/matching-engine/blob/b58702c4de47ed92b6208838d5493f7c4f42c68c/DISPATCH.md). The operator supplies verified inputs. Never pipe a raw mobile request into a command.
+
+- Observe accepts a JSON array of 1–32 approved resources, 16 KiB maximum. Use opaque id and vehicle values, capability nwc_truck, verified and online booleans, capacity_g, consented position with lat and lon and observed_at in UTC. Send on authorized updates only. Stale observations cannot win. Stop sending when consent ends. Do not copy continuous customer or operator location history.
+- Shift requires rider, vehicle, version (zero initially), until, evidence_ref and approved equipment (volume_l, aperture_mm, helpers). Read the current roster version before updating. Set until to null to end a shift. Only use approved employees and equipment at the pilot facility.
+- Plan takes one office, depot, radius_m, start_at, return_by, travel_s and visits. Supply a validated directed travel matrix and authorized parcels held by each Agent. The engine chooses sequence, checks combined load and time windows, and selects an eligible truck. Exit 2 means a blocked draft. Exit 1 means a failed request. Neither is an assignment. A successful draft is advisory and does not reserve anything.
+- Use one stable opaque command ID per decision. On timeout, retry only the same payload and key. Never reuse a key with changed facts. On overload wait and back off. No automatic fallback dispatch. Refresh an observation using its actual timestamp. The engine rejects older frames.
+- Run python3 /path/to/deploy/matching/rehearse.py from the staging Laravel root to exercise a separate test tenant. The check creates isolated test observations, a shift and drafts, exercises replay, and closes the shift. No Laravel shipment, customer, payment or custody entry changes.
+
+Disable NWC_MATCHING_ENABLED and refresh cached configuration if used to stop new calls. The service retains the last recorded positions and route drafts in local storage and snapshots. Approve an appropriate data lifecycle before onboarding personal location data. Use a verified depot check-in for planning only with consent. The standing service is independent of the Laravel scheduler and does not poll phones.
