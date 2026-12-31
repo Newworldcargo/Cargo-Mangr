@@ -6,9 +6,15 @@ All three use `feature/mobile-staging-api`. These revisions describe GitHub sour
 
 | App | Source reviewed | Tested with Laravel fixtures |
 | --- | --- | --- |
-| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/678dd846739a2f3701feb97cfe0adb86fab7fe4a/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form, checkout, notifications and proof export | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove, inbox and read actions |
-| [Agent](https://github.com/Greenwebb/ncw-agents/tree/9bbcd2c34143c6b69e965a6079a1b9c51f4e6b44/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
-| [Driver](https://github.com/Greenwebb/nwc-driver/tree/4761938ffdaf565a9a8ffc1f9ae974c322de7f05/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/7d414d4ef6b8b6e2570d8ec51a416d47fe6187af/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form, checkout, notifications and proof export | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove, inbox and read actions |
+| [Agent](https://github.com/Greenwebb/ncw-agents/tree/d7ff2f65bb36ad02576cd64bb79b6a92f5766f43/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+| [Driver](https://github.com/Greenwebb/nwc-driver/tree/834664c423abb15fedf82207041c57a5925819c2/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+
+### Delivery conversations
+
+The three Phase 9 and 10 clients use the [assignment conversation API](mobile-conversations.md). The service supports sending, acknowledging displayed receipts and refreshing in the foreground. Use the assignment ID from the conversation list. Keep one watcher per active view and stop it on exit or account change. A refresh hint alone never marks messages read.
+
+The two conversation test suites in each app passed with simulated transports (21 tests per app). These checks are separate from the Laravel fixture replay below. Screen integration and physical-device verification remain open. On staging, send once and check for a single copy across all three roles. Read it on a second device using the same account and grant, then resume the first device. Confirm its count updates while other participants retain their own unread state. Revoke the grant during refresh and confirm the screen clears.
 
 ### Customer checkout
 
