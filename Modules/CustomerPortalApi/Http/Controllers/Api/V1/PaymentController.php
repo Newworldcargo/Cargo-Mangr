@@ -103,6 +103,10 @@ class PaymentController extends PortalController
             }
             $input = $request->all();
             $input['phone'] = $phone;
+            if ($request->hasHeader('Idempotency-Key') && $request->has('idempotencyKey')
+                && $request->header('Idempotency-Key') !== $request->input('idempotencyKey')) {
+                return $this->problem($request, 'VALIDATION_FAILED', 'Payment request identifiers must match.', 422);
+            }
             $input['idempotencyKey'] = $request->header('Idempotency-Key', $request->input('idempotencyKey'));
             $rules = ['idempotencyKey' => [$mobile ? 'required' : 'nullable', 'uuid']]
                 + LipilaGateway::collectionInputRules($request->input('method') === 'card' ? 'card' : 'mobile-money');
@@ -197,6 +201,16 @@ class PaymentController extends PortalController
             }
         }
         return $this->success($request, (new PortalPaymentIntentResource($model))->resolve($request));
+    }
+
+    public function requestIntent(Request $request, $invoice, $requestKey)
+    {
+        abort_unless(Str::isUuid($requestKey), 404);
+        $client = $this->customerContext->requireClient();
+        $model = app(LipilaPayments::class)->byRequest($client->id, $requestKey);
+        if (!$model || (string) $model->invoice_id !== $invoice) return $this->success($request, null);
+
+        return $this->showIntent($request, $model->intent_id);
     }
 
     public function latestIntent(Request $request, $invoice)

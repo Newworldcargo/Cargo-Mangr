@@ -8,9 +8,17 @@ All three use `feature/mobile-staging-api`. These revisions describe GitHub sour
 
 | App | Source reviewed | Tested with Laravel fixtures |
 | --- | --- | --- |
-| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/402474b1fe60b91a3499b961e1ed3c843688c95b/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form, checkout, notifications and proof export | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove, inbox and read actions |
-| [Agent](https://github.com/Greenwebb/ncw-agents/tree/f53670b53042e68d4010c54b74233e116f86373d/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
-| [Driver](https://github.com/Greenwebb/nwc-driver/tree/2d98d1562eec6129bf86bf5f8584fcf4d87d01cf/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/2122efaac2e0a861ca694bbf38f2d0542d429179/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form, checkout, notifications and proof export | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove, inbox and read actions |
+| [Agent](https://github.com/Greenwebb/ncw-agents/tree/a7eef944584a72c253bffde56a8729f3e4264d4d/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+| [Driver](https://github.com/Greenwebb/nwc-driver/tree/3da93d6bd1fc0fee04581d42e6ee632eae2e32a1/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+
+### Invoice recovery · 31 December 2026
+
+[Customer recovery contract](https://github.com/georgemunganga/new-world-cargo-mobile/blob/2122efaac2e0a861ca694bbf38f2d0542d429179/docs/nwc/payment-recovery.md). The latest Agent and Driver changes are documentation only. Customer stores the original UUID before POST and checks the same invoice after an interruption. Keep both the Idempotency-Key header and idempotencyKey body field identical when sending both. Existing single-key clients retain their original contract.
+
+Apply the portal_payment_request_aliases migration before switching code. GET /api/v1/payments/invoices/{invoice}/requests/{requestKey} accepts a UUID. On staging use a lowercase UUID without query parameters. The original key and subsequent keys deduplicated against an unresolved intent return the same owned intent. The server verifies current shipment ownership and can refresh provider status. It never submits a collection on GET. A missing association returns null. Stay pending and refer it to Finance, including older requests without an alias. Never retry collection automatically. Preserve the alias table on rollback. The latest-intent endpoint remains for older apps.
+
+The replay uses an in-memory marker and Laravel's processing response. Validate SecureStore, simultaneous submissions on MariaDB, interrupted mobile sessions, successful invoice reconciliation and both operator float flows before release. Local delivery quote acceptance also needs [ZMW client support](../deploy/routing/README.md).
 
 ### Customer transport review · 402474b1
 

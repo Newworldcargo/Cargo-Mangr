@@ -83,6 +83,7 @@ def render(source, address):
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/mobile/customer/dashboard$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/mobile/customer/assignments/[1-9][0-9]*/confirmation\?revision=[1-9][0-9]*$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/customer/assignments/[1-9][0-9]*/confirm$ $nwc_staging_customer_gate;'+'\n'
+             r'    ~^staging\.newworldcargo\.com:GET:/api/v1/payments/invoices/[1-9][0-9]*/requests/'+file_id+r'$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/payments/invoices/[1-9][0-9]*/(intent|checkout)(?:\?.*)?$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/payments/intents/[a-fA-F0-9-]+(?:\?.*)?$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/payments/lipila/webhook$ off;'+'\n'
@@ -312,6 +313,7 @@ def probe():
                for suffix,body in [('',None),('/start',{}),('/end',{})]]
     checks += [('mobile/'+role+'/assignments/1/location/reply',{},401) for role in ROLES]
     checks += [(path,None,401) for path in ('profile','shipments','bookings?per_page=50','invoices',
+              'payments/invoices/1/requests/'+file_id,
               'notifications','mobile/customer/dashboard','mobile/customer/assignments/1/confirmation?revision=7',
               'mobile/driver/deliveries/1')]
     checks += [('mobile/'+role+'/realtime/token',{},401) for role in ['customer','agent','driver']]

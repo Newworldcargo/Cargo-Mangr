@@ -718,6 +718,34 @@ class LipilaPaymentsTest extends TestCase
         Http::assertSent(fn ($request) => $request->method() === 'POST' && $request['accountNumber'] === '260972827372');
     }
 
+    public function test_invoice_request_keys_resolve_only_the_original_owned_collection(): void
+    {
+        $invoice = $this->invoice();
+        $this->pending();
+        $first = (string) \Illuminate\Support\Str::uuid();
+        $alias = (string) \Illuminate\Support\Str::uuid();
+        $input = ['method'=>'mobile-money', 'phone'=>'0972827372', 'invoiceId'=>$invoice->id];
+        $this->withoutMiddleware(\Modules\CustomerPortalApi\Http\Middleware\PortalCsrfMiddleware::class);
+        $post = '/api/v1/payments/intents';
+        $this->postJson($post, $input + ['idempotencyKey'=>$alias], ['Idempotency-Key'=>$first])->assertStatus(422);
+        foreach ([$first, $alias, $alias] as $key) {
+            $this->postJson($post, $input + ['idempotencyKey'=>$key], ['Idempotency-Key'=>$key])->assertCreated();
+        }
+        $this->assertCount(1, Http::recorded(fn ($request) => $request->method() === "POST"));
+        $intent = PortalPaymentIntent::sole();
+        $url = "/api/v1/payments/invoices/{$invoice->id}/requests/";
+        config(['lipila.secret_key'=>'']);
+        foreach ([$first, $alias] as $key) {
+            $this->getJson($url.$key)->assertOk()->assertJsonPath('data.id', $intent->intent_id);
+        }
+        $this->getJson($url.\Illuminate\Support\Str::uuid())->assertOk()->assertJsonPath('data', null);
+        $this->getJson($url.'bad')->assertNotFound();
+        $this->getJson('/api/v1/payments/invoices/99999/requests/'.$alias)->assertOk()->assertJsonPath('data', null);
+        $intent->update(['client_id'=>9999]);
+        $this->getJson($url.$alias)->assertOk()->assertJsonPath('data', null);
+        $this->assertCount(1, Http::recorded(fn ($request) => $request->method() === "POST"));
+    }
+
     public function test_another_customer_cannot_read_the_payment(): void
     {
         $invoice = $this->invoice(); $this->pending(); $intent = $this->start($invoice);

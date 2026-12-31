@@ -156,7 +156,10 @@ class StagingRunnerTest(unittest.TestCase):
         self.assertIsNone(gate('GET', 'mobile/driver/realtime/token'))
         self.assertIsNone(gate('POST', 'mobile/admin/realtime/token'))
         self.assertIsNone(gate('PATCH', 'profile'))
-        for path in ('invoices/2/receipt-document', 'wallet', 'wallet/transactions',
+        lookup = 'payments/invoices/2/requests/' + file_id
+        self.assertIsNone(gate('GET', lookup + '?extra=1'))
+        self.assertIsNone(gate('GET', lookup[:-1]))
+        for path in (lookup, 'invoices/2/receipt-document', 'wallet', 'wallet/transactions',
                      'payments/invoices/2/intent', 'payments/invoices/2/checkout', 'payments/intents/ab12-cd34'):
             self.assertEqual('$nwc_staging_customer_gate', gate('GET', path))
             self.assertIsNone(gate('POST', path))
