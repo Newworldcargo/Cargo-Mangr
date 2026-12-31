@@ -28,10 +28,18 @@ $client = 4;
 <div class="d-flex justify-content-end mb-4">
     @include('adminLte.components.operational-scope-filter', [
         'scopeFilterAction' => route('transxn.index'),
-        'scopeFilterClearUrl' => route('transxn.index'),
+        'scopeFilterClearUrl' => route('transxn.index', ['shipment_service' => $shipmentService]),
+        'scopeFilterHidden' => ['shipment_service' => $shipmentService],
         'scopeFilterSelfLabel' => 'Only my transactions',
     ])
 </div>
+<nav class="d-flex flex-wrap gap-2 mb-4" aria-label="Shipment service">
+    @foreach(['' => 'All services'] + \App\Services\ShipmentServiceGroup::LABELS as $key => $label)
+        <a href="{{ route('transxn.index', request()->only(['branch_id', 'user_id', 'scope']) + ['shipment_service' => $key ?: null]) }}"
+           class="btn btn-sm {{ ($shipmentService ?? '') === $key ? 'btn-primary' : 'btn-light' }}"
+           @if(($shipmentService ?? '') === $key) aria-current="page" @endif>{{ $label }}</a>
+    @endforeach
+</nav>
 <!-- Transaction Summary Cards -->
 <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4 mb-6">
     @can('view-total-to-date-transactions')
@@ -123,12 +131,14 @@ $client = 4;
                 </tr>
             </thead>
             <tbody class="bg-white divide-y divide-gray-200">
-                @forelse ($transactions as $index => $txn)
+                @foreach ($transactions as $index => $txn)
                 <tr>
                     <td class="px-4 py-2">{{ $index + 1 }}</td>
                     <td class="px-4 py-2 font-medium text-gray-800">{{ $txn->id }}</td>
                     <td class="px-4 py-2 font-medium text-gray-800">{{ $txn->receipt_number }}</td>
-                    <td class="px-4 py-2 font-medium text-gray-800">{{ $txn->shipment?->code }}</td>
+                    <td class="px-4 py-2 font-medium text-gray-800">{{ $txn->shipment?->code }}
+                        <small class="block text-gray-500">{{ \App\Services\ShipmentServiceGroup::LABELS[$txn->shipment_service] }}</small>
+                    </td>
                     <td class="px-4 py-2">{{ $txn?->shipment?->client?->name ?? 'N/A' }}</td>
                     <td class="px-4 py-2">{{ $txn?->shipment?->client_phone ?? 'Not placed' }}</td>
                     <td class="px-4 py-2">{{ $txn->collectionBranch?->name ?? $txn->shipment?->branch?->name ?? 'Legacy / unassigned' }}</td>
@@ -151,11 +161,7 @@ $client = 4;
                     </td>
                     <td class="px-4 py-2">{{ $txn->created_at->format('d M Y') }}</td>
                 </tr>
-                @empty
-                <tr>
-                    <td colspan="11" class="text-center py-4 text-gray-500">No transactions found.</td>
-                </tr>
-                @endforelse
+                @endforeach
             </tbody>
         </table>
     </div>
@@ -167,6 +173,7 @@ $client = 4;
 <script>
     $(document).ready(function () {
         $('#transactionsTable').DataTable({
+            "language": {"emptyTable": "No transactions found."},
             "order": [[0, "desc"]]
         });
     });

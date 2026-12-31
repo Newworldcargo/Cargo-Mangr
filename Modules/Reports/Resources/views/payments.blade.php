@@ -12,6 +12,7 @@
             'cashier' => null,
             'method' => null,
             'cargo_type' => null,
+            'shipment_service' => null,
             'hawb_number' => null,
             'date' => null,
             'bill_order' => null,
@@ -32,6 +33,7 @@
             'cashier' => $filters['cashier'],
             'method' => $filters['method'],
             'cargo_type' => $filters['cargo_type'],
+            'shipment_service' => $filters['shipment_service'],
             'hawb_number' => $filters['hawb_number'],
             'date' => $filters['date'],
             'bill_order' => $filters['bill_order'],
@@ -67,7 +69,7 @@
                 'scopeFilterAction' => route('reports.nwc.index'),
                 'scopeFilterClearUrl' => route('reports.nwc.index', request()->except(['branch_id', 'user_id', 'scope'])),
                 'scopeFilterSelfLabel' => 'Only my transactions',
-                'scopeFilterHidden' => collect(['start_date', 'end_date', 'cashier', 'method', 'cargo_type', 'hawb_number', 'date', 'bill_order'])
+                'scopeFilterHidden' => collect(['start_date', 'end_date', 'cashier', 'method', 'cargo_type', 'shipment_service', 'hawb_number', 'date', 'bill_order'])
                     ->mapWithKeys(fn ($field) => [$field => $filters[$field]])->all(),
             ])
         </div>
@@ -231,6 +233,15 @@
                                 </select>
                             </div>
                             <div class="col-lg-2 col-md-3 col-sm-6">
+                                <label for="shipment_service" class="form-label fw-semibold text-muted small">Shipment service</label>
+                                <select id="shipment_service" name="shipment_service" class="form-select form-select-sm border-0 bg-light">
+                                    <option value="">All services</option>
+                                    @foreach(\App\Services\ShipmentServiceGroup::LABELS as $key => $label)
+                                        <option value="{{ $key }}" {{ $filters['shipment_service'] === $key ? 'selected' : '' }}>{{ $label }}</option>
+                                    @endforeach
+                                </select>
+                            </div>
+                            <div class="col-lg-2 col-md-3 col-sm-6">
                                 <label for="cargo_type" class="form-label fw-semibold text-muted small">Cargo Type</label>
                                 <select id="cargo_type" name="cargo_type" class="form-select form-select-sm border-0 bg-light">
                                     <option value="">All Types</option>
@@ -285,6 +296,15 @@
                 <div class="d-flex justify-content-between align-items-center mb-3">
                     <div>
                         <h5 class="card-title mb-1">Report Details</h5>
+                        @foreach(\App\Services\ShipmentServiceGroup::LABELS as $key => $label)
+                            @if(isset($summary['service_totals'][$key]))
+                                @php $subtotal = $summary['service_totals'][$key]; @endphp
+                                <div class="small text-muted">
+                                    <strong>{{ $label }}</strong> · {{ number_format($subtotal['rows']) }} {{ Str::plural('shipment', $subtotal['rows']) }}
+                                    · ZMW {{ number_format($subtotal['bill_kwacha'], 2) }} / USD {{ number_format($subtotal['bill_usd'], 2) }}
+                                </div>
+                            @endif
+                        @endforeach
                         @if($filters['cashier'] || $filters['method'] || $filters['cargo_type'])
                             <div class="small text-muted">
                                 @if($filters['cashier'])
@@ -323,7 +343,7 @@
                     <div id="shareEmailForm" class="collapse mb-3">
                         <form class="row g-2 align-items-end" method="POST" action="{{ route('reports.nwc.share-email') }}">
                             @csrf
-                            @foreach(['start_date', 'end_date', 'cashier', 'method', 'cargo_type', 'hawb_number', 'date', 'bill_order', 'branch_id', 'user_id'] as $hiddenField)
+                            @foreach(['start_date', 'end_date', 'cashier', 'method', 'cargo_type', 'shipment_service', 'hawb_number', 'date', 'bill_order', 'branch_id', 'user_id'] as $hiddenField)
                                 <input type="hidden" name="{{ $hiddenField }}" value="{{ $filters[$hiddenField] }}">
                             @endforeach
                             @if(request('scope') === 'self')<input type="hidden" name="scope" value="self">@endif
@@ -344,7 +364,7 @@
                     <div id="shareWhatsappForm" class="collapse mb-3">
                         <form class="row g-2 align-items-end" method="POST" action="{{ route('reports.nwc.share-whatsapp') }}">
                             @csrf
-                            @foreach(['start_date', 'end_date', 'cashier', 'method', 'cargo_type', 'hawb_number', 'date', 'bill_order', 'branch_id', 'user_id'] as $hiddenField)
+                            @foreach(['start_date', 'end_date', 'cashier', 'method', 'cargo_type', 'shipment_service', 'hawb_number', 'date', 'bill_order', 'branch_id', 'user_id'] as $hiddenField)
                                 <input type="hidden" name="{{ $hiddenField }}" value="{{ $filters[$hiddenField] }}">
                             @endforeach
                             @if(request('scope') === 'self')<input type="hidden" name="scope" value="self">@endif
@@ -390,7 +410,9 @@
                         @forelse($reportRows as $row)
                             <tr>
                                 <td>{{ optional($row['date'])->format('Y-m-d') }}</td>
-                                <td>{{ $row['hawb_number'] ?? '—' }}</td>
+                                <td>{{ $row['hawb_number'] ?? '—' }}
+                                    <small class="d-block text-muted">{{ \App\Services\ShipmentServiceGroup::LABELS[$row['shipment_service']] }}</small>
+                                </td>
                                 <td>{{ $row['receipt_number'] ?? '—' }}</td>
                                 <td>{{ $row['consignee_name'] ?? '—' }}</td>
                                 <td>{{ $row['client_name'] ?? '—' }}</td>

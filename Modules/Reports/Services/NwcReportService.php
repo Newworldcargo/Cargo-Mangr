@@ -2,6 +2,7 @@
 
 namespace Modules\Reports\Services;
 
+use App\Services\ShipmentServiceGroup;
 use App\Models\Transxn;
 use App\Models\User;
 use App\Services\FinancialTransactionScopeService;
@@ -58,6 +59,10 @@ class NwcReportService
             })
             ->orderByDesc('created_at')
             ;
+
+        $groups = new ShipmentServiceGroup();
+        $groups->filter($transactions, $filters['shipment_service'] ?? null);
+        $groups->withGroup($transactions);
 
         if ($viewer) {
             $this->transactionScope->apply($transactions, $viewer);
@@ -157,6 +162,7 @@ class NwcReportService
                 $cargoType = $consignment?->cargo_type ?? 'unknown';
 
                 $results->push([
+                    'shipment_service' => $transaction->shipment_service,
                     'date' => $transaction->created_at ?? now(),
                     'receipt_number' => $transaction->receipt_number,
                     'hawb_number' => optional($shipment)->code,
@@ -224,6 +230,7 @@ class NwcReportService
                 $cargoType = $consignment?->cargo_type ?? 'unknown';
 
                 $results->push([
+                    'shipment_service' => $transaction->shipment_service,
                     'date' => $transaction->created_at ?? now(),
                     'receipt_number' => $transaction->receipt_number,
                     'hawb_number' => optional($shipment)->code,
@@ -392,6 +399,12 @@ class NwcReportService
     {
         $totals = [
             'total_rows' => $rows->count(),
+            'service_totals' => $rows->groupBy(fn ($row) => $row['shipment_service'] ?? 'unclassified')
+                ->map(fn ($group) => [
+                    'rows' => $group->count(),
+                    'bill_kwacha' => $group->sum('bill_kwacha'),
+                    'bill_usd' => $group->sum('bill_usd'),
+                ])->all(),
             'total_rate' => $rows->filter(fn ($row) => $row['rate'] !== null)->sum('rate'),
             'total_bill_usd' => $rows->filter(fn ($row) => $row['bill_usd'] !== null)->sum('bill_usd'),
             'total_bill_kwacha' => $rows->filter(fn ($row) => $row['bill_kwacha'] !== null)->sum('bill_kwacha'),
@@ -455,6 +468,7 @@ class NwcReportService
             'Q1' => 'Zamtel',
             'R1' => 'Other',
             'S1' => 'Collection Branch',
+            'T1' => 'Shipment service',
         ];
 
         foreach ($headers as $cell => $value) {
@@ -482,6 +496,7 @@ class NwcReportService
             $sheet->setCellValue("Q{$rowPointer}", $row['zamtel']);
             $sheet->setCellValue("R{$rowPointer}", $row['other_payment']);
             $sheet->setCellValue("S{$rowPointer}", $row['collection_branch_name'] ?? 'Legacy / unassigned');
+            $sheet->setCellValue("T{$rowPointer}", ShipmentServiceGroup::LABELS[$row['shipment_service'] ?? 'unclassified']);
             $rowPointer++;
         }
 
@@ -503,7 +518,7 @@ class NwcReportService
         $sheet->setCellValue("F" . ($summaryStartRow + 1), $summary['average_rate']);
 
         $sheet->setAutoFilter($sheet->calculateWorksheetDimension());
-        foreach (range('A', 'S') as $columnID) {
+        foreach (range('A', 'T') as $columnID) {
             $sheet->getColumnDimension($columnID)->setAutoSize(true);
         }
 

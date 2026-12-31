@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\ShipmentServiceGroup;
 use Illuminate\Http\Request;
 use App\Models\Transxn;
 use App\Services\FinancialTransactionScopeService;
@@ -69,7 +70,12 @@ class TransxnController extends Controller
         $selectedBranch = $selectedScope['selectedBranchId'] ? Branch::find($selectedScope['selectedBranchId']) : null;
         $branchCurrency = $this->branchAccess->currencyFor($viewer, $selectedBranch, (bool) $selectedBranch);
 
-        $scopeQuery = fn ($query) => $this->applyGlobalScope($this->transactionScope->apply($query, $viewer), $selectedScope);
+        $groups = new ShipmentServiceGroup();
+        $shipmentService = ShipmentServiceGroup::fromRequest($request);
+        $scopeQuery = fn ($query) => $groups->filter(
+            $this->applyGlobalScope($this->transactionScope->apply($query, $viewer), $selectedScope),
+            $shipmentService
+        );
 
         $periods = [
             'todate'     => [Carbon::parse('1970-01-01'), $now],
@@ -87,7 +93,9 @@ class TransxnController extends Controller
             $refundedTotals[$key] = $p['refunded'];
         }
 
-        $listingQuery = $this->applyGlobalScope($this->transactionScope->apply(Transxn::with(['shipment.client', 'shipment.branch', 'cashier', 'collectionBranch']), $viewer), $selectedScope)
+        $listingQuery = $groups->withGroup($scopeQuery(
+            Transxn::with(['shipment.client', 'shipment.branch', 'cashier', 'collectionBranch'])
+        ))
             ->orderBy('created_at', 'desc')
             ->limit(500);
         $transactions = $listingQuery->get();
@@ -106,7 +114,7 @@ class TransxnController extends Controller
 
         $adminTheme = env('ADMIN_THEME', 'adminLte');
 
-        return view('cargo::' . $adminTheme . '.pages.transxns.index', compact('transactions', 'totals', 'refundedTotals', 'branchCurrency', 'scopeOptions', 'selectedScope'));
+        return view('cargo::' . $adminTheme . '.pages.transxns.index', compact('transactions', 'totals', 'refundedTotals', 'branchCurrency', 'scopeOptions', 'selectedScope', 'shipmentService'));
     }
 
     private function applyGlobalScope($query, array $scope)
