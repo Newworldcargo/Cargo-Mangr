@@ -50,6 +50,20 @@ final class MobileOperationsController
         return $this->response($this->board->activity($operator, $input['after'] ?? 0));
     }
 
+    public function acknowledge(Request $request, string $role): JsonResponse
+    {
+        return DB::transaction(function () use ($request, $role) {
+            $operator = Operator::session($request, $role);
+            abort_unless($request->isJson() && !$request->query(), 415);
+            $input = $request->validate([
+                'receipts' => 'required|array|min:1|max:50',
+                'receipts.*' => 'required|string|uuid|distinct:ignore_case',
+            ]);
+            abort_unless(array_is_list($input['receipts']), 422);
+            return $this->response($this->board->acknowledge($operator, $input['receipts']));
+        }, 3);
+    }
+
     public function assignments(Request $request, string $role): JsonResponse
     {
         $operator = Operator::session($request, $role);

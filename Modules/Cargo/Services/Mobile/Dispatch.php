@@ -178,19 +178,6 @@ final class Dispatch
             $s->revision = $job->shipment_revision = (int) $s->revision + 1;
             $s->saveOrFail();
         }
-        if ($action === 'present' || $action === 'confirm') {
-            // In-app only. Do not send mail, SMS or push to a production-copy contact.
-            $confirmed = $action === 'confirm';
-            DB::table('notifications')->insert([
-                'id' => (string) Str::uuid(), 'type' => 'MobileDelivery',
-                'notifiable_id' => $job->customer_id, 'notifiable_type' => (new User())->getMorphClass(),
-                'data' => json_encode(['shipment_id' => $s->id,
-                    'title' => $confirmed ? 'Delivery confirmed' : 'Confirm receipt',
-                    'body' => $confirmed ? 'Your delivery receipt has been recorded.'
-                        : 'Confirm receipt only after you receive your parcel.']),
-                'created_at' => now(), 'updated_at' => now(),
-            ]);
-        }
         return $this->record($job, $role, $user, $action, $next,
             $next === 'driver_offer' ? $job->expires_at : null);
     }
@@ -214,6 +201,31 @@ final class Dispatch
             'assignment_id' => $job->id, 'revision' => $revision, 'actor' => $actor, 'user_id' => $user,
             'action' => $action, 'state' => $state, 'receipt' => (string) Str::uuid(), 'created_at' => now(),
         ]);
-        return DB::table('mobile_dispatch_events')->find($id);
+        $event = DB::table('mobile_dispatch_events')->find($id);
+        $this->notifyCustomer($job, $event);
+        return $event;
+    }
+
+    private function notifyCustomer(object $job, object $event): void
+    {
+        // Only committed business facts create messages. A retry returns the
+        // existing event without inserting a second notification.
+        $notice = match ($event->action) {
+            'present' => ['MobileDelivery', 'Confirm receipt', 'Confirm receipt only after you receive your parcel.'],
+            'confirm' => ['MobileDelivery', 'Delivery confirmed', 'Your delivery receipt has been recorded.'],
+            'receive_return' => ['MobileProgress', 'Parcel at branch', 'The branch has received your parcel. Contact support for next steps.'],
+            'resume' => ['MobileProgress', 'Delivery resumed', 'Check your shipment for updates.'],
+            default => str_starts_with($event->action, 'report_')
+                ? ['MobileDeliveryException', 'Delivery paused', 'Dispatch is reviewing your delivery. No action is required.']
+                : null,
+        };
+        if (!$notice) return;
+        [$type, $title, $body] = $notice;
+        DB::table('notifications')->insert([
+            'id' => (string) Str::uuid(), 'type' => $type,
+            'notifiable_id' => $job->customer_id, 'notifiable_type' => (new User())->getMorphClass(),
+            'data' => json_encode(['shipment_id' => $job->shipment_id, 'title' => $title, 'body' => $body], JSON_THROW_ON_ERROR),
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
     }
 }

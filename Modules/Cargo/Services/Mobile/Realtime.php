@@ -97,7 +97,7 @@ final class Realtime
         $events = DB::table('mobile_dispatch_events as e')
             ->join('mobile_assignments as a', 'a.id', '=', 'e.assignment_id')
             ->whereNull('e.relayed_at')->orderBy('e.id')->limit(100)
-            ->get(['e.id','e.state','e.revision','a.agent_grant','a.driver_grant','a.customer_id','a.client_id']);
+            ->get(['e.id','e.state','e.action','e.revision','a.agent_grant','a.driver_grant','a.customer_id','a.client_id']);
         $availability = DB::table('mobile_availability as v')
             ->join('mobile_access_events as g', 'g.id', '=', 'v.grant_id')
             ->whereNull('v.relayed_at')->limit(100)->get(['g.app','v.grant_id','v.revision']);
@@ -105,7 +105,8 @@ final class Realtime
         foreach ($events as $e) {
             $targets['agent'][$e->agent_grant] = null;
             if ($e->state !== 'agent_offer' && $e->revision > 1) $targets['driver'][$e->driver_grant] = null;
-            if (in_array($e->state, ['in_transit','awaiting_customer','delivered'], true)) {
+            if (in_array($e->state, ['in_transit','awaiting_customer','delivered'], true)
+                || str_starts_with($e->action, 'report_') || in_array($e->action, ['resume', 'receive_return'], true)) {
                 $targets['customer'][$e->customer_id] = $e->client_id;
             }
         }

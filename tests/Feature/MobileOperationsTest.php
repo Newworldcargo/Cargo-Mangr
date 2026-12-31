@@ -467,6 +467,12 @@ class MobileOperationsTest extends TestCase
         $this->assertSame($trace['receipts'][0]['receipt'], $trace['receipts'][1]['receipt']);
         $this->assertSame(1, DB::table('mobile_dispatch_events')->where('assignment_id',$this->id)
             ->where('action','confirm')->count());
+        $trace['proofDocument'] = $this->getJson('/api/v1/shipments/'.$this->shipment->id.'/proof-of-delivery-document')
+            ->assertOk()->json('data');
+        $this->assertStringContainsString($trace['receipts'][0]['receipt'], $trace['proofDocument']['content']);
+        $trace['notices'] = $this->getJson('/api/v1/notifications')->assertOk()->assertJsonCount(2, 'data')->json('data');
+        $trace['read'] = $this->patchJson('/api/v1/notifications/'.$trace['notices'][0]['id'].'/read')->assertOk()->json('data');
+        $this->postJson('/api/v1/notifications/read-all')->assertNoContent();
         if (!$live && ($file = getenv('NWC_MOBILE_FIXTURES'))) {
             file_put_contents($file.($priced ? '.signed' : '.manual'), json_encode($trace, JSON_THROW_ON_ERROR));
         }
@@ -619,6 +625,8 @@ class MobileOperationsTest extends TestCase
         $receipt = $this->reportIssue('agent', 'pickup_failed', 3)->assertOk()->json('data.receipt');
         $this->reportIssue('agent', 'pickup_failed', 3)->assertJsonPath('data.receipt', $receipt);
         $this->reportIssue('agent', 'reassignment', 3)->assertStatus(409);
+        $this->withToken($this->tokens['customer'])->getJson('/api/v1/notifications')->assertOk()
+            ->assertJsonCount(1, 'data')->assertJsonPath('data.0.type', 'exception')->assertDontSee('pickup_failed');
         $this->action('agent', 'collect', 4)->assertStatus(409);
         $this->actingAs($this->driver)->postJson(route('shipments.dispatch.store', $this->shipment->id),
             ['mobile_action'=>'incident', 'assignment'=>$this->id, 'decision'=>'reassign',
@@ -699,6 +707,86 @@ class MobileOperationsTest extends TestCase
         $this->action('driver', 'present', 9)->assertOk();
         $this->assertDatabaseMissing('mobile_dispatch_events', ['action'=>'confirm']);
         $this->send('customer', 'GET', 'dashboard')->assertJsonPath('data.awaitingConfirmation.0.revision', 10);
+    }
+
+    public function test_operator_read_receipts_are_scoped_atomic_and_replayable(): void
+    {
+        $this->acceptedJob();
+        $activity = fn ($role) => $this->send($role, 'GET', 'activity')->assertOk()->json('data.events');
+        $read = fn ($role, $receipts) => $this->send($role, 'POST', 'activity/read', compact('receipts'));
+        [$offer, $accepted, $assigned] = $activity('agent');
+        $read('agent', [])->assertUnprocessable();
+        $read('agent', [$offer['receipt'], $offer['receipt']])->assertUnprocessable();
+        $read('driver', [$offer['receipt']])->assertNotFound();
+        $read('agent', [$offer['receipt'], $accepted['receipt']])->assertNotFound();
+        $this->assertDatabaseCount('mobile_activity_reads', 0);
+        $read('agent', [$offer['receipt']])->assertOk()->assertJsonPath('data.receipts.0', $offer['receipt']);
+        $read('agent', [$offer['receipt']])->assertOk();
+        $events = $activity('agent');
+        $this->assertNotEmpty($events[0]['readAt']);
+        $this->assertSame([false,false,true], array_column($events, 'notification'));
+        $this->assertSame(array_column([$offer,$accepted,$assigned], 'receipt'), array_column($events, 'receipt'));
+        $this->assertTrue($activity('driver')[0]['notification']);
+        $this->assertDatabaseCount('mobile_activity_reads', 1);
+        $this->assertDatabaseCount('mobile_dispatch_events', 3);
+        $this->withToken($this->tokens['customer'])->postJson('/api/v1/mobile/agent/activity/read',
+            ['receipts'=>[$offer['receipt']]])->assertUnauthorized();
+    }
+
+    public function test_customer_inbox_scopes_reads_and_writes_on_shared_logins(): void
+    {
+        $this->withToken($this->tokens['customer'])->withHeader('X-CSRF-Token', $this->csrf);
+        $insert = function ($user, $type, $data) {
+            $id = (string) \Illuminate\Support\Str::uuid();
+            DB::table('notifications')->insert([
+                'id'=>$id, 'type'=>$type, 'notifiable_id'=>$user->id, 'notifiable_type'=>$user->getMorphClass(),
+                'data'=>json_encode($data), 'created_at'=>now(), 'updated_at'=>now(),
+            ]);
+            return $id;
+        };
+        $base = '/api/v1/notifications';
+        $legacy = \App\Notifications\GlobalNotification::class;
+        $data = ['shipment_id'=>$this->shipment->id, 'title'=>'For this customer'];
+        $linked = ['message'=>['id'=>$this->shipment->id, 'code'=>$this->shipment->code]];
+        $allowed = $insert($this->customer, $legacy, ['type'=>'new_shipment'] + $linked);
+        $mobile = $insert($this->customer, 'MobileDelivery', $data);
+        $blocked = [
+            $insert($this->customer, $legacy, ['type'=>'new_staff'] + $linked),
+            $insert($this->customer, 'MobileDelivery', ['shipment_id'=>999999]),
+            $insert($this->admin, 'MobileDelivery', $data),
+            $insert($this->customer, $legacy, ['type'=>'new_shipment', 'message'=>['id'=>$this->shipment->id,'code'=>'OTHER']]),
+        ];
+        $list = $this->getJson($base)->assertOk()->assertJsonCount(2, 'data')->json('data');
+        $this->assertEqualsCanonicalizing([$allowed, $mobile], array_column($list, 'id'));
+        foreach ($blocked as $id) $this->patchJson("$base/$id/read")->assertNotFound();
+        $this->withHeader('X-CSRF-Token', 'invalid')->postJson("$base/read-all")->assertStatus(419);
+        $this->withHeader('X-CSRF-Token', $this->csrf)->patchJson("$base/$mobile/read")->assertOk()
+            ->assertJsonPath('data.unread', false);
+        $this->postJson("$base/read-all")->assertNoContent();
+        $this->postJson("$base/read-all")->assertNoContent();
+        $this->assertEqualsCanonicalizing($blocked, DB::table('notifications')->whereNull('read_at')->pluck('id')->all());
+    }
+
+    public function test_customer_inbox_receipt_requires_the_owners_committed_event(): void
+    {
+        $this->acceptedJob();
+        $this->action('agent', 'collect', 3)->assertOk();
+        $this->action('agent', 'release', 4)->assertOk();
+        $this->action('driver', 'receive', 5)->assertOk();
+        $this->action('driver', 'present', 6)->assertOk();
+        $this->withToken($this->tokens['customer']);
+        $url = "/api/v1/shipments/{$this->shipment->id}/proof-of-delivery";
+        $this->getJson($url.'-document')->assertStatus(409);
+        $this->getJson($url)->assertOk()->assertJsonPath('data', null);
+        $receipt = $this->send('customer', 'POST', "assignments/{$this->id}/confirm",
+            ['received'=>true,'revision'=>7])->assertOk()->json('data.receipt');
+        $proof = $this->getJson($url)->assertOk()->assertJsonPath('data.receipt', $receipt)
+            ->assertJsonPath('data.method', 'customer_confirmation')->json('data');
+        $this->assertNotEmpty($proof['occurredAt']);
+        $this->assertStringContainsString($receipt, $this->getJson($url.'-document')->assertOk()->json('data.content'));
+        DB::table('mobile_dispatch_events')->where('receipt', $receipt)->update(['user_id'=>$this->driver->id]);
+        $this->getJson($url.'-document')->assertStatus(409);
+        $this->getJson('/api/v1/shipments/999999/proof-of-delivery')->assertNotFound();
     }
 
     public function test_dispatch_to_customer_confirmation_and_receipts(): void

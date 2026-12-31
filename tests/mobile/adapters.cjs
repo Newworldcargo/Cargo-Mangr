@@ -13,7 +13,7 @@ function load(role, name, bindings = {}, symbol) {
   const [file, hash] = Object.entries(clients[role].files).find(([key]) => path.basename(key) === name);
   const source = fs.readFileSync(path.join(root, role, file), 'utf8').replace(/\r\n/g, '\n').trimEnd();
   assert.equal(createHash('sha256').update(source).digest('hex'), hash, 'Review changed ' + file);
-  const code = symbol ? stripTypeScriptTypes(source).replace(/^import .*;$/gm, '').replace(/^export /gm, '')
+  const code = symbol ? stripTypeScriptTypes(source).replace(/^import [^;]*;$/gm, '').replace(/^export /gm, '')
     + '\nmodule.exports = ' + symbol : source;
   const module = { exports: {} };
   vm.runInNewContext(code, { module, ...bindings }, { filename: file });
@@ -168,6 +168,9 @@ async function testDelivery(pricing) {
     ['get', '/api/v1/invoices/' + trace.id, trace.invoice],
     ['get', '/api/v1/mobile/customer/dashboard', trace.dashboard],
     ...trace.receipts.map(event => ['post', '/api/v1/mobile/customer/assignments/' + trace.assignment + '/confirm', event, trace.confirm]),
+    ['get', '/api/v1/notifications', trace.notices],
+    ['patch', '/api/v1/notifications/' + trace.notices[0].id + '/read', trace.read],
+    ['post', '/api/v1/notifications/read-all', null],
   ];
   const transport = method => async (url, body) => {
     const [verb, path, data, expected] = calls.shift();
@@ -177,7 +180,7 @@ async function testDelivery(pricing) {
     if (data === undefined) throw Error('Simulate lost collection response');
     return { data };
   };
-  const apiClient = { get: transport('get'), post: transport('post') };
+  const apiClient = { get: transport('get'), post: transport('post'), patch: transport('patch') };
   const billing = load('customer', 'laravel-billing-actions-adapter.ts',
     { apiClient, MobileApiError: class extends Error {} }, 'laravelBillingActionsRepository');
   const input = {
@@ -225,6 +228,11 @@ async function testDelivery(pricing) {
       ['GET', '/mobile/' + role + '/activity?after=0'],
     ]);
     await testRecovery(role, clock, item, body, result, activity);
+    const { mergeActivity, acknowledge } = load(role, 'work-dashboard.js');
+    const inbox = mergeActivity({ rows: [], after: 0 }, activity, role);
+    const alerts = activity.events.filter(e => e.notification && e.actor !== role);
+    assert.equal(inbox.unreadCount, alerts.length);
+    assert.equal(acknowledge(inbox, alerts.map(e => e.receipt)).unreadCount, 0);
     if (item.state === 'collected' || item.state === 'handover') {
       assert.equal(item.custodian, 'agent');
       const check = recoveryApi(role, clock, () => manifest);
@@ -249,8 +257,27 @@ async function testDelivery(pricing) {
   const proof = receipts.find(item => item.id === trace.assignment);
   const event = await customer.confirmReceipt(proof);
   assert.equal((await customer.confirmReceipt(proof)).receipt, event.receipt);
+  const inbox = load('customer', 'laravel-notifications-adapter.ts', { apiClient }, 'laravelNotificationsRepository');
+  const notices = await inbox.listNotifications();
+  assert.equal(notices.length, 2);
+  assert.ok(notices.every(n => n.unread && n.route === '/shipments/' + proof.shipmentId));
+  assert.equal((await inbox.markRead(notices[0].id)).unread, false);
+  await inbox.markAllRead();
+  const documentUrl = '/api/v1/shipments/' + proof.shipmentId + '/proof-of-delivery-document';
+  calls.push(['get', documentUrl, trace.proofDocument], ['get', documentUrl, undefined]);
+  const files = [];
+  const download = load('customer', 'customer-document-export.ts', {
+    apiClient, featureFlags: { useLaravelShipments: true },
+    fileService: { async saveTextFile(file) { files.push(file); return { ok: true, value: file }; } },
+  }, 'exportProofOfDelivery');
+  const shipment = { id: String(proof.shipmentId), reference: trace.label };
+  assert.equal((await download(shipment)).status, 'downloaded');
+  assert.equal((await download(shipment)).status, 'unavailable');
+  assert.equal(files.length, 1);
+  assert.ok(files[0].text.includes(event.receipt));
+  assert.equal(files[0].filename, trace.proofDocument.filename);
   assert.equal(calls.length, 0);
-  console.log('PASS', pricing, 'checkout, funding, six recovered actions, exception drafts and receipt replay');
+  console.log('PASS', pricing, 'checkout, funding, six recovered actions, exception drafts, receipt replay, customer inbox and proof export');
 }
 
 Promise.all([testOperator('agent'), testOperator('driver'), testCustomer(), testDelivery('signed'), testDelivery('manual')]).catch(error => {

@@ -1,6 +1,6 @@
 # Phase 5 · Local delivery incidents
 
-The Customer, Agent and Driver repositories were checked at the [reviewed commits](mobile-client-review.md). Agent and Driver currently prepare local drafts. The mobile developer must wire submission and return scanning into those apps before staff can receive their reports. A draft, a phone call or an empty manifest never proves submission or a custody transfer.
+The Customer, Agent and Driver repositories were checked at the [reviewed commits](mobile-client-review.md). The latest Agent and Driver adapters include confirmed report and tender commands. The mobile developer still needs to verify the UI and physical return scans. A draft, a phone call or an empty manifest never proves submission or a custody transfer.
 
 ## Operator contract
 

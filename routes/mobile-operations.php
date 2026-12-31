@@ -17,6 +17,7 @@ Route::prefix('v1/mobile')->middleware('throttle:90,1,mobile-operations')->group
         Route::post('wallet/purchases/{id}/verify', 'Api\OperatorWalletController@verify')->whereUuid('id')->middleware('throttle:15,1,float-status');
         Route::get('dashboard', 'Api\MobileOperationsController@dashboard');
         Route::put('availability', 'Api\MobileOperationsController@availability');
+        Route::post('activity/read', 'Api\MobileOperationsController@acknowledge');
         Route::get('activity', 'Api\MobileOperationsController@activity');
         Route::get('assignments', 'Api\MobileOperationsController@assignments');
         Route::post('assignments/{assignment}/scan', 'Api\MobileOperationsController@scan');

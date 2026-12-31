@@ -69,6 +69,8 @@ class StagingRunnerTest(unittest.TestCase):
             return next((value for pattern, value in rules if re.match(pattern, key)), None)
 
         for role in ('agent', 'driver'):
+            self.assertEqual('off', gate('POST', f'mobile/{role}/activity/read'))
+            self.assertIsNone(gate('GET', f'mobile/{role}/activity/read'))
             path = f'mobile/{role}/assignments/17/incidents'
             self.assertEqual('off', gate('POST', path))
             self.assertIsNone(gate('GET', path))
@@ -77,6 +79,11 @@ class StagingRunnerTest(unittest.TestCase):
                      'pickups/1/cancel', 'shipments/2/actions'):
             self.assertEqual('$nwc_staging_customer_gate', gate('POST', path))
             self.assertIsNone(gate('DELETE', path))
+        for verb, path in [('POST', 'notifications/read-all'), ('PATCH', 'notifications/abc-123/read'),
+                           ('GET', 'shipments/2/proof-of-delivery'), ('GET', 'shipments/2/proof-of-delivery-document')]:
+            self.assertEqual('$nwc_staging_customer_gate', gate(verb, path))
+            self.assertIsNone(gate('DELETE', path))
+            self.assertIsNone(gate(verb, path, 'newworldcargo.com'))
         for path in ('support/cases/4', 'returns/3', 'pickups/current'):
             self.assertEqual('$nwc_staging_customer_gate', gate('GET', path))
             self.assertIsNone(gate('POST', path))

@@ -54,11 +54,33 @@ final class Workboard
 
     public function activity(Operator $operator, int $after): array
     {
-        $items = $this->events($operator)->where('e.id', '>', $after)->orderBy('e.id')->limit(51)->get(['e.*']);
+        $items = $this->events($operator)
+            ->leftJoin('mobile_activity_reads as r', fn ($join) => $join->on('r.event_id', '=', 'e.id')
+                ->where('r.grant_id', $operator->grant->id))
+            ->where('e.id', '>', $after)->orderBy('e.id')->limit(51)->get(['e.*', 'r.read_at']);
         $events = $items->take(50)->map(fn ($e) => self::receipt($e) + [
-            'notification' => $e->actor !== $operator->grant->app,
+            'notification' => $e->actor !== $operator->grant->app && !$e->read_at,
+            'readAt' => $e->read_at ? Carbon::parse($e->read_at)->utc()->toIso8601String() : null,
         ]);
         return ['events' => $events, 'nextAfter' => $events->last()['id'] ?? $after, 'hasMore' => $items->count() > 50];
+    }
+
+    public function acknowledge(Operator $operator, array $receipts): array
+    {
+        // Operator::session locks this user and resolves the current access grant.
+        // Never mark an entire cursor range, which may contain undisplayed messages.
+        $events = $this->events($operator)->where('e.actor', '!=', $operator->grant->app)
+            ->whereIn('e.receipt', $receipts)->orderBy('e.id')->pluck('e.id', 'e.receipt');
+        abort_unless($events->count() === count($receipts), 404);
+        $grant = $operator->grant->id;
+        $existing = DB::table('mobile_activity_reads')->where('grant_id', $grant)
+            ->whereIn('event_id', $events->values())->lockForUpdate()->pluck('event_id');
+        $now = now();
+        $new = $events->values()->diff($existing)->map(fn ($id) => [
+            'grant_id' => $grant, 'event_id' => $id, 'read_at' => $now,
+        ]);
+        if ($new->isNotEmpty()) DB::table('mobile_activity_reads')->insert($new->values()->all());
+        return ['receipts' => $events->keys()->all()];
     }
 
     public function dashboard(Operator $operator): array

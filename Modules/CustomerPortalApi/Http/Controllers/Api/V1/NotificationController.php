@@ -2,7 +2,8 @@
 
 namespace Modules\CustomerPortalApi\Http\Controllers\Api\V1;
 
-use App\Models\User;
+use App\Notifications\GlobalNotification;
+use Modules\Cargo\Entities\Shipment;
 use Illuminate\Http\Request;
 use Modules\CustomerPortalApi\Http\Resources\NotificationResource;
 
@@ -10,8 +11,7 @@ class NotificationController extends PortalController
 {
     public function index(Request $request)
     {
-        $user = $this->customerContext->user();
-        $notifications = $user->notifications()->orderByDesc('created_at')->limit(100)->get();
+        $notifications = $this->customerInbox()->orderByDesc('notifications.id')->limit(100)->get();
 
         return $this->success($request, $notifications->map(function ($notification) use ($request) {
             return (new NotificationResource($notification))->resolve($request);
@@ -35,18 +35,38 @@ class NotificationController extends PortalController
 
     public function readAll(Request $request)
     {
-        $user = $this->customerContext->user();
-        $user->unreadNotifications()->update(['read_at' => now()]);
+        $this->customerInbox()->whereNull('read_at')->update(['read_at' => now()]);
 
         return response()->noContent(204)->withHeaders([
             'X-Request-ID' => (string) $request->attributes->get('portal_request_id'),
         ]);
     }
 
+    // A login may also receive staff, mission and driver alerts. Apply the same
+    // ownership test in SQL to listing, individual reads and the bulk update.
+    private function customerInbox()
+    {
+        $client = $this->customerContext->requireClient();
+        $owned = Shipment::where('client_id', $client->id);
+        return $this->customerContext->user()->notifications()->where(function ($query) use ($owned) {
+            $query->where(function ($mobile) use ($owned) {
+                $mobile->whereIn('type', ['MobileDelivery', 'MobileDeliveryException', 'MobileProgress'])
+                    ->addWhereExistsQuery((clone $owned)->selectRaw('1')
+                        ->whereColumn('shipments.id', 'notifications.data->shipment_id')->toBase());
+            })->orWhere(function ($legacy) use ($owned) {
+                $legacy->where('type', GlobalNotification::class)
+                    ->whereIn('data->type', ['new_shipment', 'assigned_shipment', 'aprroved_shipment',
+                        'update_shipment', 'shipment_action'])
+                    ->addWhereExistsQuery((clone $owned)->selectRaw('1')
+                        ->whereColumn('shipments.id', 'notifications.data->message->id')
+                        ->whereColumn('shipments.code', 'notifications.data->message->code')->toBase());
+            });
+        });
+    }
+
     private function ownedNotification($id)
     {
-        return $this->customerContext->user()->notifications()
-            ->where('id', $id)
+        return $this->customerInbox()->whereKey($id)
             ->first();
     }
 }
