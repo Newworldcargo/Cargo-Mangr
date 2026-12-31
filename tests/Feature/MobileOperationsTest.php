@@ -560,6 +560,65 @@ class MobileOperationsTest extends TestCase
         return ['requestId'=>(string) \Illuminate\Support\Str::uuid()] + compact('action','body');
     }
 
+    public function test_booking_pin_is_scoped_to_the_active_driver_stop(): void
+    {
+        $this->acceptedJob();
+        $this->action('agent', 'collect', 3)->assertOk();
+        $this->action('agent', 'release', 4)->assertOk();
+        $this->action('driver', 'receive', 5)->assertOk();
+        $id = $this->shipment->id;
+        $client = $this->shipment->client_id;
+        DB::table('shipments')->where('id', $id)->update(['booking_source'=>'online_booking', 'order_id'=>'OBR001']);
+        $form = ['destination'=>'Destination', 'destinationLatitude'=>-15.4167, 'destinationLongitude'=>28.2833];
+        $payload = json_encode(['service'=>'local', 'form'=>$form]);
+        $booking = DB::table('online_booking_requests')->insertGetId([
+            'shipment_id'=>$id, 'client_id'=>$client, 'branch_id'=>$this->shipment->branch_id,
+            'reference'=>'OBR001', 'status'=>'accepted', 'service'=>'local', 'payload'=>$payload,
+            'pickup_address'=>'Origin', 'destination_address'=>'Destination', 'recipient_name'=>'Demo', 'recipient_phone'=>'000',
+        ]);
+        DB::table('customer_portal_shipment_drafts')->insert([
+            'client_id'=>$client, 'online_booking_id'=>$booking, 'shipment_id'=>$id, 'status'=>'submitted', 'payload'=>$payload,
+        ]);
+        $this->send('driver', 'GET', 'assignments')->assertOk()->assertJsonMissing(['latitude'=>-15.4167]);
+        $this->send('driver', 'POST', 'current-stop/start', ['assignmentId'=>$this->id, 'revision'=>6])
+            ->assertOk()->assertJsonPath('data.currentStop.bookingPin', ['shipmentId'=>$id, 'latitude'=>-15.4167, 'longitude'=>28.2833]);
+        $this->send('agent', 'GET', 'current-stop')->assertOk()->assertJsonMissing(['latitude'=>-15.4167]);
+        DB::table('online_booking_requests')->where('id', $booking)->update(['destination_address'=>'Changed address']);
+        $this->assertArrayNotHasKey('bookingPin', $this->send('driver', 'GET', 'current-stop')->assertOk()->json('data.currentStop'));
+        $form['destinationLatitude'] = 70;
+        DB::table('online_booking_requests')->where('id', $booking)->update([
+            'destination_address'=>'Destination', 'payload'=>json_encode(['service'=>'local', 'form'=>$form]),
+        ]);
+        $this->assertArrayNotHasKey('bookingPin', $this->send('driver', 'GET', 'current-stop')->assertOk()->json('data.currentStop'));
+        $this->action('driver', 'present', 6)->assertOk();
+        $this->send('driver', 'GET', 'current-stop')->assertJsonPath('data.currentStop', null);
+    }
+
+    public function test_mobile_conversation_adapter_replay(): void
+    {
+        $this->acceptedJob();
+        $path = "conversations/$this->id";
+        $roles = ['customer', 'agent', 'driver'];
+        foreach ($roles as $role) {
+            $this->send($role, 'POST', $path, $this->chatInput())->assertOk();
+        }
+        $fixtures = [];
+        foreach ($roles as $role) {
+            $inbox = $this->send($role, 'GET', 'conversations')->assertOk()
+                ->assertJsonPath('data.items.0.unreadCount', 2)->json('data');
+            $history = $this->send($role, 'GET', "$path?after=0")->assertOk()
+                ->assertJsonCount(3, 'data.messages')->json('data');
+            $receipts = collect($history['messages'])->where('unread', true)->pluck('receipt')->all();
+            $read = $this->send($role, 'POST', "$path/read", compact('receipts'))->assertOk()->json('data');
+            $replay = $this->send($role, 'GET', "$path?after=0")->assertOk()->json('data');
+            $this->assertSame([false, false, false], array_column($replay['messages'], 'unread'));
+            $fixtures[$role] = compact('inbox', 'history', 'read', 'replay');
+        }
+        if ($file = getenv('NWC_MOBILE_FIXTURES')) {
+            file_put_contents($file.'.conversations', json_encode($fixtures, JSON_THROW_ON_ERROR));
+        }
+    }
+
     public function test_conversation_read_is_selective_idempotent_and_private(): void
     {
         $this->acceptedJob();

@@ -5,9 +5,10 @@ namespace Modules\Cargo\Services\Mobile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Modules\CustomerPortalApi\Services\BookingServiceArea;
 use Modules\Users\Services\MobileAccess;
 
-/** A short-lived selection for location prompts only. It never advances custody. */
+/** A short-lived selection for location and directions. It never advances custody. */
 final class ServiceStop
 {
     public function __construct(private Workboard $board)
@@ -55,11 +56,43 @@ final class ServiceStop
         if (!$stop) return ['currentStop' => null, 'busy' => false];
         if ($stop->device_hash !== $operator->deviceHash) return ['currentStop' => null, 'busy' => true];
 
-        return ['busy' => false, 'currentStop' => [
+        $selection = [
             'sessionId' => $stop->session_id, 'assignmentId' => (int) $stop->assignment_id,
             'revision' => (int) $stop->revision, 'kind' => $stop->role === 'agent' ? 'collection' : 'delivery',
             'expiresAt' => Carbon::parse($stop->expires_at)->timestamp,
-        ]];
+        ];
+        if ($stop->role === 'driver' && $operator->grant->app === 'driver') {
+            $pin = $this->bookingPin($operator, $stop);
+            if ($pin) $selection['bookingPin'] = $pin;
+        }
+        return ['busy' => false, 'currentStop' => $selection];
+    }
+
+    /** Customer-selected destination. Do not infer a coordinate from the address or branch. */
+    private function bookingPin(Operator $operator, object $stop): ?array
+    {
+        $row = $this->board->active($operator)
+            ->where('a.id', $stop->assignment_id)->where('a.revision', $stop->revision)
+            ->where('a.state', 'in_transit')->whereNull('incident.open_assignment')
+            ->where('shipments.booking_source', 'online_booking')
+            ->join('online_booking_requests as b', function ($join) {
+                $join->on('b.shipment_id', '=', 'shipments.id')->on('b.reference', '=', 'shipments.order_id')
+                    ->on('b.client_id', '=', 'shipments.client_id')->on('b.branch_id', '=', 'shipments.branch_id');
+            })
+            ->where('b.status', 'accepted')->where('b.service', 'local')
+            ->whereExists(fn ($q) => $q->selectRaw('1')->from('customer_portal_shipment_drafts as d')
+                ->whereColumn('d.online_booking_id', 'b.id')->whereColumn('d.client_id', 'b.client_id')
+                ->whereColumn('d.shipment_id', 'b.shipment_id')->where('d.status', 'submitted'))
+            ->select('shipments.id', 'shipments.reciver_address', 'b.destination_address', 'b.payload')
+            ->toBase()->first();
+        if (!$row || !$row->reciver_address || $row->reciver_address !== $row->destination_address) return null;
+        $payload = json_decode((string) $row->payload, true);
+        $form = $payload['form'] ?? null;
+        if (($payload['service'] ?? null) !== 'local' || ($form['destination'] ?? null) !== $row->reciver_address) return null;
+        $lat = $form['destinationLatitude'] ?? null;
+        $lng = $form['destinationLongitude'] ?? null;
+        if (!app(BookingServiceArea::class)->contains('local', $lat, $lng)) return null;
+        return ['shipmentId' => (int) $row->id, 'latitude' => (float) $lat, 'longitude' => (float) $lng];
     }
 
     /** Caller holds the user lock through Operator::session in a transaction. */

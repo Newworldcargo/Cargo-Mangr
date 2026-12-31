@@ -16,6 +16,20 @@ The replay harness runs each app's recovery service with in-memory device storag
 
 The reviewed Customer service recognizes shipment evidence only. The [exact confirmation lookup](mobile-operations.md#recover-an-interrupted-customer-confirmation) is ready for app integration. Keep the distinction between shipment proof and confirmation of a specific assignment. Operator recovery matches the committed activity receipt. On devices also interrupt before submission, revoke access, switch accounts and check that actual secure storage survives a restart. Screen wiring and device acceptance remain open.
 
+### Local checks across the four repositories
+
+Run `python3 scripts/check-mobile-contracts.py --git` to read the three exact remote branch heads using your existing Git credentials. This leaves checkouts untouched. Exit 1 requests a review. Exit 2 means verification failed. Neither exit code authorizes updating the pins automatically.
+
+Run `python3 scripts/replay-mobile-contracts.py` in a disposable checkout with Laravel dependencies, SQLite, the themes directory and Node 22.16 or newer. Use sibling directories named `staging-customer`, `staging-agent` and `staging-driver` or pass `--customer`, `--agent` and `--driver` paths. It verifies adapter hashes, uses an in-memory database, exports test responses into a temporary directory and runs the adapter replay. No device or remote API is needed.
+
+### Selected delivery pin
+
+The authenticated Driver current-stop response may include `currentStop.bookingPin` with shipmentId, latitude and longitude. Only the selecting device receives it for an in-transit delivery with a matching accepted local booking, submitted portal draft, unchanged address and no open incident. This is the customer's pin. It does not certify road access or truck clearance. Older apps can ignore the field. Missing data leaves address-based handling available.
+
+### Conversation checks
+
+The replay also checks conversation history and private read receipts for Customer, Driver and Agent against Laravel responses. These tests exercise the adapters independently of the screens.
+
 ### Delivery conversations
 
 The three Phase 9 and 10 clients use the [assignment conversation API](mobile-conversations.md). The service supports sending, acknowledging displayed receipts and refreshing in the foreground. Use the assignment ID from the conversation list. Keep one watcher per active view and stop it on exit or account change. A refresh hint alone never marks messages read.
@@ -50,7 +64,7 @@ The operator exception command still prepares a draft after reading the manifest
 
 ```sh
 export NWC_MOBILE_FIXTURES="$private_dir/fixtures.json"
-vendor/bin/phpunit --filter 'test_incident_review_projection|test_native_booking_enters_staff_review|test_mobile_saved_methods_and_operator_contracts|PortalSavedMethodTest|test_phase_three_customer_wallet_is_read_only_and_checkout_is_price_bound|test_float_top_up_mismatch_cannot_create_credit' &&
+vendor/bin/phpunit --filter 'test_incident_review_projection|test_native_booking_enters_staff_review|test_mobile_saved_methods_and_operator_contracts|PortalSavedMethodTest|test_phase_three_customer_wallet_is_read_only_and_checkout_is_price_bound|test_float_top_up_mismatch_cannot_create_credit|test_mobile_conversation_adapter_replay|test_booking_pin_is_scoped_to_the_active_driver_stop' &&
 node tests/mobile/adapters.cjs "$private_dir" "$NWC_MOBILE_FIXTURES"
 python3 -B tests/scripts/test_mobile_contracts.py
 python3 -B tests/scripts/test_staging_auth.py

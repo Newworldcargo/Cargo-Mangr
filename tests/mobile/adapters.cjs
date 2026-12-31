@@ -408,7 +408,43 @@ async function testDelivery(pricing) {
   console.log('PASS', pricing, 'checkout, funding, six recovered actions, exception drafts, receipt replay, customer inbox and proof export');
 }
 
-Promise.all([testOperator('agent'), testOperator('driver'), testCustomer(), testDelivery('signed'), testDelivery('manual')]).catch(error => {
+async function testConversation(role) {
+  const fixture = JSON.parse(fs.readFileSync(process.argv[3] + '.conversations', 'utf8'))[role];
+  const customer = role === 'customer';
+  const factory = load(role, customer ? 'delivery-conversations.ts' : 'delivery-conversations.js',
+    {}, customer ? 'deliveryConversations' : undefined);
+  const create = customer ? factory : factory.deliveryConversations;
+  const id = fixture.history.assignmentId;
+  const base = '/mobile/' + role + '/conversations';
+  const replies = [
+    [base, fixture.inbox],
+    [base + '/' + id + '?after=0', fixture.history],
+    [base + '/' + id + '/read', fixture.read],
+    [base + '/' + id + '?after=0', fixture.replay],
+  ];
+  const chat = create(role, async (url, body) => {
+    const [expected, response] = replies.shift();
+    assert.equal(url, expected);
+    if (url.endsWith('/read')) assert.deepEqual([...body.receipts], fixture.read.receipts);
+    else assert.equal(body, undefined);
+    return response;
+  }, () => assert.fail('Unexpected send'), () => false);
+  try {
+    const inbox = await chat.list();
+    assert.equal(inbox.items[0].unreadCount, 2);
+    const thread = chat.thread(inbox.items[0].assignmentId);
+    const history = await thread.refresh();
+    await thread.acknowledge(history.messages.filter(m => m.unread).map(m => m.receipt));
+    const replay = await thread.refresh({restart:true});
+    assert.equal(replay.messages.length, 3);
+    assert.ok(replay.messages.every(m => !m.unread));
+    assert.equal(replies.length, 0);
+    console.log('PASS', role, 'conversation history and private read replay');
+  } finally { chat.dispose(); }
+}
+
+Promise.all([testOperator('agent'), testOperator('driver'), testCustomer(), testDelivery('signed'), testDelivery('manual'),
+  ...['agent','driver','customer'].map(testConversation)]).catch(error => {
   console.error(error);
   process.exitCode = 1;
 });
