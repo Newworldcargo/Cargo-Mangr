@@ -34,7 +34,10 @@ final class Workboard
             $query->where('shipments.captain_id', $g->profile_id)->where('a.state', '!=', 'agent_offer');
         }
         return $query->select('shipments.id', 'shipments.status_id', 'shipments.code', 'shipments.barcode',
-            'shipments.client_address', 'shipments.reciver_address', 'a.id as assignment', 'a.state', 'a.revision as version', 'a.position', 'a.expires_at', 'incident.status as incident_status');
+            'shipments.client_address', 'shipments.reciver_address', 'a.id as assignment', 'a.state', 'a.revision as version', 'a.position', 'a.expires_at',
+            'incident.status as incident_status', 'incident.id as incident_id', 'incident.review_by as incident_due')
+            ->selectSub(DB::table('mobile_incident_ownership')->whereColumn('incident_id', 'incident.id')
+                ->latest('id')->limit(1)->select('owner_id'), 'incident_owner');
     }
 
     private function events(Operator $operator)
@@ -115,6 +118,7 @@ final class Workboard
     {
         $driver = $operator->grant->app === 'driver';
         $accepted = $s->state !== $operator->grant->app.'_offer';
+        $deadline = $accepted && $s->incident_id ? Carbon::parse($s->incident_due) : null;
         $destination = $driver ? $s->reciver_address : $s->client_address;
         return [
             'id' => (int) $s->assignment, 'revision' => (int) $s->version, 'state' => $s->state,
@@ -132,6 +136,12 @@ final class Workboard
             ] : null,
             'custodian' => Dispatch::custodian($s->state),
             'incidentStatus' => $s->incident_status,
+            'incidentReview' => $deadline ? [
+                'id' => (int) $s->incident_id,
+                'reviewBy' => $deadline->utc()->toIso8601String(),
+                'overdue' => $deadline->lte(now()),
+                'claimed' => $s->incident_owner !== null,
+            ] : null,
             'reportableIssues' => $s->incident_status ? [] : Dispatch::issues($s->state, $operator->grant->app),
             'canTenderReturn' => $s->incident_status === 'return_authorized'
                 && Dispatch::custodian($s->state) === $operator->grant->app,

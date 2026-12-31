@@ -797,6 +797,51 @@ class MobileOperationsTest extends TestCase
         $this->assertEquals(Shipment::DELIVERED_STATUS, $s->fresh()->status_id);
     }
 
+    public function test_incident_review_projection_hides_staff_and_preserves_return_permissions(): void
+    {
+        $this->acceptedJob();
+        $manifest = fn ($role) => $this->send($role, 'GET', 'assignments')->assertOk()->json('data.items.0');
+        $this->assertArrayHasKey('incidentReview', $manifest('agent'));
+        $this->assertNull($manifest('agent')['incidentReview']);
+        $this->action('agent', 'collect', 3)->assertOk();
+        $this->reportIssue('agent', 'damaged', 4)->assertOk();
+        $case = DB::table('mobile_delivery_incidents')->first();
+        $expected = ['id'=>$case->id, 'reviewBy'=>\Illuminate\Support\Carbon::parse($case->review_by)->utc()->toIso8601String(),
+            'overdue'=>false, 'claimed'=>false];
+        $this->assertSame($expected, $manifest('driver')['incidentReview']);
+        $store = route('shipments.dispatch.store', $this->shipment->id);
+        $input = ['mobile_action'=>'ownership', 'assignment'=>$this->id, 'revision'=>5, 'incident'=>$case->id];
+        $this->actingAs($this->admin)->postJson($store, $input + ['operation'=>'claim', 'version'=>0,
+            'note'=>'Internal review only'])->assertRedirect();
+        $expected['claimed'] = true;
+        $this->assertSame($expected, $manifest('agent')['incidentReview']);
+        $this->decideIssue('authorize_return', 5)->assertRedirect();
+        $past = now()->subMinute()->startOfSecond();
+        DB::table('mobile_delivery_incidents')->update(['review_by'=>$past]);
+        $expected['overdue'] = true;
+        $expected['reviewBy'] = $past->utc()->toIso8601String();
+        foreach (['agent','driver'] as $role) {
+            $item = $manifest($role);
+            $this->assertSame($expected, $item['incidentReview']);
+            $this->assertSame('return_authorized', $item['incidentStatus']);
+            $this->assertSame($role === 'agent', $item['canTenderReturn']);
+            $this->assertSame([], $item['actions']);
+            $this->assertStringNotContainsString('Internal review only', json_encode($item));
+            $this->assertStringNotContainsString('Verified by dispatch', json_encode($item));
+            $this->assertArrayNotHasKey('incident_owner', $item);
+            if ($file = getenv('NWC_MOBILE_FIXTURES')) {
+                file_put_contents($file.'.incident.'.$role, json_encode($item, JSON_THROW_ON_ERROR));
+            }
+        }
+        $this->send('agent', 'POST', "assignments/{$this->id}/scan", ['reference'=>'BOX-1'])
+            ->assertOk()->assertJsonPath('data.incidentReview', $expected);
+        $this->actingAs($this->admin)->postJson($store, array_replace($input, [
+            'revision'=>6, 'operation'=>'release', 'version'=>DB::table('mobile_incident_ownership')->max('id'),
+            'note'=>'Shift change']))->assertRedirect();
+        $expected['claimed'] = false;
+        $this->assertSame($expected, $manifest('agent')['incidentReview']);
+    }
+
     public function test_incident_review_enforces_branch_and_excludes_assignment_participants(): void
     {
         $this->acceptedJob();

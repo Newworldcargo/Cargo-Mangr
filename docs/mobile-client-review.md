@@ -50,7 +50,7 @@ The operator exception command still prepares a draft after reading the manifest
 
 ```sh
 export NWC_MOBILE_FIXTURES="$private_dir/fixtures.json"
-vendor/bin/phpunit --filter 'test_native_booking_enters_staff_review|test_mobile_saved_methods_and_operator_contracts|PortalSavedMethodTest|test_phase_three_customer_wallet_is_read_only_and_checkout_is_price_bound|test_float_top_up_mismatch_cannot_create_credit' &&
+vendor/bin/phpunit --filter 'test_incident_review_projection|test_native_booking_enters_staff_review|test_mobile_saved_methods_and_operator_contracts|PortalSavedMethodTest|test_phase_three_customer_wallet_is_read_only_and_checkout_is_price_bound|test_float_top_up_mismatch_cannot_create_credit' &&
 node tests/mobile/adapters.cjs "$private_dir" "$NWC_MOBILE_FIXTURES"
 python3 -B tests/scripts/test_mobile_contracts.py
 python3 -B tests/scripts/test_staging_auth.py

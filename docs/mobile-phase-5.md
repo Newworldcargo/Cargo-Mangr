@@ -21,6 +21,16 @@ Use the existing Agent or Driver bearer session, JSON and `X-NWC-Mobile-Client: 
 
 Parcel issues are `missing`, `damaged` and `return_to_branch`.
 
+### Showing review progress in Agent and Driver
+
+The assignment list and scan response now include an optional `incidentReview` on each item. It is null without an open hold. Older builds can ignore it. The reviewed `manifestItem` mapper currently drops it. Preserve this object when adding a case number and deadline to the existing hold display.
+
+```json
+{"incidentStatus":"return_authorized","incidentReview":{"id":12,"reviewBy":"2026-12-31T14:30:00+00:00","overdue":true,"claimed":true}}
+```
+
+Show the incident ID as a support reference. Render the UTC deadline in local time. Use the server's overdue and claimed flags. Neither value grants a physical action. Keep using `incidentStatus`, `actions`, `custodian` and `canTenderReturn` for permissions. Refresh on screen focus and manual reload. A reviewer change alone does not advance the assignment revision or send a refresh signal. Do not retain review data after logout or grant loss. No additional polling is required.
+
 ### Receipts and network failures
 
 A 200 response wraps the existing activity receipt in `data`. Check assignmentId, actor, action (`report_delivery_failed` in the example, or `tender`), unchanged state, revision exactly one greater and a nonempty receipt. Use the existing activity cursor to look for that same event after an uncertain write. Extend the app matcher for these new actions. Never infer success from a different assignment or automatically repeat a physical action. An identical retry at the original revision by the same authorized operator returns the original receipt. Refresh before deciding what can happen next.

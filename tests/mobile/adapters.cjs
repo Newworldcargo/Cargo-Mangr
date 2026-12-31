@@ -20,7 +20,22 @@ function load(role, name, bindings = {}, symbol) {
   return module.exports;
 }
 
+function testIncidentReview(role) {
+  const item = JSON.parse(fs.readFileSync(process.argv[3] + '.incident.' + role, 'utf8'));
+  const { manifestItem } = load(role, 'dispatch.js');
+  const { incidentEvent } = load(role, 'delivery-exceptions.js');
+  const { incidentReview, ...legacy } = item;
+  assert.equal(incidentReview.claimed, true);
+  assert.equal(incidentReview.overdue, true);
+  const parsed = manifestItem(role, item);
+  assert.deepEqual(parsed, manifestItem(role, legacy));
+  assert.equal(parsed.actions.length, 0);
+  assert.equal(incidentEvent(role, parsed, 'tender'), role === 'agent');
+  console.log('PASS', role, 'incident hold and return authorization with and without review progress');
+}
+
 async function testOperator(role) {
+  testIncidentReview(role);
   const fixture = data[role];
   const board = load(role, 'work-dashboard.js').parseDashboard(fixture.dashboard, role, fixture.id);
   assert.equal(board.offers, 1);

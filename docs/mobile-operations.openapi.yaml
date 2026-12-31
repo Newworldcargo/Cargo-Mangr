@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Newworld Cargo staging mobile operations
-  version: 1.5.0
+  version: 1.6.0
 servers:
 - url: https://staging.newworldcargo.com/api/v1/mobile
 security:
@@ -280,6 +280,58 @@ paths:
                 reference:
                   type: string
                   pattern: ^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,79}$
+  /{role}/assignments/{assignment}/incidents:
+    post:
+      operationId: reportOrTenderIncident
+      parameters:
+      - in: header
+        name: X-NWC-Mobile-Client
+        required: true
+        schema: {type: string, enum: ['1']}
+      - in: path
+        name: role
+        required: true
+        schema: {type: string, enum: [agent, driver]}
+      - in: path
+        name: assignment
+        required: true
+        schema: {type: integer, minimum: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - type: object
+                required: [revision, action, issue]
+                additionalProperties: false
+                properties:
+                  revision: {type: integer, minimum: 1, maximum: 2147483647}
+                  action: {type: string, enum: [report]}
+                  issue:
+                    type: string
+                    description: Choose only from the current assignment's reportableIssues.
+                    enum: [missing, damaged, return_to_branch, pickup_failed, handover_failed, delivery_failed, disputed_delivery, reassignment]
+              - type: object
+                required: [revision, action, reference]
+                additionalProperties: false
+                properties:
+                  revision: {type: integer, minimum: 1, maximum: 2147483647}
+                  action: {type: string, enum: [tender]}
+                  reference: {type: string, minLength: 1, maxLength: 80}
+      responses:
+        '200':
+          description: Committed report or return tender receipt. Branch receipt is separate.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Receipt'
+        default:
+          description: 401/403 end session, 404/409 refresh, 415 JSON body only, 422 invalid fields, 429 back off
   /{role}/assignments/{assignment}/actions:
     post:
       operationId: transitionAssignment
@@ -1494,6 +1546,25 @@ components:
           - declined
           - expired
           - delivered
+        incidentStatus:
+          type: string
+          nullable: true
+          enum: [review, return_authorized, tendered, null]
+        incidentReview:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [id, reviewBy, overdue, claimed]
+          properties:
+            id: {type: integer, minimum: 1}
+            reviewBy: {type: string, format: date-time}
+            overdue: {type: boolean}
+            claimed: {type: boolean}
+        reportableIssues:
+          type: array
+          items: {type: string}
+        canTenderReturn:
+          type: boolean
         actions:
           type: array
           items:
@@ -1595,6 +1666,15 @@ components:
           - release
           - receive
           - present
+          - report_missing
+          - report_damaged
+          - report_return_to_branch
+          - report_pickup_failed
+          - report_handover_failed
+          - report_delivery_failed
+          - report_disputed_delivery
+          - report_reassignment
+          - tender
           - confirm
         state:
           type: string
