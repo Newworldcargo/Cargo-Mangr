@@ -93,6 +93,70 @@ async function testCustomer() {
   console.log('PASS customer dashboard, saved methods and invoice recovery');
 }
 
+async function testFunding(trace) {
+  const { walletApi } = load('agent', 'operator-wallet.js');
+  const id = trace.purchase.id;
+  const calls = [
+    ['', undefined, trace.walletBefore],
+    ['/purchases', trace.funding, trace.purchase],
+    ['', undefined, trace.walletPending],
+    ['/purchases/' + id + '/verify', {}, trace.credit],
+    ['', undefined, trace.walletCredited],
+  ];
+  const wallet = walletApi('agent', async (url, body) => {
+    const [path, expected, response] = calls.shift();
+    assert.equal(url, '/mobile/agent/wallet' + path);
+    assert.deepEqual(body && JSON.parse(JSON.stringify(body)), expected);
+    return { status: 200, json: { data: response } };
+  });
+  const state = await wallet('fixture');
+  assert.equal((await wallet('fixture', {
+    state, amount: '10.00', phone: trace.funding.phone, requestId: trace.funding.requestId,
+  })).id, id);
+  const resumed = await wallet('fixture');
+  assert.equal(resumed.purchasesEnabled, false);
+  assert.equal((await wallet('fixture', { verify: resumed.pendingPurchase.id })).status, 'credited');
+  assert.equal((await wallet('fixture')).availableMinor, 1000);
+  assert.equal(calls.length, 0);
+}
+
+function operatorDispatch(role, clock, transport) {
+  const { dispatchApi } = load(role, 'dispatch.js', {
+    Date: clock,
+    require(name) {
+      assert.equal(name, './delivery-exceptions');
+      return load(role, 'delivery-exceptions.js');
+    },
+  });
+  return dispatchApi(role, transport);
+}
+
+function recoveryApi(role, clock, read) {
+  return operatorDispatch(role, clock, async (url, body, token, verb) => {
+    assert.equal(verb, 'GET');
+    assert.equal(body, null);
+    return { status: 200, json: { data: read(url) } };
+  });
+}
+
+async function testRecovery(role, clock, item, body, result, activity) {
+  const command = { kind: 'reconcile', item, action: body.action, after: 0, cancelled: () => false };
+  const recover = page => recoveryApi(role, clock, url => {
+    assert.equal(url, '/mobile/' + role + '/activity?after=0');
+    return page;
+  })('fixture', command);
+  const match = await recover(activity);
+  assert.equal(match.status, 'confirmed');
+  assert.equal(match.receipt, result.receipt);
+  assert.equal(match.revision, result.revision);
+  assert.equal((await recover({ events: [], nextAfter: 0, hasMore: false })).status, 'unconfirmed');
+  const change = patch => ({ ...activity, events: activity.events.map(event =>
+    event.receipt === result.receipt ? { ...event, ...patch } : event) });
+  assert.equal((await recover(change({ assignmentId: item.id + 100 }))).status, 'unconfirmed');
+  assert.equal((await recover(change({ actor: 'dispatch' }))).status, 'changed');
+  await assert.rejects(recover(change({ receipt: '' })), /Invalid receipt/);
+}
+
 async function testDelivery(pricing) {
   const trace = JSON.parse(fs.readFileSync(process.argv[3] + '.' + pricing, 'utf8'));
   const base = '/api/v1/payments/invoices/' + trace.id;
@@ -126,9 +190,10 @@ async function testDelivery(pricing) {
 
   const clock = class extends Date { static now() { return trace.clock; } };
   assert.equal(trace.steps.length, 6);
-  for (const { role, manifest, body, result } of trace.steps) {
-    const { dispatchApi } = load(role, 'dispatch.js', { Date: clock });
-    const dispatch = dispatchApi(role, async (url, payload, token, verb) => {
+  await testFunding(trace);
+  for (const { role, manifest, body, result, activity } of trace.steps) {
+    const createDispatch = transport => operatorDispatch(role, clock, transport);
+    const dispatch = createDispatch(async (url, payload, token, verb) => {
       const prefix = '/mobile/' + role + '/assignments';
       if (verb === 'GET') {
         assert.equal(url, prefix + '?page=1');
@@ -141,15 +206,51 @@ async function testDelivery(pricing) {
     });
     const list = await dispatch('fixture', { kind: 'list', cancelled: () => false });
     const item = list.find(entry => entry.id === trace.assignment);
-    await dispatch('fixture', { kind: 'action', action: body.action, reference: trace.label, item });
+    const action = { kind: 'action', action: body.action, reference: trace.label, item };
+    await dispatch('fixture', action);
+    const requests = [];
+    const lost = createDispatch(async (url, payload, token, verb) => {
+      requests.push([verb, url]);
+      if (verb === 'POST') {
+        assert.deepEqual(JSON.parse(JSON.stringify(payload)), body);
+        throw Error('Connection lost after commit');
+      }
+      return { status: 200, json: { data: activity } };
+    });
+    const recovered = await lost('fixture', action);
+    assert.equal(recovered.receipt, result.receipt);
+    assert.equal(recovered.actor, role);
+    assert.deepEqual(requests, [
+      ['POST', '/mobile/' + role + '/assignments/' + trace.assignment + '/actions'],
+      ['GET', '/mobile/' + role + '/activity?after=0'],
+    ]);
+    await testRecovery(role, clock, item, body, result, activity);
+    if (item.state === 'collected' || item.state === 'handover') {
+      assert.equal(item.custodian, 'agent');
+      const check = recoveryApi(role, clock, () => manifest);
+      const issue = role === 'agent' ? 'damaged' : 'handover_failed';
+      const draft = await check('fixture', { kind: 'exception', item, issue, cancelled: () => false });
+      assert.equal(draft.status, 'draft');
+      assert.equal(draft.stopSharing, true);
+      assert.equal(draft.report.custodian, 'agent');
+    }
   }
+  const check = recoveryApi('driver', clock, url => {
+    assert.equal(url, '/mobile/driver/assignments?page=1');
+    return trace.awaiting;
+  });
+  const [presented] = await check('fixture', { kind: 'list', cancelled: () => false });
+  const dispute = { kind: 'exception', issue: 'disputed_delivery', item: presented, cancelled: () => false };
+  assert.equal((await check('fixture', dispute)).report.custodian, 'driver');
+  const stale = { ...presented, revision: presented.revision - 1 };
+  assert.equal((await check('fixture', { ...dispute, item: stale })).status, 'changed');
   const customer = load('customer', 'customer-dashboard.ts', { apiClient }, '({ customerDashboardQuery, confirmReceipt })');
   const { receipts } = await customer.customerDashboardQuery(1).queryFn();
   const proof = receipts.find(item => item.id === trace.assignment);
   const event = await customer.confirmReceipt(proof);
   assert.equal((await customer.confirmReceipt(proof)).receipt, event.receipt);
   assert.equal(calls.length, 0);
-  console.log('PASS', pricing, 'checkout recovery, six custody actions and customer confirmation replay');
+  console.log('PASS', pricing, 'checkout, funding, six recovered actions, exception drafts and receipt replay');
 }
 
 Promise.all([testOperator('agent'), testOperator('driver'), testCustomer(), testDelivery('signed'), testDelivery('manual')]).catch(error => {

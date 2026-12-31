@@ -6,9 +6,9 @@ All three use `feature/mobile-staging-api`. These revisions describe GitHub sour
 
 | App | Source reviewed | Tested with Laravel fixtures |
 | --- | --- | --- |
-| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/24b89f16ed2851a038355d00ad0c2f780676658f/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form and checkout state | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove |
-| [Agent](https://github.com/Greenwebb/ncw-agents/tree/ee2c5784ab504b4466ec2827e82489e5acbe25b5/src/infrastructure/auth) | Dispatch, wallet and work dashboard | Offer manifest, dashboard, wallet pagination, review hold, custody actions |
-| [Driver](https://github.com/Greenwebb/nwc-driver/tree/6b3e850c981f22c1c8633c8ec1a39d5cb28f9c23/src/infrastructure/auth) | Dispatch, wallet and work dashboard | Offer manifest, dashboard, wallet pagination, review hold, custody actions |
+| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/bad23745d401927aaeba9cb67b20aa53a323ac69/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form and checkout state | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove |
+| [Agent](https://github.com/Greenwebb/ncw-agents/tree/d0a40fe2201e1d399a6a7052aec90cf2c2b2536b/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and work dashboard | Manifest, dashboard, statement pages, review holds, custody and lost-response checks |
+| [Driver](https://github.com/Greenwebb/nwc-driver/tree/b04bc43b794d8c52c183179085b16a803b715d8a/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and work dashboard | Manifest, dashboard, statement pages, review holds, custody and lost-response checks |
 
 ### Customer checkout
 
@@ -22,6 +22,12 @@ Use the Customer bearer session and `X-NWC-Mobile-Client: 1`. Include the sessio
 ### Payment recovery and statements
 
 Customer checks the latest attempt when reopening a bill and requires a matching string invoiceId. A missing or mismatched reference must never be treated as permission to collect again. Both operator apps now read pendingPurchase and reviewPurchases, suppress additional purchases on hold and use nextBefore for older entries. Keep integer statement IDs and amounts, and preserve the separate pending and review responses for older builds. A settlement approval alone does not confirm an external transfer. See [Phase 3](mobile-phase-3.md) and [the Phase 4 rehearsal](mobile-phase-4.md).
+
+### Dispatch recovery
+
+Each operator adapter now imports `delivery-exceptions.js` alongside `dispatch.js`. Include both files in the private replay directory. After a lost action response, read `GET /api/v1/mobile/{role}/activity?after=0` using the original role session. Continue with the returned cursor. Confirm the original action only when the assignment ID, next revision, actor, action, expected state and nonempty receipt match. A later assignment for the same shipment cannot prove an earlier action.
+
+The current operator exception command prepares a draft after reading the manifest. It cannot file an incident, authorize a replacement, move custody, confirm delivery or adjust a wallet. A disputed handoff must remain unconfirmed while dispatch investigates. Customer support and returns are separate workflows. Their new Phase 5 adapters have not been verified by the Phase 4 rehearsal.
 
 ## Repeat for each mobile-facing backend change
 

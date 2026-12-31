@@ -44,6 +44,21 @@ The [reviewed mobile revisions and reproduction steps](mobile-client-review.md) 
 
 The adapter harness replays the recorded Laravel results through the reviewed app code. It compares request paths and bodies, loses the first collection response deliberately, recovers the paid invoice, and validates all six operator actions and two Customer confirmation responses. It also checks that a legacy saved method clears the payer. Rerun the PHP tests before every replay in a fresh private directory. Keep fixture files out of source control.
 
+### Integrated delivery rehearsal
+
+The backend at `7d4a919e` was checked with Customer `bad23745`, Agent `d0a40fe2` and Driver `b04bc43b`. The rehearsal uses a disposable database, simulated provider responses and isolated notification listeners. Four scenarios cover staff and signed pricing, signed callback replay and missed-callback recovery. Staff conversion, approval, dispatch, billing and offers use the HTTP routes. The test provisions operator terms directly and buys float through the wallet API.
+
+| Test pricing (ZMW) | Customer receipt | Agent float purchase | Delivery fee | Agent commission | Driver commission | Recorded contribution |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Staff price | 100.00 | 10.00 | 5.00 | 10.00 | 2.50 | 92.50 |
+| Signed quote | 89.20 | 10.00 | 5.00 | 8.92 | 2.50 | 82.78 |
+
+These are fixture values. The Agent's remaining float is ZMW 5.00. Both commissions remain pending. A repeated purchase or verification posts one credit. Customer confirmation replay produces one delivery event, one fee and two commissions. The financial overview excludes the float purchase from contribution.
+
+Across both pricing paths, each of the six operator actions recovers from a simulated lost response with one POST followed by one activity GET. Neither app repeats the write. Missing, stale, mismatched and empty evidence cannot authorize a repeated action. The Agent remains custodian until Driver receipt. A disputed delivery draft leaves the Driver as custodian. Rejected or stale Customer confirmations leave the job awaiting confirmation with no delivery fee or commission posted.
+
+The staged routes returned JSON 401 for unauthenticated Customer dashboard and invoice intent reads, and for both operator manifests, activity feeds and wallets. Staging mobile collections were enabled at verification. Treat any prompt as a potential debit. The app component resume checks used mocked native events. Installed builds, actual device restarts, live payment settlement, physical scans and real GPS remain separate checks.
+
 ### Staging operator check
 
 Run `python3 scripts/phase-4-readiness.py` from the backend Git checkout on the staging VPS. It compares the scoped mobile files in the local deployment against HEAD, checks registered migrations and resolves representative routes without dispatching them. It checks effective sandbox configuration locally without printing credentials or contacting Lipila. A successful result does not verify provider credentials, external webhook delivery, installed app versions or the entire server revision.
