@@ -6,8 +6,8 @@ const vm = require('node:vm');
 const { createHash } = require('node:crypto');
 const { stripTypeScriptTypes } = require('node:module');
 const clients = require('./clients.json');
-const checkConfirmation = process.argv[4] === '--customer-confirmation';
-if (checkConfirmation) Object.assign(clients.customer.files, require('./customer-confirmation.json'));
+const integration = process.argv[4] === '--integration';
+if (integration) for (const [role, files] of Object.entries(require('./integration-adapters.json'))) Object.assign(clients[role].files, files);
 const root = process.argv[2];
 const data = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
 
@@ -30,7 +30,14 @@ function testIncidentReview(role) {
   assert.equal(incidentReview.claimed, true);
   assert.equal(incidentReview.overdue, true);
   const parsed = manifestItem(role, item);
-  assert.deepEqual(parsed, manifestItem(role, legacy));
+  const baseline = manifestItem(role, legacy);
+  if (integration) {
+    assert.equal(parsed.incidentReview.claimed, true);
+    assert.equal(parsed.incidentReview.overdue, true);
+    assert.equal(parsed.incidentReview.reviewBy, incidentReview.reviewBy);
+    assert.equal(baseline.incidentReview, null);
+    assert.deepEqual({...parsed, incidentReview:null}, {...baseline});
+  } else assert.deepEqual(parsed, baseline);
   assert.equal(parsed.actions.length, 0);
   assert.equal(incidentEvent(role, parsed, 'tender'), role === 'agent');
   console.log('PASS', role, 'incident hold and return authorization with and without review progress');
@@ -193,7 +200,9 @@ async function verifyRestart(open, id, receipt, status) {
   assert.equal(pending.length, 1);
   assert.equal(pending[0].id, id);
   await assert.rejects(resumed.finish(pending[0], true));
-  const review = await resumed.check(id);
+  const batch = await resumed.checkAll();
+  assert.equal(batch.length, 1);
+  const [review] = batch;
   assert.equal(review.result.status, status);
   const evidence = status === 'shipment_evidence' ? review.result.evidence : review.result;
   assert.equal(evidence.receipt, receipt);
@@ -247,12 +256,11 @@ async function customerRestart(trace, proof, deliveryEvidence) {
         if (url === '/api/v1/profile') return { data: { id } };
         if (url === '/api/v1/mobile/customer/dashboard')
           return { data: writes ? trace.completedDashboard : trace.dashboard };
-        if (checkConfirmation) {
+        {
           assert.equal(url, '/api/v1/mobile/customer/assignments/' + proof.id + '/confirmation?revision=' + proof.revision);
           return { data: trace.confirmation };
         }
-        assert.equal(url, '/api/v1/shipments/' + proof.shipmentId + '/proof-of-delivery');
-        return { data: trace.evidence };
+
       },
       async post(url, body) {
         assert.equal(url, '/api/v1/mobile/customer/assignments/' + proof.id + '/confirm');
@@ -270,9 +278,9 @@ async function customerRestart(trace, proof, deliveryEvidence) {
     return service(() => false);
   }
   await assert.rejects((await open()).submit(proof, true), /App closed/);
-  await verifyRestart(open, proof.id, trace.receipts[0].receipt, checkConfirmation ? 'confirmed' : 'shipment_evidence');
+  await verifyRestart(open, proof.id, trace.receipts[0].receipt, 'confirmed');
   assert.equal(writes, 1);
-  console.log('PASS six operator restarts and customer', checkConfirmation ? 'confirmation' : 'shipment evidence', 'without repeated writes');
+  console.log('PASS six operator restarts and customer', 'confirmation', 'without repeated writes');
 }
 
 async function testDelivery(pricing) {
