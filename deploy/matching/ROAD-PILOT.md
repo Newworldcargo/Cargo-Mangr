@@ -1,10 +1,10 @@
 # Central Lusaka road routing pilot
 
-The [v0.17 routing API](https://github.com/Greenwebb/matching-engine/blob/295932420f45c2a042d196d269b5c77456082628/docs/ROUTING.md) runs inside the existing private Go process. Laravel verifies grants, availability, float, payment, custody, branch scope and current shipment state. Go computes paths, ranks drivers and plans fleets. GPS stays subject to the existing consent and service windows. This integration does not start a location poller.
+The [v0.18 routing API](https://github.com/Greenwebb/matching-engine/blob/b1378358380ba5351194008b92456c6da3a803a8/docs/ROUTING.md) runs inside the existing private Go process. Laravel verifies grants, availability, float, payment, custody, branch scope and current shipment state. Go computes paths, ranks drivers and plans fleets. GPS stays subject to the existing consent and service windows. This integration does not start a location poller.
 
 ## Staging findings · 31 December 2026
 
-Staging uses [29593242](https://github.com/Greenwebb/matching-engine/tree/295932420f45c2a042d196d269b5c77456082628) on fix/bounded-road-pairs. Its code matches 227f15b9, followed by a documentation change. The graph contains 26,086 nodes and 5,300 highway ways. The staging process reported about 16 MiB after the checks. This is a sample, not a capacity limit.
+Staging uses [b1378358](https://github.com/Greenwebb/matching-engine/tree/b1378358380ba5351194008b92456c6da3a803a8) on integration/nwc-v018-road-pairs. Its code matches a878e404, followed by a documentation change. The graph contains 26,086 nodes and 5,300 highway ways. The staging process reported about 16 MiB after the checks. This is a sample, not a capacity limit.
 
 Run `php scripts/road-rehearsal.php --coverage` after installing the script. It tests 30 directed pairs without Google or assignments. It exits unsuccessfully if any search is incomplete. All 30 pairs passed on staging and the off-map point was rejected. All 26 previously successful routes retained their exact returned metres and whole seconds. A separate local comparison against a full reverse search on this graph confirmed the same distances and times for all 30 pairs.
 

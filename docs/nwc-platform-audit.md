@@ -4,7 +4,7 @@
 
 ## Staging follow-up
 
-The integrated staging branch now includes the upload gateway, gated [operator reads](mobile-production-access.md) and [exact payment recovery](mobile-client-review.md). Both additive migrations ran on staging, bringing the registered total to 219 with none pending. The 76 gateway checks include unauthenticated upload and payment recovery requests. The original findings below are a dated baseline.
+The integrated staging branch now includes the upload gateway, gated [operator reads](mobile-production-access.md) and [exact payment recovery](mobile-client-review.md). The P0.2 integration includes ebf9f7ab, the canonical request lookup and the legacy migration. Staging has 221 registered migrations and none pending. The v0.18 engine build includes the bounded road search. The 76 gateway checks include unauthenticated upload and payment recovery requests. The original findings below are a dated baseline.
 
 The next acceptance run needs a Customer build that accepts signed local ZMW quotes, a real hub and eligible vehicle, and separate approved operators. Keep automatic dispatch and advance pricing off until those inputs are ready. Verify the phone upload, interrupted payment recovery, one receipt and the full pickup and handover sequence. The [updated road pilot](../deploy/matching/ROAD-PILOT.md) passes all 30 directed routes. Staging selects Google for future local advance quotes. Keep advance pricing and automatic dispatch off pending field checks.
 

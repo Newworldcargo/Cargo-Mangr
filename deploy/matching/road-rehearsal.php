@@ -101,6 +101,13 @@ try {
         throw new RuntimeException('ROAD_FLEET_FAILED');
     }
     echo "PASS road fleet preview, zero assignments\n";
+    $batch['stops'][1]['position'] = ['lat'=>-16,'lon'=>26];
+    $unreachable = $go->fleetPreview($batch,$key());
+    if ($unreachable['assigned'] !== 0 || $unreachable['planned'] !== 0
+        || ($unreachable['unassigned'][0]['reason'] ?? '') !== 'OFF_MAP') {
+        throw new RuntimeException('FLEET_COVERAGE_REASON');
+    }
+    echo "PASS off-map fleet stop remains unassigned\n";
 } catch (Throwable $e) {
     $error = $e;
 } finally {
