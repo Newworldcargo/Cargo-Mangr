@@ -107,9 +107,13 @@ class LipilaPayments
                 'provider' => 'lipila', 'method' => $input['method'], 'status' => 'processing',
                 'currency' => $currency, 'amount_minor' => $amountMinor, 'revision' => 1,
                 'shipment_id' => $shipment->id, 'request_key' => $requestKey, 'request_fingerprint' => $fingerprint,
-                'provider_environment' => config('lipila.base_url'),
+                'provider_environment' => $this->gateway->endpoint(),
                 'initiated_by' => $initiatedBy, 'billing_snapshot' => isset($input['network']) ? array_merge($invoice->online_payment_details ?? [], ['network' => $input['network']]) : $invoice->online_payment_details,
             ]);
+            if ($this->gateway instanceof StagingCollection) {
+                abort_unless($reviewedMinor !== null && !$initiatedBy && !$restarting && $input['method'] === 'mobile-money', 403);
+                $this->gateway->reserve($newIntent->intent_id, $amountMinor);
+            }
             if ($restarting) {
                 $existing->update(['superseded_by' => $newIntent->id]);
                 app(AuditLogService::class)->createLog('online_payment_restarted', $newIntent, null, [], [
@@ -151,7 +155,7 @@ class LipilaPayments
     public function refresh(PortalPaymentIntent $intent, bool $notification = false): PortalPaymentIntent
     {
         if ($intent->provider !== 'lipila' || in_array($intent->status, ['succeeded', 'review'], true) || (!$notification && $intent->status === 'failed')) return $intent;
-        if ($intent->provider_environment && $intent->provider_environment !== config('lipila.base_url')) {
+        if ($intent->provider_environment && $intent->provider_environment !== $this->gateway->endpoint()) {
             if ($notification) throw new \RuntimeException('Payment belongs to another provider environment.');
             return $intent;
         }
@@ -182,7 +186,7 @@ class LipilaPayments
     {
         return $intent->provider === 'lipila' && $intent->method === 'mobile-money'
             && !$intent->initiated_by && !$intent->cash_override_at && !$intent->superseded_by && $intent->status === 'processing'
-            && (!$intent->provider_environment || $intent->provider_environment === config('lipila.base_url'))
+            && (!$intent->provider_environment || $intent->provider_environment === $this->gateway->endpoint())
             && $intent->created_at && $intent->created_at->copy()->addSeconds(self::CUSTOMER_RETRY_SECONDS)->isPast();
     }
 

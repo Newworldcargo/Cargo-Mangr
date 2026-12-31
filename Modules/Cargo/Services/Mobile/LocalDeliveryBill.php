@@ -11,6 +11,7 @@ use Modules\Cargo\Entities\{OnlineBookingRequest, Shipment, ShipmentDispatchEntr
 use Modules\Cargo\Services\{ShipmentDispatchService, ShipmentOperationAccessService};
 use Modules\CustomerPortalApi\Models\{PortalPaymentIntent, PortalShipmentDraft};
 use Modules\CustomerPortalApi\Services\PaymentAttemptGuard;
+use Modules\CustomerPortalApi\Services\StagingCollection;
 use Modules\CustomerPortalApi\Services\Portal\StagingDeviceGrant;
 use Modules\Users\Services\ImpersonationService;
 
@@ -90,7 +91,17 @@ final class LocalDeliveryBill
         return PortalPaymentIntent::from('customer_portal_payment_intents as p')
             ->join('shipment_payment_receipts as r','r.id','=','p.receipt_id')
             ->where('p.invoice_id',$bill->id)->where('p.client_id',$s->client_id)->where('p.shipment_id',$s->id)
-            ->whereNull('p.initiated_by')->where('p.provider_environment','https://api.lipila.dev')
+            ->whereNull('p.initiated_by')->where(function ($query) {
+                $query->where('p.provider_environment','https://api.lipila.dev');
+                if (StagingCollection::active()) {
+                    $query->orWhere(function ($live) {
+                        $live->where('p.provider_environment', StagingCollection::LIVE)
+                            ->whereIn('p.intent_id', function ($references) {
+                                $references->select('reference')->from('staging_live_collections')->where('role', 'customer');
+                            });
+                    });
+                }
+            })
             ->where('p.provider','lipila')->where('p.method','mobile-money')->where('p.status','succeeded')
             ->where('p.currency','ZMW')->where('p.amount_minor',$minor)->where('r.shipment_id',$s->id)
             ->where('r.currency','ZMW')->where('r.amount',$minor / 100)->where('r.refunded',false)

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use Illuminate\Http\Request;
+use Modules\CustomerPortalApi\Services\StagingCollection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Modules\Cargo\Services\Mobile\{Operator, OperatorWallet};
@@ -25,6 +26,7 @@ final class OperatorWalletController
     public function show(Request $request, string $role, LipilaGateway $gateway)
     {
         $wallet = new OperatorWallet(Operator::session($request,$role));
+        $liveGateway = StagingCollection::forUser($role, $wallet->user);
         $state = $wallet->summary();
         $page = $request->validate(['before'=>'sometimes|integer|min:1','limit'=>'sometimes|integer|between:1,50']);
         $limit = (int) ($page['limit'] ?? 50);
@@ -37,13 +39,15 @@ final class OperatorWalletController
         return $this->response($state + ['entries'=>$entries,'nextBefore'=>$more ? $entries->last()->id : null,
             'pendingPurchase'=>$open->firstWhere('status','pending'),
             'reviewPurchases'=>$open->where('status','review')->values(),
-            'purchasesEnabled'=>$open->isEmpty() && $this->sandbox() && $gateway->ready() && $wallet->terms
+            'purchasesEnabled'=>$open->isEmpty() && $this->sandbox()
+                && ($liveGateway ?? $gateway)->ready() && $wallet->terms
                 && $state['mode'] !== 'exempt' && $state['reasonCode'] !== 'TERMS_REVIEW']);
     }
 
     public function purchase(Request $request, string $role, LipilaGateway $gateway)
     {
-        Operator::session($request,$role);
+        $actor = Operator::session($request,$role);
+        $gateway = StagingCollection::forUser($role, $actor->user->id) ?? $gateway;
         abort_unless(is_int($request->input('amountMinor')) || is_string($request->input('amountMinor')),422);
         $request->merge(['phone'=>LipilaGateway::normalizePhone($request->input('phone'))]);
         $input = $request->validate(LipilaGateway::collectionInputRules('mobile-money') + [
@@ -66,6 +70,9 @@ final class OperatorWalletController
             abort_unless($input['amountMinor'] >= $wallet->rules['topup_min'] && $input['amountMinor'] <= $wallet->rules['topup_max'],422);
             $row = $key + ['id'=>(string) Str::uuid(),'terms_id'=>$wallet->terms->id,'amount_minor'=>$input['amountMinor'],
                 'fingerprint'=>$hash,'status'=>'pending','created_at'=>now(),'updated_at'=>now()];
+            if ($gateway instanceof StagingCollection) {
+                $gateway->reserve($row['id'], $row['amount_minor']);
+            }
             DB::table('operator_purchases')->insert($row);
             return [(object) $row,true];
         },3);
@@ -87,6 +94,7 @@ final class OperatorWalletController
         $key = ['id'=>$id,'user_id'=>$op->user->id,'role'=>$role];
         $row = DB::table('operator_purchases')->where($key)->first() ?? abort(404);
         if ($row->status !== 'pending') return $this->response(['id'=>$id,'status'=>$row->status]);
+        $gateway = StagingCollection::forReference($row->id, $role) ?? $gateway;
         abort_unless($this->sandbox() && $gateway->configured(),503);
         try {
             $data = $gateway->status($row->id);

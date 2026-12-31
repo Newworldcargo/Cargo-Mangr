@@ -3,6 +3,7 @@
 namespace Modules\CustomerPortalApi\Http\Controllers\Api\V1;
 
 use Illuminate\Http\Request;
+use Modules\CustomerPortalApi\Services\StagingCollection;
 use Illuminate\Support\Facades\Cache;
 use Modules\CustomerPortalApi\Services\Portal\PortalBffService;
 use Illuminate\Support\Facades\Http;
@@ -42,12 +43,14 @@ class PaymentController extends PortalController
             && in_array($bill->status, ['pending', 'unpaid'], true) && !$hasPayments
             && $summary['remaining']['amountMinor'] > 0 && $summary['paid']['amountMinor'] === 0
             && \Modules\CustomerPortalApi\Services\PaymentAttemptGuard::minorUnits($bill->total) === $summary['remaining']['amountMinor'];
-        $ready = config('customerportalapi.payment_provider') === 'lipila' && app(LipilaGateway::class)->ready();
+        $mobile = app(PortalBffService::class)->isMobileRequest($request);
+        $liveGateway = $mobile ? StagingCollection::forUser('customer', $this->customerContext->user()->id) : null;
+        $ready = $liveGateway ? $liveGateway->ready() : config('customerportalapi.payment_provider') === 'lipila' && app(LipilaGateway::class)->ready();
         $currency = strtoupper((string) $bill->currency);
         $methods = $ready && $payable && in_array($currency, ['ZMW', 'USD'], true)
             ? ($currency === 'ZMW' ? ['mobile-money', 'card'] : ['card']) : [];
-        if (app(PortalBffService::class)->isMobileRequest($request)) {
-            $methods = $this->mobileProviderAllowed() && in_array('mobile-money', $methods, true) ? ['mobile-money'] : [];
+        if ($mobile) {
+            $methods = ($liveGateway || $this->mobileProviderAllowed()) && in_array('mobile-money', $methods, true) ? ['mobile-money'] : [];
             $key = $this->mobileCheckoutKey($request, $client->id, $bill->id);
             if ($methods) {
                 Cache::put($key, $summary['remaining']['amountMinor'], 300);
@@ -88,7 +91,8 @@ class PaymentController extends PortalController
             ->first();
         if (!$invoice) return $this->problem($request, 'NOT_FOUND', 'Invoice not found.', 404);
         if (config('customerportalapi.payment_provider') === 'lipila') {
-            if (!app(LipilaGateway::class)->ready()) {
+            $liveGateway = $mobile ? StagingCollection::forUser('customer', $this->customerContext->user()->id) : null;
+            if (!($liveGateway ?? app(LipilaGateway::class))->ready()) {
                 return $this->problem($request, 'PAYMENTS_UNAVAILABLE', 'Online payments are currently unavailable. Please contact your branch.', 503);
             }
             $phone = LipilaGateway::normalizePhone($request->input('phone'));
@@ -106,7 +110,7 @@ class PaymentController extends PortalController
             if ($validation->fails()) return $this->problem($request, 'VALIDATION_FAILED', 'Please check your payment details.', 422, $validation->errors()->toArray());
             try {
                 $reviewedMinor = $mobile ? (int) Cache::get($this->mobileCheckoutKey($request, $client->id, $invoice->id), 0) : null;
-                $intent = app(LipilaPayments::class)->create($invoice, (int) $client->id,
+                $intent = ($liveGateway ? new LipilaPayments($liveGateway) : app(LipilaPayments::class))->create($invoice, (int) $client->id,
                     array_merge($validation->validated(), ['method' => $request->input('method')]), null, $reviewedMinor);
                 return $this->success($request, (new PortalPaymentIntentResource($intent))->resolve($request), 201);
             } catch (\Illuminate\Validation\ValidationException $e) {
@@ -177,10 +181,11 @@ class PaymentController extends PortalController
             ->whereHas('shipment', function ($query) use ($model) { $query->where('client_id', $model->client_id); })->exists()) {
             return $this->problem($request, 'NOT_FOUND', 'Payment intent not found.', 404);
         }
-        if ($model->provider === 'lipila' && app(LipilaGateway::class)->configured()
+        $liveGateway = StagingCollection::forReference($model->intent_id, 'customer');
+        if ($model->provider === 'lipila' && ($liveGateway ?? app(LipilaGateway::class))->configured()
             && (!app(PortalBffService::class)->isMobileRequest($request) || $this->mobileProviderAllowed())) {
             try {
-                $model = app(LipilaPayments::class)->refresh($model);
+                $model = ($liveGateway ? new LipilaPayments($liveGateway) : app(LipilaPayments::class))->refresh($model);
             } catch (\Throwable $e) {
                 Log::warning('Lipila status check deferred.', ['intent_id' => $model->intent_id, 'exception' => get_class($e)]);
             }

@@ -154,13 +154,68 @@ class MobileOperationsTest extends TestCase
         }
     }
 
+    private function configureLiveCollections(): void
+    {
+        config(['customerportalapi.payment_provider' => 'lipila', 'lipila.base_url' => 'https://api.lipila.dev',
+            'lipila.callback_url' => 'https://staging.newworldcargo.com/api/v1/payments/lipila/webhook',
+            'lipila.secret_key' => '', 'lipila.webhook_secret' => '', 'lipila.enabled' => false,
+            'lipila.staging_live' => ['enabled' => true, 'secret_key' => 'fixture',
+                'webhook_secret' => base64_encode(random_bytes(32))]]);
+    }
+
+    public function test_live_collection_replay_and_reconciliation_isolation(): void
+    {
+        $this->configureLiveCollections();
+        $this->terms('agent', []);
+        $this->terms('driver', []);
+        Http::fake(fn ($request) => $request->method() === 'POST' ? Http::response([], 504)
+            : Http::response(['referenceId' => $request['referenceId'], 'type' => 'Collection',
+                'currency' => 'ZMW', 'amount' => 5, 'status' => 'Successful']));
+        $this->assertFalse(app(\Modules\CustomerPortalApi\Services\LipilaGateway::class)->configured());
+        $gateway = \Modules\CustomerPortalApi\Services\StagingCollection::class;
+        $this->assertNull($gateway::forReference((string) \Illuminate\Support\Str::uuid(), 'agent'));
+        $this->app->detectEnvironment(fn () => 'production');
+        $this->assertFalse($gateway::active());
+        $this->app->detectEnvironment(fn () => 'staging');
+        $this->send('agent', 'GET', 'wallet')->assertJsonPath('data.purchasesEnabled', true);
+        $this->send('driver', 'GET', 'wallet')->assertJsonPath('data.purchasesEnabled', true);
+        $input = ['phone' => '0977000000', 'amountMinor' => 500, 'requestId' => (string) \Illuminate\Support\Str::uuid()];
+        config(['lipila.staging_live.enabled' => false]);
+        $this->send('driver', 'POST', 'wallet/purchases', $input)->assertStatus(503);
+        config(['lipila.staging_live.enabled' => true]);
+        $this->send('agent', 'POST', 'wallet/purchases', ['phone' => 'bad'] + $input)->assertUnprocessable();
+        $this->assertDatabaseCount('staging_live_collections', 0);
+        Http::assertNothingSent();
+        $id = $this->send('agent', 'POST', 'wallet/purchases', $input)->assertOk()->json('data.id');
+        $this->send('agent', 'POST', 'wallet/purchases', $input)->assertJsonPath('data.id', $id);
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => $request->url() === 'https://blz.lipila.io/api/v1/collections/mobile-money'
+            && $request->hasHeader('x-api-key', 'fixture') && $request->hasHeader('callbackUrl', config('lipila.callback_url')));
+        $payload = ['referenceId' => $id];
+        $time = (string) time();
+        $signature = hash_hmac('sha256', 'wallet.'.$time.'.'.json_encode($payload),
+            base64_decode(config('lipila.staging_live.webhook_secret')), true);
+        $this->postJson('/api/v1/payments/lipila/webhook', $payload, ['webhook-id' => 'wallet',
+            'webhook-timestamp' => $time, 'webhook-signature' => 'v1,'.base64_encode($signature)])->assertOk();
+        $this->assertDatabaseCount('operator_entries', 0);
+        $this->send('agent', 'POST', "wallet/purchases/$id/verify")->assertJsonPath('data.status', 'credited');
+        $this->send('agent', 'GET', 'wallet')->assertJsonPath('data.purchasesEnabled', true);
+        $this->send('driver', 'POST', "wallet/purchases/$id/verify")->assertNotFound();
+        Http::assertSentCount(2);
+        $input['requestId'] = (string) \Illuminate\Support\Str::uuid();
+        $this->send('driver', 'POST', 'wallet/purchases', ['amountMinor' => 2000, 'phone' => '0977000001'] + $input)->assertOk();
+        Http::assertSentCount(3);
+        $this->assertDatabaseCount('staging_live_collections', 2);
+        $this->assertDatabaseCount('operator_entries', 1);
+    }
+
     public function bookingPricing(): array
     {
-        return ['staff price'=>[false], 'signed local quote'=>[true]];
+        return ['staff price'=>[false], 'signed local quote'=>[true], 'isolated live gateway'=>[false, true]];
     }
 
     /** @dataProvider bookingPricing */
-    public function test_native_booking_enters_staff_review_and_dispatch_before_mobile_confirmation(bool $priced): void
+    public function test_native_booking_enters_staff_review_and_dispatch_before_mobile_confirmation(bool $priced, bool $live = false): void
     {
         if ($priced) {
             \Modules\Cargo\Entities\ShipmentSetting::create(['key'=>'mobile_pricing_local_advance_enabled','value'=>'1']);
@@ -222,10 +277,12 @@ class MobileOperationsTest extends TestCase
         config(['customerportalapi.payment_provider'=>'lipila','lipila.base_url'=>'https://api.lipila.dev',
             'lipila.callback_url'=>'https://staging.newworldcargo.com/api/v1/payments/lipila/webhook','lipila.enabled'=>true,
             'lipila.secret_key'=>'fixture','lipila.webhook_secret'=>base64_encode(random_bytes(32))]);
-        Http::fake(function ($request) use ($price) {
+        if ($live) $this->configureLiveCollections();
+        $settled = !$live;
+        Http::fake(function ($request) use ($price, &$settled) {
             if (isset($request['channels'])) $this->published[] = $request->data();
             if (isset($request['channels'])) return Http::response(['result'=>['responses'=>array_fill(0,count($request['channels']),['result'=>[]])]]);
-            return Http::response(['referenceId'=>$request['referenceId'],'status'=>'Successful',
+            return Http::response(['referenceId'=>$request['referenceId'],'status'=>$settled ? 'Successful' : 'Pending',
                 'amount'=>$price,'currency'=>'ZMW','type'=>'Collection']);
         });
         $this->withToken($this->tokens['customer']);
@@ -236,7 +293,29 @@ class MobileOperationsTest extends TestCase
             ->assertJsonPath('data.methods', ['mobile-money'])->json('data');
         $trace['payment'] = ['invoiceId' => $bill->id, 'method' => 'mobile-money',
             'phone' => '+260977000000', 'idempotencyKey' => (string) \Illuminate\Support\Str::uuid()];
-        $this->postJson('/api/v1/payments/intents', $trace['payment'])->assertCreated()->assertJsonPath('data.status','succeeded');
+        if ($live) {
+            $this->postJson('/api/v1/payments/intents', ['phone' => 'bad'] + $trace['payment'])->assertUnprocessable();
+            Http::assertNothingSent();
+        }
+        $created = $this->postJson('/api/v1/payments/intents', $trace['payment'])->assertCreated()
+            ->assertJsonPath('data.status', $live ? 'processing' : 'succeeded');
+        if ($live) {
+            $settled = true;
+            $url = '/api/v1/payments/lipila/webhook';
+            $event = ['referenceId' => $created->json('data.id')];
+            $this->postJson($url, $event)->assertUnauthorized();
+            $this->assertDatabaseCount('shipment_payment_receipts', 0);
+            $time = (string) time();
+            $signature = hash_hmac('sha256', 'trial.'.$time.'.'.json_encode($event),
+                base64_decode(config('lipila.staging_live.webhook_secret')), true);
+            $headers = ['webhook-id' => 'trial', 'webhook-timestamp' => $time,
+                'webhook-signature' => 'v1,'.base64_encode($signature)];
+            $this->postJson($url, $event, $headers)->assertOk();
+            $this->postJson($url, $event, $headers)->assertOk();
+            $this->assertDatabaseCount('payment_webhook_events', 1);
+            $this->assertDatabaseCount('staging_live_collections', 1);
+            Http::assertSent(fn ($request) => $request->url() === 'https://blz.lipila.io/api/v1/collections/mobile-money');
+        }
         $trace['intent'] = $this->getJson($base.'/intent')->assertOk()->assertJsonPath('data.status', 'succeeded')->json('data');
         $trace['invoice'] = $this->getJson('/api/v1/invoices/'.$bill->id)->assertOk()->assertJsonPath('data.status', 'paid')->json('data');
         $this->fund($this->terms('agent',['mode'=>'fixed','fee'=>500,'commission_bps'=>1000]),1000);
@@ -290,7 +369,7 @@ class MobileOperationsTest extends TestCase
                 ->assertOk()->assertJsonPath('data.state', 'delivered')->json('data');
         }
         $this->assertSame($trace['receipts'][0]['receipt'], $trace['receipts'][1]['receipt']);
-        if ($file = getenv('NWC_MOBILE_FIXTURES')) {
+        if (!$live && ($file = getenv('NWC_MOBILE_FIXTURES'))) {
             file_put_contents($file.($priced ? '.signed' : '.manual'), json_encode($trace, JSON_THROW_ON_ERROR));
         }
         $this->send('customer','POST',"$path/request")->assertNotFound();

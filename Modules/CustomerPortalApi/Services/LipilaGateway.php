@@ -28,6 +28,16 @@ class LipilaGateway
         return $rules;
     }
 
+    protected function setting(string $key)
+    {
+        return config('lipila.'.$key);
+    }
+
+    public function endpoint(): string
+    {
+        return (string) $this->setting('base_url');
+    }
+
     public function ready(): bool
     {
         return (bool) config('lipila.enabled') && $this->configured();
@@ -35,21 +45,21 @@ class LipilaGateway
 
     public function configured(): bool
     {
-        return in_array(rtrim((string) config('lipila.base_url'), '/'), ['https://api.lipila.dev', 'https://api.lipila.io', 'https://blz.lipila.io'], true)
-            && trim((string) config('lipila.secret_key')) !== ''
-            && strlen((string) base64_decode((string) config('lipila.webhook_secret'), true)) === 32;
+        return in_array(rtrim((string) $this->setting('base_url'), '/'), ['https://api.lipila.dev', 'https://api.lipila.io', 'https://blz.lipila.io'], true)
+            && trim((string) $this->setting('secret_key')) !== ''
+            && strlen((string) base64_decode((string) $this->setting('webhook_secret'), true)) === 32;
     }
 
     private function http()
     {
         if (!$this->configured()) throw new \RuntimeException('Lipila is not configured.');
-        $url = rtrim((string) config('lipila.base_url'), '/');
+        $url = rtrim((string) $this->setting('base_url'), '/');
         if (!in_array($url, ['https://api.lipila.dev', 'https://api.lipila.io', 'https://blz.lipila.io'], true)) {
             throw new \RuntimeException('Invalid Lipila endpoint.');
         }
         return Http::baseUrl($url)->acceptJson()->timeout(20)
             ->withOptions(['allow_redirects' => false, 'connect_timeout' => 5])
-            ->withHeaders(['x-api-key' => config('lipila.secret_key')]);
+            ->withHeaders(['x-api-key' => $this->setting('secret_key')]);
     }
 
     public function collect(array $payload, ?array $customer = null): array
@@ -59,7 +69,7 @@ class LipilaGateway
             'backUrl' => config('lipila.return_url'), 'referenceData' => $payload['referenceId'],
         ]] : $payload;
         // Never retry collection POSTs: a timeout can happen after the wallet was charged.
-        $response = $this->http()->asJson()->withHeaders(['callbackUrl' => config('lipila.callback_url')])
+        $response = $this->http()->asJson()->withHeaders(['callbackUrl' => $this->setting('callback_url')])
             ->post('/api/v1/collections/' . ($customer ? 'card' : 'mobile-money'), $body);
         return ['accepted' => $response->successful(), 'data' => is_array($response->json()) ? $response->json() : []];
     }
@@ -80,7 +90,7 @@ class LipilaGateway
 
     public function verifyWebhook(Request $request): bool
     {
-        $secret = base64_decode((string) config('lipila.webhook_secret'), true);
+        $secret = base64_decode((string) $this->setting('webhook_secret'), true);
         $id = (string) $request->header('webhook-id');
         $timestamp = (string) $request->header('webhook-timestamp');
         if (!$secret || strlen($secret) !== 32 || $id === '' || !ctype_digit($timestamp) || abs(time() - (int) $timestamp) > 300) return false;

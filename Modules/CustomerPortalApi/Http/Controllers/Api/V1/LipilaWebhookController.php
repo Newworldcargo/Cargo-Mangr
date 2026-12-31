@@ -3,6 +3,7 @@
 namespace Modules\CustomerPortalApi\Http\Controllers\Api\V1;
 
 use Illuminate\Http\Request;
+use Modules\CustomerPortalApi\Services\StagingCollection;
 use Illuminate\Routing\Controller;
 use Modules\CustomerPortalApi\Models\PortalPaymentIntent;
 use Modules\CustomerPortalApi\Services\LipilaGateway;
@@ -13,10 +14,23 @@ class LipilaWebhookController extends Controller
 {
     public function __invoke(Request $request, LipilaGateway $gateway, LipilaPayments $payments, FcpOnlinePayments $supplierPayments)
     {
-        abort_unless($gateway->verifyWebhook($request), 401);
         $reference = $request->input('referenceId', $request->input('data.referenceId'));
+        if (StagingCollection::active()) {
+            abort_unless(is_string($reference), 401);
+            $gateway = StagingCollection::forReference($reference, 'customer');
+            if (!$gateway) {
+                // Operator balances are credited only by authenticated wallet verification.
+                $operator = StagingCollection::forReference($reference, 'agent')
+                    ?? StagingCollection::forReference($reference, 'driver');
+                abort_unless($operator && $operator->verifyWebhook($request), 401);
+                return response()->json(['received' => true]);
+            }
+            $payments = new LipilaPayments($gateway);
+        }
+        abort_unless($gateway->verifyWebhook($request), 401);
         if (!is_string($reference)) return response()->json(['received' => false], 422);
         $intent = PortalPaymentIntent::where('provider', 'lipila')->where('intent_id', $reference)->first();
+        if ($gateway instanceof StagingCollection) abort_unless($intent, 401);
         $supplierAttempt = $intent ? null : \Illuminate\Support\Facades\DB::table('fcp_payment_attempts')->where('reference', $reference)->first();
         if ($intent || $supplierAttempt) {
             $eventHash = hash('sha256', (string) $request->header('webhook-id'));

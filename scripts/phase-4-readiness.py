@@ -31,12 +31,17 @@ $checks = [
         $app['migrator']->getRepository()->getRan()
     )) === 0,
     'customer and operator routes' => true,
-    'sandbox API host' => config('lipila.base_url') === 'https://api.lipila.dev',
+    'default API host isolated' => config('lipila.base_url') === 'https://api.lipila.dev',
     'staging webhook URL' => config('lipila.callback_url') === 'https://staging.newworldcargo.com/api/v1/payments/lipila/webhook',
     'customer provider selected' => config('customerportalapi.payment_provider') === 'lipila',
-    'provider enabled' => (bool) config('lipila.enabled'),
-    'provider configuration present' => $gateway->configured(),
+    'mobile collections enabled' => $gateway->ready(),
+    'mobile provider configuration present' => $gateway->configured(),
 ];
+if ($live = Modules\CustomerPortalApi\Services\StagingCollection::forUser('customer', 1)) {
+    $checks['live mobile configuration isolated'] = !$gateway->configured();
+    $checks['mobile collections enabled'] = $live->ready();
+    $checks['mobile provider configuration present'] = $live->configured();
+}
 foreach ([
     ['GET', 'mobile/customer/dashboard', 'customerDashboard'],
     ['POST', 'mobile/customer/assignments/1/confirm', 'confirm'],
