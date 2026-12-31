@@ -74,6 +74,10 @@ class StagingRunnerTest(unittest.TestCase):
             for path in (thread, thread+'?before=42', thread+'/42?after=0'):
                 self.assertEqual(expected, gate('GET', path))
             self.assertEqual(expected, gate('POST', thread+'/42'))
+            self.assertEqual(expected, gate('POST', thread+'/42/read'))
+            self.assertIsNone(gate('GET', thread+'/42/read'))
+            self.assertIsNone(gate('POST', thread+'/42/read?after=0'))
+            self.assertIsNone(gate('POST', thread+'/42/read', 'newworldcargo.com'))
             for path in (thread, thread+'/0', thread+'/42?after=0', thread+'/42/staff'):
                 self.assertIsNone(gate('POST', path))
             self.assertIsNone(gate('POST', thread+'/42', 'newworldcargo.com'))

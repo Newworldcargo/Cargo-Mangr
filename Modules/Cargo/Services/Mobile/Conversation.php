@@ -59,15 +59,23 @@ final class Conversation
                 ->select('m.id')->whereColumn('m.assignment_id', 'a.id')->latest('m.id')->limit(1)])
                 ->when(isset($input['before']), fn ($q) => $q->where('a.id', '<', $input['before']))
                 ->orderByDesc('a.id')->limit(26)->get();
+            $counts = $this->messagesFor($role, $user)->whereIn('m.assignment_id', $jobs->take(25)->pluck('id'))
+                ->where('m.actor', '!=', $role)->whereNull('r.message_id')
+                ->groupBy('m.assignment_id')->selectRaw('m.assignment_id, count(*) as total')
+                ->pluck('total', 'assignment_id');
             return ['items' => $jobs->take(25)->map(fn ($job) => $this->summary($job) + [
                 'lastMessageId' => (int) $job->last_message,
+                'unreadCount' => (int) ($counts[$job->id] ?? 0),
             ])->values(),
                 'hasMore' => $jobs->count() > 25];
         }
         $job = $scope->where('a.id', $assignment)->when(isset($input['action']), fn ($q) => $q->lockForUpdate())->first();
         abort_unless($job, 404);
+        if (($input['action'] ?? null) === 'read') {
+            return $this->acknowledge($job, $role, $user, $input['receipts']);
+        }
         return isset($input['action']) ? $this->write($job, $role, $user, $input)
-            : $this->history($job, $input['after'] ?? 0);
+            : $this->history($job, $input['after'] ?? 0, $user, $role);
     }
 
     public function staff(User $user, int $shipment, int $assignment, array $input): array
@@ -103,11 +111,38 @@ final class Conversation
             'occurredAt' => Carbon::parse($row->created_at)->utc()->toIso8601String()];
     }
 
-    private function history(object $job, int $after, ?int $staff = null): array
+    private function messagesFor(string $role, int $user)
     {
-        $rows = DB::table('mobile_messages')->where('assignment_id', $job->id)
-            ->where('id', '>', $after)->orderBy('id')->limit(51)->get();
-        $messages = $rows->take(50)->map(fn ($row) => $this->message($row));
+        return DB::table('mobile_messages as m')->leftJoin('mobile_message_reads as r',
+            fn ($join) => $join->on('r.message_id', '=', 'm.id')
+                ->where('r.role', $role)->where('r.user_id', $user));
+    }
+
+    private function acknowledge(object $job, string $role, int $user, array $receipts): array
+    {
+        // The authorized assignment row serializes this thread's writes. A
+        // read cannot advance over unseen messages that arrived concurrently.
+        abort_unless(DB::transactionLevel() > 0, 500);
+        $messages = $this->messagesFor($role, $user)->where('m.assignment_id', $job->id)
+            ->where('m.actor', '!=', $role)->whereIn('m.receipt', $receipts)
+            ->orderBy('m.id')->lockForUpdate()->get(['m.id','m.receipt','r.read_at']);
+        abort_unless($messages->count() === count($receipts), 404);
+        $now = now();
+        $new = $messages->whereNull('read_at')->map(fn ($row) => [
+            'message_id' => $row->id, 'role' => $role, 'user_id' => $user, 'read_at' => $now,
+        ]);
+        if ($new->isNotEmpty()) DB::table('mobile_message_reads')->insert($new->values()->all());
+        return ['assignmentId' => (int) $job->id, 'receipts' => $messages->pluck('receipt')->all()];
+    }
+
+    private function history(object $job, int $after, int $user, string $role = 'dispatch'): array
+    {
+        $rows = $this->messagesFor($role, $user)->where('m.assignment_id', $job->id)
+            ->where('m.id', '>', $after)->orderBy('m.id')->limit(51)->get(['m.*', 'r.read_at']);
+        $messages = $rows->take(50)->map(fn ($row) => $this->message($row) + ($role === 'dispatch' ? [] : [
+            'unread' => $row->actor !== $role && !$row->read_at,
+            'readAt' => $row->read_at ? Carbon::parse($row->read_at)->utc()->toIso8601String() : null,
+        ]));
         $review = DB::table('mobile_support_reviews')->where('assignment_id', $job->id)->latest('id')->first();
         $support = null;
         if ($review) {
@@ -117,7 +152,7 @@ final class Conversation
                 'overdue' => !$review->closing_message && $due->lte(now()),
                 'closureReceipt' => $review->closing_message
                     ? DB::table('mobile_messages')->where('id', $review->closing_message)->value('receipt') : null];
-            if ($staff) $support['mine'] = $review->owner_id == $staff;
+            if ($role === 'dispatch') $support['mine'] = $review->owner_id == $user;
         }
         return $this->summary($job) + ['messages' => $messages, 'nextAfter' => $messages->last()['id'] ?? $after,
             'hasMore' => $rows->count() > 50, 'support' => $support];

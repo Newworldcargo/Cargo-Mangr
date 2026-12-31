@@ -5,6 +5,8 @@ use Illuminate\Support\Facades\Route;
 Route::prefix('v1/mobile')->middleware('throttle:90,1,mobile-operations')->group(function () {
     Route::get('{role}/conversations/{assignment?}', 'Api\MobileOperationsController@conversations')
         ->where(['role' => 'customer|agent|driver', 'assignment' => '[1-9][0-9]{0,17}']);
+    Route::post('{role}/conversations/{assignment}/read', 'Api\MobileOperationsController@conversations')
+        ->where(['role' => 'customer|agent|driver', 'assignment' => '[1-9][0-9]{0,17}']);
     Route::post('{role}/conversations/{assignment}', 'Api\MobileOperationsController@conversations')
         ->where(['role' => 'customer|agent|driver', 'assignment' => '[1-9][0-9]{0,17}'])
         ->middleware('throttle:20,1,mobile-conversation');

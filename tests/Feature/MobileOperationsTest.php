@@ -555,6 +555,51 @@ class MobileOperationsTest extends TestCase
         return ['requestId'=>(string) \Illuminate\Support\Str::uuid()] + compact('action','body');
     }
 
+    public function test_conversation_read_is_selective_idempotent_and_private(): void
+    {
+        $this->acceptedJob();
+        $path = "conversations/$this->id";
+        $send = fn ($role) => $this->send($role, 'POST', $path, $this->chatInput())->assertOk()->json('data.receipt');
+        $read = fn ($role, $receipts) => $this->send($role, 'POST', "$path/read", compact('receipts'));
+        $count = fn ($role) => $this->send($role, 'GET', 'conversations')->assertOk()->json('data.items.0.unreadCount');
+        $first = $send('agent');
+        $this->send('customer', 'GET', $path)->assertJsonPath('data.messages.0.unread', true);
+        $second = $send('driver');
+        $this->assertSame(2, $count('customer'));
+        $this->assertSame(1, $count('agent'));
+        $this->withHeader('X-CSRF-Token','invalid');
+        $read('customer', [$first])->assertStatus(419);
+        $this->withHeader('X-CSRF-Token', $this->csrf);
+        $read('customer', [])->assertUnprocessable();
+        $read('customer', [$first, $first])->assertUnprocessable();
+        $read('customer', [$first, (string) \Illuminate\Support\Str::uuid()])->assertNotFound();
+        $read('agent', [$first])->assertNotFound();
+        $this->assertDatabaseCount('mobile_message_reads', 0);
+        $read('customer', [$first])->assertOk()->assertJsonPath('data.receipts', [$first]);
+        $time = DB::table('mobile_message_reads')->value('read_at');
+        $this->travel(2)->seconds();
+        $read('customer', [$first])->assertOk();
+        $this->assertEquals($time, DB::table('mobile_message_reads')->value('read_at'));
+        $session = $this->postJson('/api/v1/auth/login', ['identifier'=>$this->customer->email,
+            'password'=>'fixture'])->assertOk()->json('meta.mobileSession');
+        $this->tokens['customer'] = $session['token'];
+        $this->withHeader('X-CSRF-Token', $session['csrfToken']);
+        $this->assertSame(1, $count('customer'));
+        $this->assertSame(1, $count('driver'));
+        $this->send('customer', 'GET', $path)->assertJsonPath('data.messages.0.unread', false)
+            ->assertJsonPath('data.messages.1.unread', true);
+        $this->send('driver', 'GET', $path)->assertJsonPath('data.messages.0.readAt', null)
+            ->assertJsonPath('data.messages.0.unread', true)->assertJsonPath('data.messages.1.unread', false);
+        $read('customer', [$second,$first])->assertOk()->assertJsonPath('data.receipts', [$first,$second]);
+        $read('agent', [$second])->assertOk();
+        $read('driver', [$first])->assertOk();
+        $this->assertSame(0, $count('customer'));
+        $this->assertDatabaseCount('mobile_message_reads', 4);
+        $this->assertDatabaseCount('mobile_messages', 2);
+        $this->assertDatabaseCount('mobile_dispatch_events', 3);
+        $this->assertDatabaseCount('operator_entries', 0);
+    }
+
     public function test_conversation_scope_replay_and_privacy(): void
     {
         $path = "conversations/$this->id";
@@ -606,10 +651,11 @@ class MobileOperationsTest extends TestCase
         $overdue = route('shipments.dispatch.index',['assignment'=>'overdue']);
         $this->get($overdue)->assertOk()->assertDontSee('BOX-1');
         DB::table('mobile_support_reviews')->update(['review_by'=>now()->subMinute()]);
-        $this->get($overdue)->assertOk()->assertSee('BOX-1');
+        $this->get($overdue)->assertOk()->assertSee('BOX-1')->assertSee('1 overdue request')->assertSee('Unclaimed');
         $resolve = $data + $this->chatInput('resolve','Pickup details verified');
         $this->postJson($store, $resolve)->assertForbidden();
         $this->postJson($store, $claim)->assertRedirect();
+        $this->get($overdue)->assertOk()->assertSee('Yours');
         $this->postJson($store, $data + $this->chatInput('message', 'Checking instructions'))->assertRedirect();
         $this->postJson($store, $resolve)->assertRedirect();
         $this->postJson($store, $resolve)->assertRedirect();
@@ -650,13 +696,16 @@ class MobileOperationsTest extends TestCase
         $this->send('customer','GET','conversations')->assertJsonCount(0, 'data.items');
         $this->send('customer','GET',$path)->assertNotFound();
         $this->send('customer','POST',$path,$this->chatInput())->assertNotFound();
+        $this->send('customer','POST',"$path/read",['receipts'=>[DB::table('mobile_messages')->value('receipt')]])
+            ->assertNotFound();
+        $this->assertDatabaseCount('mobile_message_reads', 0);
     }
 
     public function test_conversation_replacement_has_separate_history_and_old_writes_are_blocked(): void
     {
         $this->acceptedJob();
         $old = "conversations/$this->id";
-        $this->send('agent', 'POST', $old, $this->chatInput())->assertOk();
+        $receipt = $this->send('agent', 'POST', $old, $this->chatInput())->assertOk()->json('data.receipt');
         $this->reportIssue('agent','reassignment',3)->assertOk();
         $this->decideIssue('reassign',4)->assertRedirect();
         $this->send('agent','POST',$old,$this->chatInput())->assertStatus(409);
@@ -664,7 +713,9 @@ class MobileOperationsTest extends TestCase
         $this->action('agent','accept',1)->assertOk();
         $this->action('driver','accept',2)->assertOk();
         $this->send('customer','GET',"conversations/$this->id")->assertOk()->assertJsonCount(0,'data.messages');
-        $this->send('driver','GET',$old)->assertOk()->assertJsonCount(1,'data.messages')->assertJsonPath('data.canSend',false);
+        $this->send('driver','POST',"conversations/$this->id/read",['receipts'=>[$receipt]])->assertNotFound();
+        $this->send('driver','POST',"$old/read",['receipts'=>[$receipt]])->assertOk();
+        $this->send('driver','GET',$old)->assertJsonPath('data.messages.0.unread',false)->assertOk()->assertJsonCount(1,'data.messages')->assertJsonPath('data.canSend',false);
     }
 
     private function reportIssue(string $role, string $issue, int $revision)

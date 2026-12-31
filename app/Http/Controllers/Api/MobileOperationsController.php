@@ -55,7 +55,16 @@ final class MobileOperationsController
             }
             if ($request->isMethod('post')) {
                 abort_unless($assignment && $request->isJson() && !$request->query(), 415);
-                $input = $request->validate(Conversation::rules());
+                if ($request->is('*/conversations/*/read')) {
+                    $input = $request->validate([
+                        'receipts' => 'required|array|min:1|max:50',
+                        'receipts.*' => 'required|string|uuid|distinct:ignore_case',
+                    ]);
+                    abort_unless(array_is_list($input['receipts']), 422);
+                    $input['action'] = 'read';
+                } else {
+                    $input = $request->validate(Conversation::rules());
+                }
             } else {
                 $input = $request->validate($assignment
                     ? ['after' => 'sometimes|integer|min:0'] : ['before' => 'sometimes|integer|min:1']);
