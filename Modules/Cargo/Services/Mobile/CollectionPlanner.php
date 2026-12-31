@@ -9,7 +9,7 @@ use RuntimeException;
 /** Private staging matching client. The engine is the sole route optimizer. */
 final class CollectionPlanner
 {
-    use TruckDispatch;
+    use TruckDispatch, FleetPreview;
 
     private const HOST = 'http://127.0.0.1:9087';
     private const ID = '/^[A-Za-z0-9_-]{1,96}$/D';
@@ -44,7 +44,7 @@ final class CollectionPlanner
         if ($payload !== null) {
             if (!preg_match(self::ID, $key ?? '')) throw new InvalidArgumentException('INVALID_COMMAND_ID');
             $json = json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
-            if (strlen($json) > 16384) throw new InvalidArgumentException('BODY_LIMIT');
+            if (strlen($json) > ($path === self::FLEET_PLAN ? self::FLEET_LIMIT : 16384)) throw new InvalidArgumentException('BODY_LIMIT');
             $client->withHeaders(['Idempotency-Key'=>$key])->withBody($json, 'application/json');
         }
         try {

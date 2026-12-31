@@ -199,4 +199,46 @@ class CollectionPlannerTest extends TestCase
         }
         Http::assertSentCount(5);
     }
+
+    public function test_fleet_preview_partitions_orders_without_publication(): void
+    {
+        $pin = ['lat'=>-15.40, 'lon'=>28.28];
+        $window = ['ready_at'=>'2027-01-02T08:00:00+02:00','finish_by'=>'2027-01-02T12:00:00+02:00'];
+        $batch = ['capability'=>'truck_9','depot'=>$pin,'radius_m'=>5000,'speed_kph'=>24,
+            'start_at'=>$window['ready_at'],'finish_by'=>$window['finish_by'],'max_trucks'=>2,
+            'stops'=>array_map(fn ($id) => $window + ['id'=>$id,'party'=>'party'.$id,'position'=>$pin,
+                'service_s'=>60,'authority_ref'=>'proof'.$id], ['A','B','C']),
+            'orders'=>array_map(fn ($id) => ['ref'=>'parcel'.$id,'pickup'=>$id,'delivery'=>'C',
+                'mass_g'=>300000,'volume_l'=>600,'helpers'=>1,'clearance_mm'=>400,'priority'=>2], ['A','B'])];
+        $routes = array_map(fn ($id) => ['driver'=>'driver'.$id,'vehicle'=>'truck'.$id,'orders'=>['parcel'.$id],
+            'stop_ids'=>[$id,'C'],'finish_at'=>$window['finish_by'],'ignored'=>'private'], ['A','B']);
+        $ok = ['state'=>'preview','planned'=>2,'assigned'=>0,'routes'=>$routes,'unassigned'=>[]];
+        $partial = ['planned'=>1,'routes'=>[$routes[0]],'unassigned'=>[['ref'=>'parcelB','reason'=>'TRUCK_LIMIT']]] + $ok;
+        $sequence = Http::fakeSequence()->push($ok)->push($partial);
+        foreach ([
+            ['state'=>'published'], ['assigned'=>2], ['planned'=>1], ['routes'=>[$routes[0]]],
+            ['routes'=>[$routes[0],['vehicle'=>'truckA']+$routes[1]]],
+            ['routes'=>[$routes[0],['orders'=>['parcelA']]+$routes[1]]],
+            ['routes'=>[$routes[0],['stop_ids'=>['C','B']]+$routes[1]]],
+        ] as $invalid) $sequence->push($invalid + $ok);
+
+        $planner = new CollectionPlanner;
+        $result = $planner->fleetPreview($batch,'test1');
+        $this->assertSame(2,$result['planned']);
+        $this->assertArrayNotHasKey('ignored',$result['routes'][0]);
+        $this->assertSame($partial['unassigned'],$planner->fleetPreview($batch,'test2')['unassigned']);
+        foreach (range(3,9) as $i) {
+            try { $planner->fleetPreview($batch,'test'.$i); $this->fail('Invalid fleet result'); }
+            catch (\RuntimeException $error) { $this->assertSame('INVALID_FLEET_PREVIEW',$error->getMessage()); }
+        }
+        foreach ([['use_idle'=>true],['orders'=>array_fill(0,513,$batch['orders'][0])],
+            ['orders'=>[$batch['orders'][0],$batch['orders'][0]]],['capability'=>'agent_9'],
+            ['legs'=>[['from'=>'','to'=>'unknown','seconds'=>90]]],['speed_kph'=>0],['radius_m'=>10001]] as $invalid) {
+            try { $planner->fleetPreview($invalid + $batch,'bad'); $this->fail('Invalid fleet input'); }
+            catch (\InvalidArgumentException $error) { $this->assertNotEmpty($error->getMessage()); }
+        }
+        Http::assertSentCount(9);
+        Http::assertNotSent(fn ($r) => $r->url() !== 'http://127.0.0.1:9087/v1/routes/fleet/plan'
+            || !$r->hasHeader('X-Tenant','nwc_stage') || !$r->hasHeader('Authorization','Bearer '.str_repeat('a',64)));
+    }
 }
