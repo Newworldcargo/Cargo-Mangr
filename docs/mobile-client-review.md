@@ -95,3 +95,11 @@ python3 -B tests/scripts/test_staging_auth.py
 ```
 
 Run the broader regression suite for the touched modules. Confirm staging routing separately. Delete temporary files after verification.
+
+### Local delivery preview for manual pricing
+
+The optional numeric field `data.breakdown.estimatedTotal` uses the existing local tariff and configured distance provider. Customer 4323ec5 displays it as an estimate only for pending server quotes with a zero total. The signed amount, approval process and invoice remain unchanged. Older clients continue to see pending pricing. The operator wallet clients in Agent ea6dc64 and Driver 334b2fd do not call the customer quote endpoint.
+
+Deploy the updated booking quote controller to staging through the normal manual release process. No migration or pricing mode change is required. Check the configured currency, positive local base fee, distance and vehicle rates in mobile pricing settings. If the fee is missing, the route provider fails or the road quote limit is reached, manual bookings remain available without an estimate. With advance pricing enabled the existing signed price takes precedence.
+
+Verify with a customer session and two covered pins. Check that changing vehicles applies the configured fee, changing the client distance does not override server distance, and the estimate never enters an invoice. Verify the older client response before rollout.

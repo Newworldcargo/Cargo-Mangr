@@ -134,6 +134,31 @@ class MobileBookingQuoteController extends PortalController
             $branch=\Modules\Cargo\Entities\Branch::where('is_archived',0)->find($hub['branchId']??0);
             if ($branch) $currency=app(\Modules\Cargo\Services\BranchAccessService::class)->currencyFor(null,$branch,true);
         }
+        // A preview never changes the signed total, draft acceptance or invoice.
+        $preview = null;
+        if (!$advance && $input['service'] === 'local') {
+            try {
+                $rates = $pricingSettings->ratesFor($input, $this->pricingRates());
+                if (($rates['local']['base_fee'] ?? 0) > 0) {
+                    $routing = app(RoadRouting::class);
+                    if ($routing->enabled()) {
+                        if (RateLimiter::hit('road-quote:'.$client->id, 60) > 10) {
+                            throw new RoadRoutingUnavailable();
+                        }
+                        $road = $routing->local($input['pickup'], $input['destination']);
+                    }
+                    $estimate = $calculator->calculate($input, $rates, $road);
+                    if (is_finite($estimate['total']) && $estimate['total'] > 0) {
+                        $preview = $estimate['total'];
+                        foreach (['distanceKm', 'distanceSource', 'estimatedDurationMinutes'] as $field) {
+                            $calculation[$field] = $estimate[$field];
+                        }
+                    }
+                }
+            } catch (InvalidArgumentException | RoadRoutingUnavailable $exception) {
+                // Manual bookings still work when a rate or routing provider is unavailable.
+            }
+        }
         $expiresAt = now()->addMinutes(max(1, (int) config('customerportalapi.booking_pricing.quote_minutes', 15)));
         $quote = PortalQuote::create([
             'client_id' => $client->id,
@@ -177,9 +202,10 @@ class MobileBookingQuoteController extends PortalController
             'breakdown' => [
                 'pricingStatus' => $calculation['pricingStatus'],
                 'charges' => $calculation['breakdown'],
+                ...($preview === null ? [] : ['estimatedTotal' => $preview]),
             ],
         ] + (($calculation['distanceSource'] ?? null) === 'osm_road' ? [
-            'distanceAttribution'=>'© OpenStreetMap contributors https://www.openstreetmap.org/copyright',
+            'distanceAttribution'=>'Â© OpenStreetMap contributors https://www.openstreetmap.org/copyright',
         ] : []), 201);
     }
 

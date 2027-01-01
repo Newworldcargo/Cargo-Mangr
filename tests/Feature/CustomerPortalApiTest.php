@@ -741,6 +741,33 @@ class CustomerPortalApiTest extends TestCase
             ->assertJsonPath('error.code', 'CSRF_TOKEN_MISMATCH');
     }
 
+    public function test_local_preview_is_advisory_and_uses_server_rates_and_distance()
+    {
+        [$customer] = $this->createCustomer('preview@example.test');
+        ShipmentSetting::create(['key' => 'mobile_pricing_local_advance_enabled', 'value' => '0']);
+        ShipmentSetting::create(['key' => 'mobile_pricing_local_base_fee', 'value' => '50']);
+        ShipmentSetting::create(['key' => 'mobile_pricing_local_per_km', 'value' => '5']);
+        ShipmentSetting::create(['key' => 'mobile_pricing_local_small_van_fee', 'value' => '10']);
+        config(['nwc_routes.provider' => 'straight_line']);
+        $body = ['service' => 'local', 'bookingType' => 'local_delivery', 'vehicleType' => 'small_van',
+            'pickup' => ['city' => 'Lusaka', 'latitude' => -15.3665, 'longitude' => 28.3206],
+            'destination' => ['city' => 'Lusaka', 'latitude' => -15.4162, 'longitude' => 28.3074],
+            'distanceKm' => 999, 'cargo' => ['items' => [], 'fragile' => false]];
+        $post = fn () => $this->actingAs($customer, 'web')->withSession(['_token' => 'test-csrf-token'])
+            ->withHeader('X-CSRF-Token', 'test-csrf-token')->postJson('/api/v1/bookings/quote', $body);
+        $quote = $post()->assertCreated()->assertJsonPath('data.breakdown.pricingStatus', 'pending_operations_pricing')
+            ->assertJsonPath('data.distanceSource', 'straight_line');
+        $this->assertLessThan(10, $quote->json('data.distanceKm'));
+        $this->assertEquals(60 + 5 * $quote->json('data.distanceKm'), $quote->json('data.breakdown.estimatedTotal'));
+        $this->assertEquals(0, $quote->json('data.total'));
+        $this->assertEquals(0, $quote->json('data.quotePayload.total'));
+        config(['nwc_routes.provider' => 'unavailable']);
+        $this->assertArrayNotHasKey('estimatedTotal', $post()->assertCreated()->json('data.breakdown'));
+        config(['nwc_routes.provider' => 'straight_line']);
+        ShipmentSetting::where('key', 'mobile_pricing_local_base_fee')->update(['value' => '0']);
+        $this->assertArrayNotHasKey('estimatedTotal', $post()->assertCreated()->json('data.breakdown'));
+    }
+
     public function test_manual_pricing_allows_unpriced_bookings_but_cannot_bypass_advance_pricing()
     {
         [$customer] = $this->createCustomer('manual-booking@example.test');
