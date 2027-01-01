@@ -12,6 +12,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  source:
+    if: github.ref == 'refs/heads/feature/mobile-onboarding' && github.event.deleted != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring
+          coverage: none
+      - name: Verify release source policy and PHP syntax (no private dependencies)
+        run: |
+          python3 -B -m unittest discover -s tests/scripts -p 'test_*.py'
+          php -l scripts/mobile-release-attest.php
+          for script in tests/scripts/test_*.php; do php "$script"; done
   candidate:
     if: github.ref == 'refs/heads/feature/mobile-onboarding' && github.event.deleted != true
     runs-on: ubuntu-latest
@@ -41,14 +59,17 @@ jobs:
           tools: composer:v2
           coverage: none
       - name: Install locked Composer dependencies (no app scripts)
-        run: composer install --no-interaction --prefer-dist --no-scripts --no-progress
+        env:
+          # Package-repository credential only; not inherited by the application/tests.
+          COMPOSER_AUTH: ${{ secrets.NWC_COMPOSER_AUTH }}
+        run: |
+          if [ -z "$COMPOSER_AUTH" ]; then
+            echo "::error::Configure NWC_COMPOSER_AUTH with authorized private Composer package access in repository Actions secrets."
+            exit 1
+          fi
+          composer install --no-interaction --prefer-dist --no-scripts --no-progress
       - name: Generate ephemeral test-only key
         run: echo "APP_KEY=base64:$(php -r 'echo base64_encode(random_bytes(32));')" >> "$GITHUB_ENV"
-      - name: Verify release source policy and PHP syntax
-        run: |
-          python3 -B -m unittest discover -s tests/scripts -p 'test_*.py'
-          php -l scripts/mobile-release-attest.php
-          for script in tests/scripts/test_*.php; do php "$script"; done
       - name: Run isolated Laravel regression suite (network namespace, SQLite, no provider access)
         run: |
           sudo --preserve-env=APP_ENV,APP_DEBUG,APP_URL,APP_KEY,APP_CONFIG_CACHE,CACHE_DRIVER,DB_CONNECTION,DB_DATABASE,MAIL_MAILER,QUEUE_CONNECTION,SESSION_DRIVER,LIPILA_ENABLED,NWC_MATCHING_ENABLED,NWC_CUSTODY_PIECE_CHECKS \
