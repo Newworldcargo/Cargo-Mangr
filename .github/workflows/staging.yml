@@ -1,13 +1,12 @@
-on: 
-  push:
-    branches:
-      - v1
-      - dev
+on:
+  workflow_dispatch:
 
 name: 🚀 Deploy staging
 jobs:
 
   deploy:
+    if: github.ref == 'refs/heads/v1' || github.ref == 'refs/heads/dev'
+    environment: legacy-staging
     name: 🎉 Deploy staging
     runs-on: ubuntu-latest
     steps:
@@ -50,10 +49,23 @@ jobs:
 
 
 
+    - name: Require approved legacy staging credentials
+      env:
+        FTP_HOST: ${{ secrets.LEGACY_STAGING_FTP_HOST }}
+        FTP_USER: ${{ secrets.LEGACY_STAGING_FTP_USER }}
+        FTP_PASSWORD: ${{ secrets.LEGACY_STAGING_FTP_PASSWORD }}
+      run: |
+        if [ -z "$FTP_HOST" ] || [ -z "$FTP_USER" ] || [ -z "$FTP_PASSWORD" ]; then
+          echo "::error::Configure rotated credentials in the protected legacy-staging environment."
+          exit 1
+        fi
+
     - name: 📂 Sync files
       uses: SamKirkland/FTP-Deploy-Action@4.1.0
       with:
-        server: ftp.khaled.bdaia.net
-        username: khalid
-        password: ${{ 'SERwklm8UXp6eLXmgF' }}
+        server: ${{ secrets.LEGACY_STAGING_FTP_HOST }}
+        username: ${{ secrets.LEGACY_STAGING_FTP_USER }}
+        password: ${{ secrets.LEGACY_STAGING_FTP_PASSWORD }}
+        protocol: ftps
+        security: strict
         server-dir: /public_html/
