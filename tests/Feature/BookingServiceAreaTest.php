@@ -22,6 +22,22 @@ class BookingServiceAreaTest extends TestCase
         $this->assertTrue($area->contains('custom', null, null));
     }
 
+    public function test_greater_lusaka_checks_each_stop_against_the_fixed_centre()
+    {
+        $area = new BookingServiceArea();
+        $kapela = ['latitude' => -15.3402401, 'longitude' => 28.2500486];
+        $tenMiles = ['latitude' => -15.2645397, 'longitude' => 28.2629703];
+        $chongwe = ['latitude' => -15.332826, 'longitude' => 28.678979];
+        $area->validate('local', $tenMiles, $kapela);
+        $area->validate('local', $kapela, $chongwe);
+        $area->validate('local', $chongwe, $tenMiles);
+        $this->assertTrue($area->contains('local', -15.56, 28.28)); // Chilanga
+        $this->assertTrue($area->contains('local', -14.9671, 28.2833));
+        $this->assertFalse($area->contains('local', -14.9669, 28.2833));
+        $this->assertFalse($area->contains('local', -14.6926549, 28.1074311)); // Chibombo town
+        $this->assertTrue($area->contains('intercity', -14.6926549, 28.1074311));
+    }
+
     public function test_both_endpoints_are_validated_without_erasing_valid_endpoint()
     {
         $area = new BookingServiceArea();
