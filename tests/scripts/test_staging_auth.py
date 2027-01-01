@@ -69,6 +69,14 @@ class StagingRunnerTest(unittest.TestCase):
             return next((value for pattern, value in rules if re.match(pattern, key)), None)
 
         file_id = 'e81189ec-0f65-45ad-8220-31c19edb9eda'
+        for path in ('shipment-drafts/2', 'shipment-drafts/2/submission',
+                     f'shipment-drafts/requests/{file_id}'):
+            self.assertEqual('$nwc_staging_customer_gate', gate('GET', path))
+            self.assertIsNone(gate('POST', path))
+            self.assertIsNone(gate('GET', path, 'newworldcargo.com'))
+        self.assertEqual('$nwc_staging_customer_gate', gate('PUT', 'shipment-drafts/2'))
+        self.assertIsNone(gate('PUT', 'shipment-drafts/2/submission'))
+        self.assertIsNone(gate('GET', 'shipment-drafts/requests/invalid'))
         for method,path in [('POST','files/upload-intents'), ('PUT',f'files/{file_id}/content'),
                             ('POST',f'files/{file_id}/complete')]:
             self.assertEqual('$nwc_staging_customer_gate', gate(method, path))
