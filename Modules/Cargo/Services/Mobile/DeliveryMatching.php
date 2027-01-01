@@ -22,6 +22,35 @@ final class DeliveryMatching
             && is_array($hub) && app(BookingServiceArea::class)->contains('local', $hub['lat'] ?? null, $hub['lon'] ?? null);
     }
 
+    // A live pair is necessary, but only dispatch can confirm a match for a route.
+    // Do not expose identities, positions or fleet counts in a customer quote.
+    public function unavailableNow(): bool
+    {
+        $fleet = config('nwc_matching.fleet', []);
+        $hubs = config('nwc_matching.hubs', []);
+        if (!$fleet || !$hubs || !is_array($fleet) || !is_array($hubs)) return false;
+        $branches = array_filter(array_keys($hubs), fn ($id) => is_int($id) && self::enabled($id));
+        if (!$branches) return false;
+
+        $online = DB::table('mobile_availability as a')
+            ->join('mobile_access_events as g', 'g.id', '=', 'a.grant_id')
+            ->whereIn('g.branch_id', $branches)->whereIn('g.app', ['agent', 'driver'])
+            ->where('a.available', true)->where('g.granted', true)
+            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mobile_access_events as newer')
+                ->whereColumn('newer.user_id', 'g.user_id')->whereColumn('newer.app', 'g.app')
+                ->whereColumn('newer.id', '>', 'g.id'))
+            ->get(['g.branch_id', 'g.app', 'g.id', 'a.revision']);
+        $roles = [];
+        foreach ($online as $grant) {
+            if (!isset($fleet[$grant->id])) continue;
+            $fix = $this->observation($this->opaque('grant:'.$grant->id), $grant->app.'_'.$grant->branch_id, 1);
+            if (!$fix || $fix['revision'] != $grant->revision) continue;
+            $roles[$grant->branch_id][$grant->app] = true;
+            if (count($roles[$grant->branch_id]) === 2) return false;
+        }
+        return true;
+    }
+
     /** Do not treat the item-count fallback on older unweighed bookings as kilograms. */
     public static function defaultLoad(Shipment $shipment): ?int
     {

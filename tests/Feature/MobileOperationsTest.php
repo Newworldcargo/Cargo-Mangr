@@ -1774,13 +1774,42 @@ class MobileOperationsTest extends TestCase
         $this->getJson('/api/v1/shipments/999999/proof-of-delivery')->assertNotFound();
     }
 
+    public function test_customer_matching_window_requires_payment_and_current_ownership(): void
+    {
+        $branch = $this->shipment->branch_id;
+        $s = Shipment::create(['code'=>'MATCH-2', 'status_id'=>Shipment::APPROVED_STATUS,
+            'branch_id'=>$branch, 'client_id'=>$this->shipment->client_id, 'type'=>Shipment::DROPOFF,
+            'shipping_date'=>now()->toDateString(), 'client_address'=>'Origin', 'reciver_address'=>'Destination']);
+        config(['nwc_matching.enabled'=>true, 'nwc_matching.automatic'=>true,
+            'nwc_matching.hubs'=>[$branch=>['lat'=>-15.387,'lon'=>28.31]],
+            'nwc_matching.fleet'=>[1=>['capacity_g'=>5000,'vehicle'=>'agent']]]);
+        $this->assertTrue(app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class)->unavailableNow());
+        $id = DB::table('mobile_match_requests')->insertGetId([
+            'shipment_id'=>$s->id, 'active_shipment'=>$s->id, 'actor_id'=>$this->admin->id,
+            'mass_g'=>1000,'fingerprint'=>str_repeat('a',64),'state'=>'waiting',
+            'expires_at'=>now()->addMinute(),'created_at'=>now(),'updated_at'=>now(),
+        ]);
+        $stage = fn () => collect($this->send('customer','GET','dashboard')->assertOk()
+            ->json('data.deliveryStages'))->firstWhere('shipmentId',(string)$s->id);
+        $this->assertNull($stage());
+        DB::table('shipments')->where('id',$s->id)->update(['paid'=>true]);
+        $this->assertSame('matching',$stage()['stage']);
+        $this->assertSame(['shipmentId','stage','expiresAt'],array_keys($stage()));
+        DB::table('mobile_match_requests')->where('id',$id)->update(['state'=>'expired','active_shipment'=>null,'expires_at'=>now()->subMinute()]);
+        $this->assertSame('timed_out',$stage()['stage']);
+        DB::table('mobile_match_requests')->where('id',$id)->update(['state'=>'cancelled']);
+        $this->assertNull($stage());
+        config(['nwc_matching.automatic'=>false]);
+        $this->assertFalse(app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class)->unavailableNow());
+    }
+
     public function test_customer_search_stops_on_offer_expiry(): void
     {
         $rows = $this->send('customer', 'GET', 'dashboard')->assertOk()->json('data.deliveryStages');
         $this->assertSame(['shipmentId', 'stage', 'expiresAt'], array_keys($rows[0]));
         $this->assertGreaterThan(now()->timestamp, $rows[0]['expiresAt']);
         DB::table('mobile_assignments')->where('id', $this->id)->update(['expires_at' => now()->subMinute()]);
-        $this->send('customer', 'GET', 'dashboard')->assertJsonPath('data.deliveryStages', []);
+        $this->send('customer', 'GET', 'dashboard')->assertJsonPath('data.deliveryStages.0.stage', 'timed_out');
     }
 
     public function test_dispatch_to_customer_confirmation_and_receipts(): void

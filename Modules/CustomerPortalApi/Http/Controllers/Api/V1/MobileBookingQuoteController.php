@@ -173,6 +173,16 @@ class MobileBookingQuoteController extends PortalController
             'revision' => 1,
         ]);
 
+        $unavailable = false;
+        if ($input['service'] === 'local' && ($input['schedule'] ?? 'as_soon_as_possible') === 'as_soon_as_possible') {
+            try {
+                $unavailable = app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class)->unavailableNow();
+            } catch (\Throwable $error) {
+                // A missing availability signal must not take down pricing.
+                report($error);
+            }
+        }
+
         $quotePayload = [
             'quoteId' => (string) $quote->id,
             'customerId' => (string) $client->id,
@@ -202,6 +212,7 @@ class MobileBookingQuoteController extends PortalController
             'breakdown' => [
                 'pricingStatus' => $calculation['pricingStatus'],
                 'charges' => $calculation['breakdown'],
+                ...($unavailable ? ['courierAvailability' => 'unavailable'] : []),
                 ...($preview === null ? [] : ['estimatedTotal' => $preview]),
             ],
         ] + (($calculation['distanceSource'] ?? null) === 'osm_road' ? [

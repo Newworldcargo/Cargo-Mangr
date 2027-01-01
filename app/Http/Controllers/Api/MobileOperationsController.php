@@ -270,6 +270,26 @@ final class MobileOperationsController
             ->whereColumn('a.shipment_revision', 's.revision')->where('s.status_id', Shipment::RECIVED_STATUS)
             ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mobile_delivery_incidents')->whereColumn('open_assignment', 'a.id'))
             ->where('a.state', 'awaiting_customer')->orderBy('a.id')->get(['a.id', 'a.revision', 's.code', 'a.shipment_id as shipmentId']);
+        // Matching runs only after payment. Do not turn an unapproved booking into a live search.
+        $searches = DB::table('mobile_match_requests as m')
+            ->join('shipments as s', 's.id', '=', 'm.shipment_id')
+            ->join('clients as owner', 'owner.id', '=', 's.client_id')
+            ->where('s.client_id', $client->id)->where('owner.user_id', $user->id)
+            ->where('s.paid', true)->where('s.status_id', Shipment::APPROVED_STATUS)
+            ->whereNull('s.captain_id')->whereNull('s.mission_id')
+            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mobile_assignments as a')
+                ->whereColumn('a.shipment_id', 's.id'))
+            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mobile_match_requests as newer')
+                ->whereColumn('newer.shipment_id', 'm.shipment_id')->whereColumn('newer.id', '>', 'm.id'))
+            ->where(fn ($q) => $q->where('m.state', 'expired')
+                ->orWhere(fn ($w) => $w->where('m.state', 'waiting')->whereColumn('m.active_shipment', 's.id')))
+            ->get(['m.shipment_id', 'm.state', 'm.expires_at', 's.branch_id'])
+            ->filter(fn ($row) => \Modules\Cargo\Services\Mobile\DeliveryMatching::enabled((int) $row->branch_id))
+            ->map(fn ($row) => [
+                'shipmentId' => (string) $row->shipment_id,
+                'stage' => $row->state === 'waiting' && $row->expires_at > now()->toDateTimeString() ? 'matching' : 'timed_out',
+                'expiresAt' => \Carbon\Carbon::parse($row->expires_at)->getTimestamp(),
+            ]);
         return $this->response([
             'pendingBookings' => OnlineBookingRequest::where('client_id', $client->id)->where('status', 'pending')->count(),
             'shipments' => (clone $shipments)->count(),
@@ -285,14 +305,14 @@ final class MobileOperationsController
                 ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mobile_delivery_incidents')->whereColumn('open_assignment', 'a.id'))
                 ->where(function ($q) {
                     $q->whereIn('a.state', ['assigned', 'collected', 'handover', 'in_transit', 'awaiting_customer'])
-                        ->orWhere(fn ($offer) => $offer->whereIn('a.state', ['agent_offer', 'driver_offer'])->where('a.expires_at', '>', now()));
+                        ->orWhere(fn ($offer) => $offer->whereIn('a.state', ['agent_offer', 'driver_offer'])->whereNotNull('a.expires_at'));
                 })
                 ->get(['a.shipment_id as shipmentId', 'a.state', 'a.expires_at'])
                 ->map(fn ($row) => [
                     'shipmentId' => (string) $row->shipmentId,
-                    'stage' => in_array($row->state, ['agent_offer', 'driver_offer'], true) ? 'searching' : $row->state,
+                    'stage' => in_array($row->state, ['agent_offer', 'driver_offer'], true) ? ($row->expires_at > now()->toDateTimeString() ? 'searching' : 'timed_out') : $row->state,
                     'expiresAt' => $row->expires_at ? \Carbon\Carbon::parse($row->expires_at)->getTimestamp() : null,
-                ]),
+                ])->concat($searches)->values(),
             'locationAssignments' => DB::table('mobile_assignments as a')
                 ->join('mobile_service_stops as stop', 'stop.assignment_id', '=', 'a.id')
                 ->join('staging_mobile_grants as device', 'device.device_hash', '=', 'stop.device_hash')
