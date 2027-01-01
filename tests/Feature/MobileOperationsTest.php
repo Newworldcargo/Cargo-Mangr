@@ -567,11 +567,11 @@ class MobileOperationsTest extends TestCase
 
     public function bookingPricing(): array
     {
-        return ['automatic team'=>[true,false,true], 'staff price'=>[false], 'signed local quote'=>[true], 'isolated live gateway'=>[false, true], 'missed callback'=>[true, true]];
+        return ['percentage float decline'=>[false,false,false,true], 'automatic team'=>[true,false,true], 'staff price'=>[false], 'signed local quote'=>[true], 'isolated live gateway'=>[false, true], 'missed callback'=>[true, true]];
     }
 
     /** @dataProvider bookingPricing */
-    public function test_native_booking_enters_staff_review_and_dispatch_before_mobile_confirmation(bool $priced, bool $live = false, bool $auto = false): void
+    public function test_native_booking_enters_staff_review_and_dispatch_before_mobile_confirmation(bool $priced, bool $live = false, bool $auto = false, bool $percentageDecline = false): void
     {
         if ($auto) $this->action('agent','decline',1)->assertOk();
         if ($priced) {
@@ -645,7 +645,7 @@ class MobileOperationsTest extends TestCase
         $this->assertSame((int) round($booking->quoted_amount*100),$summary['total']['amountMinor']);
         $this->assertNull(app(\Modules\CustomerPortalApi\Services\CustomerShipmentBill::class)->quote($this->shipment));
         $this->actingAs($this->admin)->get($screen)->assertOk()->assertSee('Issue invoice');
-        $price = $priced ? $booking->quoted_amount : '100.00';
+        $price = $priced ? $booking->quoted_amount : ($percentageDecline ? '40.04' : '100.00');
         $this->assertGreaterThan(0,(float) $price);
         $issue = ['mobile_action'=>'bill','price'=>$price,'confirm'=>1];
         $offer = ['mobile_action'=>'offer','last_job'=>0,'driver_id'=>Driver::sole()->id,'agent'=>$this->agent->id,
@@ -742,7 +742,9 @@ class MobileOperationsTest extends TestCase
         $this->assertSame($live ? 'Mobile money · Zamtel' : 'Mobile money', $trace['intent']['paymentMethodLabel']);
         $this->assertNull($trace['intent']['selectedNetwork']);
         $trace['invoice'] = $this->getJson('/api/v1/invoices/'.$bill->id)->assertOk()->assertJsonPath('data.status', 'paid')->json('data');
-        $this->terms('agent',['mode'=>'fixed','fee'=>500,'commission_bps'=>1000]);
+        $this->terms('agent', $percentageDecline
+            ? ['mode'=>'percentage','fee_bps'=>1250]
+            : ['mode'=>'fixed','fee'=>500,'commission_bps'=>1000]);
         $trace['walletBefore'] = $this->send('agent','GET','wallet')->assertOk()
             ->assertJsonPath('data.reasonCode','FLOAT_REQUIRED')->json('data');
         $trace['funding'] = ['phone'=>'260977000000','amountMinor'=>1000,'requestId'=>(string) \Illuminate\Support\Str::uuid()];
@@ -789,6 +791,18 @@ class MobileOperationsTest extends TestCase
         if (!$auto) {
             $this->ready('agent');
             $this->ready('driver');
+        }
+        if ($percentageDecline) {
+            $quote = collect($this->send('agent','GET','assignments')->assertOk()->json('data.items'))->firstWhere('id', $this->id)['floatQuote'];
+            $this->assertSame(501, $quote['feeMinor']); // 12.5% of 4004 minor units rounds up.
+            $this->send('agent','POST',"assignments/$this->id/actions",['action'=>'accept','revision'=>1,'float'=>$quote])->assertOk();
+            $this->assertSame(0, $this->reconciliation()['rows']['delivery']['expected']);
+            $this->assertFalse($this->reconciliation()['balanceWarning']);
+            $this->send('agent','GET','wallet')->assertJsonPath('data.availableMinor',499);
+            $this->action('driver','decline',2)->assertOk();
+            $this->send('agent','GET','wallet')->assertJsonPath('data.availableMinor',1000);
+            $this->assertDatabaseCount('operator_entries',1);
+            return;
         }
         $trace['assignment'] = $this->id;
         foreach (['partial', 'full'] as $type) {
@@ -842,6 +856,9 @@ class MobileOperationsTest extends TestCase
         $step('agent', 'collect');
         $step('agent', 'release');
         $step('driver', 'receive');
+        // Allow travel between pickup and delivery. The simulated devices share
+        // one IP and exercise both rejected and successful scans at every stop.
+        $this->travel(61)->seconds();
         $this->configureRealtime();
         $this->send('driver','POST','current-stop/start',['assignmentId'=>$this->id,'revision'=>6])->assertOk();
         $path = "assignments/$this->id/location";
@@ -2597,7 +2614,7 @@ class MobileOperationsTest extends TestCase
         $this->assertDatabaseCount('operator_entries',1);
     }
 
-    public function test_float_percentage_reservation_released_on_decline(): void
+    public function test_percentage_quote_alone_cannot_clear_an_unpaid_booking(): void
     {
         $this->fund($this->terms('agent',['mode'=>'percentage','fee_bps'=>1250]),3000);
         $this->ready('agent');
@@ -2608,13 +2625,9 @@ class MobileOperationsTest extends TestCase
             'quoted_amount'=>'100.04','currency'=>'ZMW','submitted_at'=>now()]);
         $quote = $this->send('agent','GET','assignments')->assertOk()->json('data.items.0.floatQuote');
         $this->assertSame(1251,$quote['feeMinor']);
-        $this->send('agent','POST',"assignments/$this->id/actions",['action'=>'accept','revision'=>1,'float'=>$quote])->assertOk();
-        $this->assertSame(0, $this->reconciliation()['rows']['delivery']['expected']);
-        $this->assertFalse($this->reconciliation()['balanceWarning']);
-        $this->send('agent','GET','wallet')->assertJsonPath('data.availableMinor',1749);
-        $this->action('driver','decline',2)->assertOk();
-        $this->send('agent','GET','wallet')->assertJsonPath('data.availableMinor',3000);
-        $this->assertDatabaseCount('operator_entries',1);
+        $this->send('agent','POST',"assignments/$this->id/actions",['action'=>'accept','revision'=>1,'float'=>$quote])->assertStatus(409);
+        $this->send('agent','GET','wallet')->assertJsonPath('data.availableMinor',3000)
+            ->assertJsonPath('data.reservedMinor',0);
     }
 
     public function test_float_top_up_mismatch_cannot_create_credit(): void
