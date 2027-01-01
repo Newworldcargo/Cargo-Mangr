@@ -33,7 +33,7 @@ class ShipmentController extends PortalController
         $model = OnlineBookingRequest::where('client_id', $client->id)->with('shipment:id,code')->find($booking);
         if (!$model) return $this->problem($request, 'NOT_FOUND', 'Booking not found.', 404);
 
-        return $this->success($request, (new OnlineBookingResource($model))->resolve($request));
+        return $this->success($request, (new OnlineBookingResource($model))->resolve($request) + $this->routePoints($model));
     }
 
     public function index(Request $request)
@@ -76,8 +76,10 @@ class ShipmentController extends PortalController
         }
 
         $paginator = $query->cursorPaginate($perPage);
-        $data = collect($paginator->items())->map(function ($shipment) use ($request) {
-            return (new ShipmentResource($shipment))->resolve($request);
+        $linked = OnlineBookingRequest::where('client_id', $client->id)->where('service', 'local')
+            ->whereIn('shipment_id', collect($paginator->items())->pluck('id'))->get()->keyBy('shipment_id');
+        $data = collect($paginator->items())->map(function ($shipment) use ($request, $linked) {
+            return (new ShipmentResource($shipment))->resolve($request) + $this->routePoints($linked->get($shipment->id));
         })->values()->all();
 
         return $this->success($request, $data, 200, [
@@ -102,7 +104,23 @@ class ShipmentController extends PortalController
             return $this->problem($request, 'NOT_FOUND', 'Shipment not found.', 404);
         }
 
-        return $this->success($request, (new ShipmentResource($model))->resolve($request));
+        $booking = OnlineBookingRequest::where('client_id', $client->id)->where('service', 'local')
+            ->where('shipment_id', $model->id)->first();
+        return $this->success($request, (new ShipmentResource($model))->resolve($request) + $this->routePoints($booking));
+    }
+
+    private function routePoints(?OnlineBookingRequest $booking): array
+    {
+        if (!$booking || $booking->service !== 'local') return [];
+        $form = $booking->payload['form'] ?? [];
+        $points = [];
+        foreach (['pickup', 'destination'] as $key) {
+            $lat = $form[$key.'Latitude'] ?? null;
+            $lng = $form[$key.'Longitude'] ?? null;
+            if (!is_numeric($lat) || !is_numeric($lng) || abs((float) $lat) > 90 || abs((float) $lng) > 180) return [];
+            $points[$key] = ['latitude' => (float) $lat, 'longitude' => (float) $lng];
+        }
+        return ['routePoints' => $points];
     }
 
     public function publicTracking(Request $request, $trackingNumber)

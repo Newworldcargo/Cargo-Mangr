@@ -620,6 +620,9 @@ class MobileOperationsTest extends TestCase
         $this->getJson('/api/v1/bookings?per_page=50')->assertOk()->assertJsonPath('data.0.status', 'pending');
         $this->getJson('/api/v1/mobile/customer/dashboard')->assertJsonPath('data.pendingBookings', 1);
         $booking = OnlineBookingRequest::sole();
+        $this->getJson('/api/v1/bookings/'.$booking->id)->assertOk()
+            ->assertJsonPath('data.routePoints.pickup.latitude', -15.3665)
+            ->assertJsonPath('data.routePoints.destination.longitude', 28.3074);
         $this->assertNull($booking->shipment_id);
         $this->withSession(['_token'=>$this->csrf]);
         session()->save();
@@ -1763,21 +1766,34 @@ class MobileOperationsTest extends TestCase
         $this->getJson('/api/v1/shipments/999999/proof-of-delivery')->assertNotFound();
     }
 
+    public function test_customer_search_stops_on_offer_expiry(): void
+    {
+        $rows = $this->send('customer', 'GET', 'dashboard')->assertOk()->json('data.deliveryStages');
+        $this->assertSame(['shipmentId', 'stage', 'expiresAt'], array_keys($rows[0]));
+        $this->assertGreaterThan(now()->timestamp, $rows[0]['expiresAt']);
+        DB::table('mobile_assignments')->where('id', $this->id)->update(['expires_at' => now()->subMinute()]);
+        $this->send('customer', 'GET', 'dashboard')->assertJsonPath('data.deliveryStages', []);
+    }
+
     public function test_dispatch_to_customer_confirmation_and_receipts(): void
     {
+        $this->send('customer', 'GET', 'dashboard')->assertJsonPath('data.deliveryStages.0.stage', 'searching');
         $this->send('agent', 'GET', 'dashboard')->assertOk()->assertJsonPath('data.offers', 1);
         $this->send('driver', 'GET', 'assignments')->assertOk()->assertJsonCount(0, 'data.items');
         $this->action('agent', 'accept', 1)->assertStatus(409);
         $this->ready('agent');
         $this->ready('driver');
         $this->action('agent', 'accept', 1)->assertOk();
+        $this->send('customer', 'GET', 'dashboard')->assertJsonPath('data.deliveryStages.0.stage', 'searching');
         $this->send('driver', 'GET', 'assignments')->assertJsonPath('data.items.0.stop', null);
         $this->action('driver', 'accept', 2)->assertOk();
+        $this->send('customer', 'GET', 'dashboard')->assertJsonPath('data.deliveryStages.0.stage', 'assigned');
         $this->send('driver', 'GET', 'assignments')->assertJsonPath('data.items.0.stop.address', 'Destination');
         $this->action('agent', 'collect', 3, 'WRONG')->assertStatus(422);
         $this->send('agent', 'POST', "assignments/{$this->id}/scan", ['reference' => 'BOX-1'])
             ->assertOk()->assertJsonPath('data.custodian', null);
         $receipt = $this->action('agent', 'collect', 3)->assertOk()->json('data.receipt');
+        $this->send('customer', 'GET', 'dashboard')->assertJsonPath('data.deliveryStages.0.stage', 'collected');
         $this->action('agent', 'collect', 3)->assertJsonPath('data.receipt', $receipt);
         $this->action('driver', 'receive', 4)->assertStatus(409);
         $this->action('agent', 'release', 4)->assertOk();
@@ -1797,7 +1813,7 @@ class MobileOperationsTest extends TestCase
         $this->withToken($this->tokens['customer'])->getJson('/api/v1/notifications')->assertOk()->assertJsonCount(2, 'data');
         $this->send('driver', 'GET', 'dashboard')->assertJsonPath('data.today.delivered', 1);
         $this->send('agent', 'GET', 'activity?after=7')->assertJsonPath('data.events.0.state', 'delivered');
-        $this->send('customer', 'GET', 'dashboard')->assertJsonPath('data.delivered', 1);
+        $this->send('customer', 'GET', 'dashboard')->assertJsonPath('data.delivered', 1)->assertJsonPath('data.deliveryStages', []);
     }
 
     public function test_published_lookup_requires_acceptance_and_exact_assigned_status(): void

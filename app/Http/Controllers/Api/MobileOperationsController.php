@@ -276,6 +276,23 @@ final class MobileOperationsController
             'delivered' => (clone $shipments)->where('status_id', Shipment::DELIVERED_STATUS)->count(),
             'unpaidInvoices' => Transxn::whereHas('shipment', fn ($q) => $q->where('client_id', $client->id))
                 ->whereNotIn('status', [...Transxn::settledStatuses(), Transxn::STATUS_VOIDED_DUPLICATE, Transxn::STATUS_REFUNDED])->count(),
+            // A dispatch phase grants no access to operator identities or location.
+            'deliveryStages' => DB::table('mobile_assignments as a')
+                ->join('shipments as s', 's.id', '=', 'a.active_shipment')
+                ->where('a.customer_id', $user->id)->where('a.client_id', $client->id)->where('s.client_id', $client->id)
+                ->whereColumn('a.shipment_id', 's.id')->whereColumn('a.branch_id', 's.branch_id')
+                ->whereColumn('a.driver_id', 's.captain_id')->whereColumn('a.shipment_revision', 's.revision')
+                ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mobile_delivery_incidents')->whereColumn('open_assignment', 'a.id'))
+                ->where(function ($q) {
+                    $q->whereIn('a.state', ['assigned', 'collected', 'handover', 'in_transit', 'awaiting_customer'])
+                        ->orWhere(fn ($offer) => $offer->whereIn('a.state', ['agent_offer', 'driver_offer'])->where('a.expires_at', '>', now()));
+                })
+                ->get(['a.shipment_id as shipmentId', 'a.state', 'a.expires_at'])
+                ->map(fn ($row) => [
+                    'shipmentId' => (string) $row->shipmentId,
+                    'stage' => in_array($row->state, ['agent_offer', 'driver_offer'], true) ? 'searching' : $row->state,
+                    'expiresAt' => $row->expires_at ? \Carbon\Carbon::parse($row->expires_at)->getTimestamp() : null,
+                ]),
             'locationAssignments' => DB::table('mobile_assignments as a')
                 ->join('mobile_service_stops as stop', 'stop.assignment_id', '=', 'a.id')
                 ->join('staging_mobile_grants as device', 'device.device_hash', '=', 'stop.device_hash')
