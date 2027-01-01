@@ -815,6 +815,8 @@ class MobileOperationsTest extends TestCase
             $this->assertFalse($this->reconciliation()['balanceWarning']);
             $this->send('agent','GET','wallet')->assertJsonPath('data.availableMinor',499);
             $this->action('driver','decline',2)->assertOk();
+            $stages = $this->send('customer', 'GET', 'dashboard')->assertOk()->json('data.deliveryStages');
+            $this->assertNull(collect($stages)->firstWhere('shipmentId', (string) $this->shipment->id));
             $this->send('agent','GET','wallet')->assertJsonPath('data.availableMinor',1000);
             $this->assertDatabaseCount('operator_entries',1);
             return;
@@ -830,6 +832,9 @@ class MobileOperationsTest extends TestCase
         }
         $this->assertDatabaseHas('transxns', ['id'=>$bill->id, 'status'=>'completed']);
         $this->assertDatabaseHas('shipment_payment_receipts', ['shipment_id'=>$this->shipment->id, 'refunded'=>false]);
+        // Model time between dispatch and pickup. All three simulated devices
+        // share a test IP, including the extra dashboard reads at each transition.
+        $this->travel(61)->seconds();
         $trace['clock'] = now()->getTimestamp() * 1000;
         $trace['label'] = $this->shipment->code;
         $step = function (string $role, string $action) use (&$trace) {
@@ -862,7 +867,10 @@ class MobileOperationsTest extends TestCase
                 $receipts = collect($activity['events'])->where('notification',true)->pluck('receipt')->all();
                 $ack = $this->send($role, 'POST', 'activity/read', compact('receipts'))->assertOk()->json('data');
             }
-            $trace['steps'][] = compact('role', 'manifest', 'body', 'result', 'activity', 'ack');
+            $stages = $this->send('customer', 'GET', 'dashboard')->assertOk()->json('data.deliveryStages');
+            $stage = collect($stages)->firstWhere('shipmentId', (string) $this->shipment->id);
+            $this->assertSame($result['state'] === 'driver_offer' ? 'searching' : $result['state'], $stage['stage'] ?? null);
+            $trace['steps'][] = compact('role', 'manifest', 'body', 'result', 'activity', 'ack', 'stages');
             return $item['floatQuote'] ?? null;
         };
         $estimate = $step('agent', 'accept');
