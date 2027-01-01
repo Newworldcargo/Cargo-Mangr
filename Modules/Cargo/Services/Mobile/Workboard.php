@@ -12,7 +12,7 @@ final class Workboard
     public function active(Operator $operator)
     {
         $g = $operator->grant;
-        $query = Dispatch::eligible()->join('mobile_assignments as a', 'a.active_shipment', '=', 'shipments.id')
+        $query = Dispatch::eligible(false)->join('mobile_assignments as a', 'a.active_shipment', '=', 'shipments.id')
             ->leftJoin('mobile_delivery_incidents as incident', 'incident.open_assignment', '=', 'a.id')
             ->join('shipment_dispatch_entries as queue', 'queue.id', '=', 'a.dispatch_id')
             ->join('clients as c', 'c.id', '=', 'a.client_id')
@@ -127,8 +127,9 @@ final class Workboard
             'expiresAt' => $s->expires_at ? Carbon::parse($s->expires_at)->toIso8601String() : null,
             'shipmentId' => (int) $s->id, 'status_id' => (int) $s->status_id,
             'code' => $accepted ? $s->code : null, 'position' => (int) $s->position,
+            'pieceCountRequired' => $accepted && (bool) config('mobile_operations.piece_checks'),
             'packages' => $accepted ? $s->packages->map(fn ($package) => [
-                'quantity' => (int) $package->pivot->qty, 'weight' => $package->pivot->weight,
+                'quantity' => BranchCount::sumPieces([$package->pivot->qty]), 'weight' => $package->pivot->weight,
             ]) : null,
             'stop' => $accepted && $destination && !in_array(strtolower(trim($destination)), ['not provided', '-'], true) ? [
                 'kind' => $driver ? 'delivery' : 'collection', 'address' => $destination,

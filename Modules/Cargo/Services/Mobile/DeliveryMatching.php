@@ -4,6 +4,7 @@ namespace Modules\Cargo\Services\Mobile;
 
 use App\Models\User;
 use Illuminate\Support\Facades\{Cache, DB};
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Modules\Cargo\Entities\{Shipment, ShipmentDispatchEntry};
 use Modules\Cargo\Services\ShipmentDispatchService;
 use Modules\CustomerPortalApi\Services\BookingServiceArea;
@@ -32,7 +33,7 @@ final class DeliveryMatching
     }
 
     /** Trusted fleet adapter only. The caller verifies dedicated equipment and consent. */
-    public function observe(array $frame): array
+    public function observe(array $frame, ?string $deviceHash = null, ?string $consentId = null): array
     {
         $f = validator($frame, [
             'grant'=>'required|integer|min:1', 'role'=>'required|in:agent,driver',
@@ -49,14 +50,42 @@ final class DeliveryMatching
         abort_unless($operator->grant->id == $grant->id && $available['available']
             && ($f['availability_revision'] ?? $available['revision']) == $available['revision']
             && $until > time() && $until <= time()+60, 409);
+        // Unleased HTTP observations and the trusted CLI cannot bypass an
+        // active mobile-consent pilot. The CLI remains available in separate rehearsals.
+        if ($deviceHash !== null || $consentId !== null) {
+            abort_unless($deviceHash && $consentId && MatchingConsent::active($operator,$deviceHash,$consentId,
+                $available['revision'],(int)$f['observed_at']),409,'Matching consent ended. Start again.');
+        } else {
+            abort_if(config('nwc_matching.mobile_checkins') === true,403,'Mobile matching requires device consent.');
+        }
         $scope = $grant->app.'_'.$grant->branch_id;
         $id = $this->opaque('grant:'.$grant->id);
         $vehicle = $this->opaque('vehicle:'.$f['vehicle']);
         $result = app(CollectionPlanner::class)->courier($id, $vehicle, $scope, $f['capacity_g'],
             $this->point($f['position']), gmdate('Y-m-d\TH:i:s\Z', $f['observed_at']));
-        // Retain no GPS in Laravel. A new availability revision invalidates this observation.
-        Cache::put('courier:'.$id, ['grant'=>$grant->id, 'user'=>$grant->user_id, 'scope'=>$scope,
-            'revision'=>$available['revision'], 'vehicle'=>$vehicle, 'until'=>$until, 'capacity'=>$f['capacity_g']], 60);
+        // The engine call is outside locks. Publish Laravel eligibility only if the
+        // same grant, device and availability survived it, and never extend the fix.
+        DB::transaction(function () use ($grant,$available,$until,$id,$scope,$vehicle,$f,$deviceHash,$consentId) {
+            $operator = Operator::current($grant->user_id, $grant->app);
+            $current = $operator->availability();
+            abort_unless(self::enabled($grant->branch_id) && $operator->grant->id == $grant->id
+                && $current['available'] && $current['revision'] === $available['revision']
+                && $until > time() && $this->deviceCurrent($operator,$deviceHash),409);
+            $old = Cache::get('courier:'.$id);
+            abort_if($old && ($old['until'] > $until
+                || ($old['until'] === $until && (($old['device'] ?? null) !== $deviceHash
+                    || ($consentId !== null && ($old['consentId'] ?? null) === $consentId)))),409);
+            // Revalidate and renew under the same identity lock used by withdrawal
+            // and team selection. A late engine response cannot resurrect an ended lease.
+            if ($deviceHash !== null) {
+                MatchingConsent::renew($operator,$deviceHash,$consentId,$current['revision'],(int)$f['observed_at']);
+            } else {
+                abort_if(config('nwc_matching.mobile_checkins') === true,403);
+            }
+            abort_unless(Cache::put('courier:'.$id, ['grant'=>$grant->id, 'user'=>$grant->user_id, 'scope'=>$scope,
+                'revision'=>$current['revision'], 'vehicle'=>$vehicle, 'until'=>$until,
+                'capacity'=>$f['capacity_g'], 'device'=>$deviceHash, 'consentId'=>$consentId], max(1,$until-time())),503,'Matching eligibility unavailable.');
+        },3);
         return $result;
     }
 
@@ -122,24 +151,120 @@ final class DeliveryMatching
         return array_map(static fn ($leg) => ['resource'=>$leg['resource'],'available'=>$leg['shortlist_count'] > 0],$legs);
     }
 
-    private function select(array $ids, string $scope, int $grams, ?array $other): array
+    /** Device-backed observations cannot survive logout/password change. Trusted CLI
+     * observations have no device, and remain restricted to configured fleet grants. */
+    private function deviceCurrent(Operator $operator, ?string $device): bool
     {
-        foreach ($ids as $id) {
-            $row = Cache::get('courier:'.$id);
-            if (!$row || $row['scope'] !== $scope || $row['until'] <= time() || $row['capacity'] < $grams
-                || $id !== $this->opaque('grant:'.$row['grant'])
-                || ($other && ($row['user'] == $other['user'] || $row['vehicle'] === $other['vehicle']))) continue;
-            $op = Operator::current($row['user'], explode('_',$scope)[0]);
-            $availability = $op->availability();
-            if ($op->grant->id != $row['grant'] || !$availability['available']
-                || $availability['revision'] !== $row['revision'] || $op->grant->app.'_'.$op->grant->branch_id !== $scope) continue;
-            $grants = DB::table('mobile_access_events')->where('user_id',$row['user'])->select('id');
-            if (DB::table('mobile_assignments')->whereNotNull('active_shipment')
-                ->where(fn ($q) => $q->whereIn('agent_grant',$grants)->orWhereIn('driver_grant',$grants))
-                ->lockForUpdate()->first()) continue;
-            return $row + ['profile'=>$op->grant->profile_id ?? null];
+        if ($device === null) return true;
+        $row = DB::table('staging_mobile_grants')->where('device_hash',$device)
+            ->where('role',$operator->grant->app)->where('access_version',$operator->grant->id)
+            ->when(DB::transactionLevel() > 0, fn ($q) => $q->sharedLock())->first();
+        return StagingDeviceGrant::matches($row,$operator->user);
+    }
+
+    private function observation(string $id, string $scope, int $grams): ?array
+    {
+        $row = Cache::get('courier:'.$id);
+        if (!is_array($row) || ($row['scope'] ?? null) !== $scope
+            || ($row['until'] ?? 0) <= time() || ($row['capacity'] ?? 0) < $grams
+            || !array_key_exists('device',$row)
+            || ($row['device'] === null && config('nwc_matching.mobile_checkins') === true)
+            || ($row['device'] !== null && (!is_string($row['consentId'] ?? null)
+                || config('nwc_matching.mobile_checkins') !== true))
+            || empty($row['grant']) || empty($row['user']) || empty($row['revision'])
+            || $id !== $this->opaque('grant:'.$row['grant'])) return null;
+        $equipment = config('nwc_matching.fleet')[$row['grant']] ?? null;
+        if (!is_array($equipment) || !is_string($equipment['vehicle'] ?? null)
+            || !preg_match('/^[A-Za-z0-9_-]{1,80}$/D',$equipment['vehicle'])
+            || (int) ($equipment['capacity_g'] ?? 0) < $grams
+            || ($row['vehicle'] ?? null) !== $this->opaque('vehicle:'.$equipment['vehicle'])) return null;
+        return $row;
+    }
+
+    /** Collect the bounded ranked snapshot and all configured aliases of its vehicles,
+     * before opening the transaction. No network traffic or GPS under identity locks. */
+    private function selectionSnapshot(array $ids, int $branch, int $grams): array
+    {
+        $rows = ['agent'=>[], 'driver'=>[]];
+        $users = $vehicles = [];
+        foreach ($rows as $role => $_) {
+            $ranked = array_values(array_unique($ids[$role]));
+            abort_if(count($ranked) > MatchingTeam::MAX_PER_ROLE,503,'Matching shortlist exceeds review limit. Select a team manually.');
+            foreach ($ranked as $id) {
+                $row = $this->observation($id,$role.'_'.$branch,$grams);
+                if (!$row) continue;
+                $rows[$role][$id] = $row;
+                $users[] = (int) $row['user'];
+                $vehicles[$row['vehicle']] = [];
+            }
         }
-        throw new TeamUnavailable;
+        if (!$rows['agent'] || !$rows['driver']) throw new TeamUnavailable;
+        foreach (config('nwc_matching.fleet',[]) as $grant => $equipment) {
+            if (!is_array($equipment) || !is_string($equipment['vehicle'] ?? null)) continue;
+            $vehicle = $this->opaque('vehicle:'.$equipment['vehicle']);
+            if (array_key_exists($vehicle,$vehicles)) $vehicles[$vehicle][] = (int) $grant;
+        }
+        $aliases = array_values(array_unique(array_merge(...array_values($vehicles))));
+        abort_if(count($aliases) > 256,503,'Matching fleet mapping exceeds review limit. Select a team manually.');
+        // Grant events are append-only. Include users of all mapped vehicle aliases
+        // so two auto rounds cannot reserve the same physical vehicle via different grants.
+        $users = array_merge($users, DB::table('mobile_access_events')->whereIn('id',$aliases)
+            ->pluck('user_id')->map(fn ($user) => (int) $user)->all());
+        $users = array_values(array_unique($users));
+        sort($users,SORT_NUMERIC);
+        return [$rows,$users,$vehicles];
+    }
+
+    private function eligibleCandidate(string $id, array $expected, string $scope, int $grams, int $shipment,
+        ?int $customer, array $vehicleGrants): ?array
+    {
+        $row = $this->observation($id,$scope,$grams);
+        // Do not use a different observation than the one snapshotted before locking.
+        if (!$row || $row !== $expected || (int) $row['user'] === $customer) return null;
+        try {
+            $op = Operator::current($row['user'], explode('_',$scope)[0]);
+        } catch (HttpExceptionInterface $error) {
+            if (in_array($error->getStatusCode(),[403,404],true)) return null;
+            throw $error;
+        }
+        $availability = $op->availability();
+        if ($op->grant->id != $row['grant'] || !$availability['available']
+            || $availability['revision'] !== $row['revision'] || $op->grant->app.'_'.$op->grant->branch_id !== $scope
+            || ($op->grant->app === 'driver' && empty($op->grant->profile_id))
+            || !$this->deviceCurrent($op,$row['device'] ?? null)
+            || ($row['device'] !== null && !MatchingConsent::active($op,$row['device'],$row['consentId'],
+                $row['revision'],(int)$row['until']-60))) return null;
+        // A shipment-specific charge can make a generally available operator ineligible.
+        try {
+            (new OperatorWallet($op))->checkOffer($shipment);
+        } catch (HttpExceptionInterface $error) {
+            if ($error->getStatusCode() === 409) return null;
+            throw $error;
+        }
+        $grants = DB::table('mobile_access_events')->where('user_id',$row['user'])->select('id');
+        $busy = DB::table('mobile_assignments')->whereNotNull('active_shipment')
+            ->where(fn ($q) => $q->whereIn('agent_grant',$grants)->orWhereIn('driver_grant',$grants)
+                ->orWhereIn('agent_grant',$vehicleGrants)->orWhereIn('driver_grant',$vehicleGrants))
+            ->lockForUpdate()->first();
+        if ($busy || $row['until'] <= time()) return null;
+        return $row + ['profile'=>$op->grant->profile_id ?? null];
+    }
+
+    private function selectTeam(array $rows, array $vehicles, int $branch, int $grams, Shipment $shipment): array
+    {
+        $customer = \Modules\Cargo\Entities\Client::whereKey($shipment->client_id)->where('is_archived',0)->value('user_id');
+        $eligible = ['agent'=>[], 'driver'=>[]];
+        foreach ($rows as $role=>$ranked) {
+            foreach ($ranked as $id=>$row) {
+                $candidate = $this->eligibleCandidate($id,$row,$role.'_'.$branch,$grams,$shipment->id,
+                    $customer === null ? null : (int) $customer,$vehicles[$row['vehicle']]);
+                if ($candidate) $eligible[$role][] = $candidate;
+            }
+        }
+        $fresh = fn ($row) => $row['until'] > time();
+        $team = MatchingTeam::firstCompatible(array_filter($eligible['agent'],$fresh),array_filter($eligible['driver'],$fresh));
+        if (!$team) throw new TeamUnavailable;
+        return $team;
     }
 
     private function approvalFingerprint(User $actor, Shipment $s, int $grams): string
@@ -207,9 +332,11 @@ final class DeliveryMatching
         // Never hold database locks during a network call.
         try {
             $engine = app(CollectionPlanner::class);
+            // A new read-only round must not replay a prior no-match or stale ranking.
+            $round = bin2hex(random_bytes(16));
             foreach (['agent','driver'] as $i=>$role) {
                 $scope = $role.'_'.$branch;
-                $ids[$role] = $engine->delivery($scope,$this->opaque("$shipment->id:$revision:$scope"),
+                $ids[$role] = $engine->delivery($scope,$this->opaque("$shipment->id:$revision:$scope:$round"),
                     $points[$i],$points[$i+1],$grams);
                 if (!$ids[$role]) break;
             }
@@ -217,8 +344,12 @@ final class DeliveryMatching
             abort(503,'Matching unavailable. Refresh Dispatch or select a team manually.');
         }
         if (empty($ids['driver'])) throw new TeamUnavailable;
-        return DB::transaction(function () use ($actor,$shipment,$revision,$grams,$branch,$points,$ids,$approval) {
+        [$rows,$users,$vehicles] = $this->selectionSnapshot($ids,$branch,$grams);
+        return DB::transaction(function () use ($actor,$shipment,$revision,$grams,$branch,$points,$rows,$users,$vehicles,$approval) {
             $s = Shipment::lockForUpdate()->findOrFail($shipment->id);
+            // Acquire identities in stable order before the first ordinary read in
+            // this transaction, so eligibility sees committed revocations/availability.
+            User::whereIn('id',$users)->orderBy('id')->lockForUpdate()->get(['id']);
             abort_unless($s->branch_id == $branch && $this->journey($actor,$s,$revision,$grams) === $points,409);
             if ($approval !== null) {
                 $request = DB::table('mobile_match_requests')->lockForUpdate()->find($approval);
@@ -226,11 +357,11 @@ final class DeliveryMatching
                 $actor = User::findOrFail($actor->id);
                 $this->checkApproval($request,$actor,$s);
             }
-            $agent = $this->select($ids['agent'],'agent_'.$branch,$grams,null);
-            $driver = $this->select($ids['driver'],'driver_'.$branch,$grams,$agent);
+            [$agent,$driver] = $this->selectTeam($rows,$vehicles,$branch,$grams,$s);
             app(ShipmentDispatchService::class)->send($actor,$s->id,$driver['profile']);
-            abort_unless(min($agent['until'],$driver['until']) > time(),409);
+            if (min($agent['until'],$driver['until']) <= time()) throw new TeamUnavailable;
             $job = app(Dispatch::class)->offer($s->id,$agent['user'],$driver['user'],1,15,$actor,(int)$s->refresh()->revision,0);
+            if (min($agent['until'],$driver['until']) <= time()) throw new TeamUnavailable;
             app(\App\Services\AuditLogService::class)->createLog('shipment_team_match',$s,null,[],[
                 'profile'=>'dispatch.delivery','assignment_id'=>$job,'mass_g'=>$grams,
                 'agent_grant'=>$agent['grant'],'driver_grant'=>$driver['grant'],

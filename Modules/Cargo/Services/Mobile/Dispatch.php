@@ -35,17 +35,17 @@ final class Dispatch
         return $actor === $role ? array_keys($steps) : [];
     }
 
-    public static function eligible()
+    public static function eligible(bool $requireCollection = true)
     {
         // Mission and consignment transitions have their own accounting and status rules.
         return Shipment::query()->whereNull('mission_id')
             ->when(Schema::hasColumn('shipments', 'consignment_id'), fn ($q) => $q->whereNull('consignment_id'))
             ->where('is_flagged', 0)
-            ->where(fn ($q) => $q->where('amount_to_be_collected',0)
+            ->when($requireCollection, fn ($query) => $query->where(fn ($q) => $q->where('amount_to_be_collected',0)
                 ->orWhere(fn ($local) => $local->where('booking_source','online_booking')
                     ->whereExists(fn ($b) => $b->selectRaw('1')->from('online_booking_requests as ob')
                         ->whereColumn('ob.shipment_id','shipments.id')->where('ob.service','local')
-                        ->whereColumn('ob.quoted_amount','shipments.amount_to_be_collected'))))
+                        ->whereColumn('ob.quoted_amount','shipments.amount_to_be_collected')))))
             ->whereNotNull('shipments.client_id')->whereNotNull('captain_id');
     }
 
@@ -112,7 +112,9 @@ final class Dispatch
             $event = DB::table('mobile_access_events')->find($id);
             abort_unless($event && Operator::current($event->user_id, $role)->grant->id == $id, 409);
         }
-        $s = self::eligible()->whereKey($job->shipment_id)->where('branch_id', $job->branch_id)
+        // Pending custody remains reviewable even when billing eligibility
+        // changes. All forward actions independently require clearance.
+        $s = self::eligible(false)->whereKey($job->shipment_id)->where('branch_id', $job->branch_id)
             ->where('captain_id', $job->driver_id)->where('client_id', $job->client_id)
             ->where('revision', $job->shipment_revision)->lockForUpdate()->first();
         abort_unless($s && app(ShipmentDispatchService::class)->eligible($s)
@@ -139,6 +141,7 @@ final class Dispatch
             ->where('revision', $input['revision'] + 1)->where('actor', $role)->where('user_id', $user)
             ->where('action', $action)->first();
         if ($receipt) {
+            self::checkEvidenceReplay($receipt, $input);
             if (in_array($action, ['collect', 'release', 'receive', 'present'], true)) {
                 self::scan(Shipment::findOrFail($job->shipment_id), $input['reference'] ?? '');
             }
@@ -150,8 +153,10 @@ final class Dispatch
         abort_if(DB::table('mobile_delivery_incidents')->where('open_assignment', $id)->lockForUpdate()->first(),
             409, 'Dispatch review in progress.');
         $s = $this->lockShipment($job);
-        if ($action === 'accept' || $action === 'collect') {
-            abort_unless(LocalDeliveryBill::cleared($s),409,'Dispatch must verify payment before collection.');
+        // Revalidate settlement at every forward transition, even after pickup.
+        // Declining an offer and exception/return handling must not require payment.
+        if ($action !== 'decline') {
+            abort_unless(LocalDeliveryBill::cleared($s),409,'Dispatch must verify payment before continuing this delivery.');
         }
         if ($action === 'accept') {
             if ($role === 'agent') {
@@ -163,9 +168,23 @@ final class Dispatch
             abort_unless($operator->availability()['available'], 409, 'Set availability first.');
             $wallet->accept($job, $input['float'] ?? []);
         }
-        if ($action === 'confirm') OperatorWallet::delivered($job->id);
+        $evidence = [];
         if (in_array($action, ['collect', 'release', 'receive', 'present'], true)) {
             self::scan($s, $input['reference'] ?? '');
+            if (config('mobile_operations.piece_checks') || array_key_exists('counted', $input)) {
+                $evidence = self::physicalCount($s, $job, $input, false);
+            }
+        }
+        if ($action === 'confirm') {
+            if (config('mobile_operations.piece_checks')) {
+                $presented = DB::table('mobile_dispatch_events')->where('assignment_id',$job->id)
+                    ->where('revision',$job->revision)->where('action','present')->first();
+                abort_unless($presented && isset($presented->expected_pieces, $presented->counted_pieces)
+                    && $presented->expected_pieces == $presented->counted_pieces
+                    && (int) $presented->expected_pieces === BranchCount::expected($s->id,true),409,
+                    'Dispatch must verify the parcel count before confirmation.');
+            }
+            OperatorWallet::delivered($job->id);
         }
         $next = self::STEPS[$job->state][1][$action];
         if ($action === 'receive' || $action === 'confirm') {
@@ -181,7 +200,7 @@ final class Dispatch
             $s->saveOrFail();
         }
         return $this->record($job, $role, $user, $action, $next,
-            $next === 'driver_offer' ? $job->expires_at : null);
+            $next === 'driver_offer' ? $job->expires_at : null, $evidence);
     }
 
     public static function scan(Shipment $s, string $reference): void
@@ -191,7 +210,35 @@ final class Dispatch
             && in_array($label, [$s->code, $s->barcode], true), 422, 'Invalid parcel reference.');
     }
 
-    private function record(object $job, string $actor, ?int $user, string $action, string $state, $expiry = null): object
+    /** Exact observed count, not an automatic copy of the manifest quantity. */
+    private static function physicalCount(Shipment $s, object $job, array $input, bool $allowMismatch): array
+    {
+        $expected = BranchCount::expected($s->id, true);
+        abort_unless($expected !== null,409,'Dispatch must verify the package quantities.');
+        $counted = $input['counted'] ?? null;
+        abort_unless(is_int($counted) || (is_string($counted) && preg_match('/^(0|[1-9]\d*)$/D',$counted)),422,'Enter the physical piece count.');
+        abort_unless((int) $counted >= 0 && (int) $counted <= 2147483647,422);
+        // A changed package manifest cannot silently redefine an earlier custody count.
+        $earlier = DB::table('mobile_dispatch_events')->where('assignment_id',$job->id)
+            ->whereIn('action',['collect','release','receive','present','witness_tender'])
+            ->whereNotNull('expected_pieces')->lockForUpdate()->pluck('expected_pieces');
+        abort_if($earlier->contains(fn ($pieces) => (int) $pieces !== $expected),409,'Package quantities changed. Dispatch review required.');
+        abort_unless($allowMismatch || (int) $counted === $expected,422,'Piece count differs. Report a problem to Dispatch.');
+        return ['expected_pieces'=>$expected,'counted_pieces'=>(int) $counted];
+    }
+
+    private static function checkEvidenceReplay(object $event, array $input): void
+    {
+        if (isset($event->counted_pieces) || array_key_exists('counted',$input)) {
+            abort_unless(isset($event->counted_pieces,$input['counted'])
+                && (int) $event->counted_pieces === (int) $input['counted'],409,'Original piece count differs.');
+        }
+        if (isset($event->evidence_note)) {
+            abort_unless(trim($input['note'] ?? '') === $event->evidence_note,409,'Original evidence differs.');
+        }
+    }
+
+    private function record(object $job, string $actor, ?int $user, string $action, string $state, $expiry = null, array $evidence = []): object
     {
         $revision = $job->revision + 1;
         DB::table('mobile_assignments')->where('id', $job->id)->update([
@@ -202,7 +249,7 @@ final class Dispatch
         $id = DB::table('mobile_dispatch_events')->insertGetId([
             'assignment_id' => $job->id, 'revision' => $revision, 'actor' => $actor, 'user_id' => $user,
             'action' => $action, 'state' => $state, 'receipt' => (string) Str::uuid(), 'created_at' => now(),
-        ]);
+        ] + $evidence);
         $event = DB::table('mobile_dispatch_events')->find($id);
         $this->notifyCustomer($job, $event);
         return $event;

@@ -61,6 +61,10 @@ foreach ([
     ['GET', 'mobile/customer/assignments/1/confirmation', 'confirmation'],
     ['POST', 'mobile/customer/assignments/1/confirm', 'confirm'],
     ['GET', 'mobile/agent/wallet', 'show'],
+    ['GET', 'mobile/driver/matching/capability', 'matchingCapability'],
+    ['GET', 'mobile/agent/matching/capability', 'matchingCapability'],
+    ['POST', 'mobile/driver/matching/consent/start', 'matchingConsent'],
+    ['POST', 'mobile/agent/matching/consent/end', 'matchingConsent'],
     ['POST', 'mobile/driver/matching/check-in', 'matchingCheckIn'],
     ['POST', 'mobile/agent/matching/check-in', 'matchingCheckIn'],
     ['POST', 'mobile/agent/activity/read', 'acknowledge'],
@@ -71,6 +75,7 @@ foreach ([
     ['POST', 'mobile/driver/assignments/1/incidents', 'incident'],
     ['POST', 'mobile/agent/assignments/1/incidents', 'incident'],
     ['GET', 'payments/invoices/1/checkout', 'checkout'],
+    ['GET', 'payments/invoices/1/requests/123e4567-e89b-42d3-a456-426614174000', 'requestIntent'],
     ['POST', 'payments/lipila/webhook', Modules\CustomerPortalApi\Http\Controllers\Api\V1\LipilaWebhookController::class],
 ] as [$verb, $uri, $action]) {
     $request = Illuminate\Http\Request::create('https://staging.newworldcargo.com/api/v1/'.$uri, $verb);

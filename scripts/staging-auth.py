@@ -73,6 +73,8 @@ def render(source, address):
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/mobile/driver/deliveries/[1-9][0-9]*(?:\?.*)?$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/wallet/purchases(?:/[a-f0-9-]+/verify)?$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:PUT:/api/v1/mobile/(agent|driver)/availability$ off;'+'\n'
+             r'    ~^staging\.newworldcargo\.com:GET:/api/v1/mobile/(agent|driver)/matching/capability$ off;'+'\n'
+             r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/matching/consent/(start|end)$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/matching/check-in$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/mobile/(agent|driver)/activity/read$ off;'+'\n'
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/mobile/(agent|driver)/conversations(?:/[1-9][0-9]*)?(?:\?(?:after|before)=[0-9]+)?$ off;'+'\n'
@@ -309,6 +311,8 @@ def probe():
     checks += [('mobile/'+role+'/assignments/1/location/live/'+op,{},401)
                for role in ROLES for op in ('start','renew','update','end')]
     checks += [('mobile/customer/assignments/1/location/'+op,{},401) for op in ('request','read')]
+    checks += [('mobile/'+role+'/matching/'+suffix,body,401) for role in ROLES
+               for suffix,body in [('capability',None),('consent/start',{}),('consent/end',{}),('check-in',{})]]
     checks += [('mobile/'+role+'/current-stop'+suffix,body,401) for role in ROLES
                for suffix,body in [('',None),('/start',{}),('/end',{})]]
     checks += [('mobile/'+role+'/assignments/1/location/reply',{},401) for role in ROLES]

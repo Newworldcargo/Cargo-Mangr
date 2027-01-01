@@ -115,49 +115,53 @@ class RefundRequestController extends Controller
             }
         }
 
-        $shipment = Shipment::with('receipt')->findOrFail($request->shipment_id);
-        if ($user->role == 4) {
-            $client = Client::where('user_id', $user->id)->first();
-            if (!$client || (int) $shipment->client_id !== (int) $client->id) {
+        return DB::transaction(function () use ($request, $user, $auditLogService) {
+            $shipment = Shipment::lockForUpdate()->findOrFail($request->shipment_id);
+            if ($user->role == 4) {
+                $client = Client::where('user_id', $user->id)->first();
+                if (!$client || (int) $shipment->client_id !== (int) $client->id) {
+                    return response()->json(['success' => false, 'message' => 'You are not allowed to request refunds for this shipment.'], 403);
+                }
+            } elseif (!app(\Modules\Cargo\Services\ShipmentOperationAccessService::class)
+                ->canOperate($user, $shipment, 'confirm-shipment-payment')) {
                 return response()->json(['success' => false, 'message' => 'You are not allowed to request refunds for this shipment.'], 403);
             }
-        }
-        if (!$shipment->paid) {
-            return response()->json(['success' => false, 'message' => 'This shipment is not marked as paid.'], 400);
-        }
+            if (!$shipment->paid) {
+                return response()->json(['success' => false, 'message' => 'This shipment is not marked as paid.'], 400);
+            }
 
-        $transaction = $shipment->receipt;
-        if (!$transaction) {
-            return response()->json(['success' => false, 'message' => 'Transaction record not found.'], 404);
-        }
+            $transaction = \App\Models\Transxn::where('shipment_id', $shipment->id)
+                ->where('status', '!=', \App\Models\Transxn::STATUS_VOIDED_DUPLICATE)->latest('id')->lockForUpdate()->first();
+            if (!$transaction) {
+                return response()->json(['success' => false, 'message' => 'Transaction record not found.'], 404);
+            }
 
-        $pendingRequest = RefundRequest::where('shipment_id', $shipment->id)
-            ->where('status', RefundRequest::STATUS_PENDING)
-            ->first();
-        if ($pendingRequest) {
-            return response()->json(['success' => false, 'message' => 'A refund request is already pending.'], 409);
-        }
+            $pendingRequest = RefundRequest::where('shipment_id', $shipment->id)
+                ->where('status', RefundRequest::STATUS_PENDING)
+                ->lockForUpdate()->first();
+            if ($pendingRequest) {
+                return response()->json(['success' => false, 'message' => 'A refund request is already pending.'], 409);
+            }
 
-        $total = (float) $transaction->total;
-        $alreadyRefunded = (float) ($transaction->refunded_amount ?? 0);
-        $remaining = max($total - $alreadyRefunded, 0.0);
+            $total = (float) $transaction->total;
+            $alreadyRefunded = (float) ($transaction->refunded_amount ?? 0);
+            $remaining = max($total - $alreadyRefunded, 0.0);
 
-        if ($remaining <= 0) {
-            return response()->json(['success' => false, 'message' => 'This transaction has already been refunded.'], 400);
-        }
+            if ($remaining <= 0) {
+                return response()->json(['success' => false, 'message' => 'This transaction has already been refunded.'], 400);
+            }
 
-        $refundType = $request->refund_type;
-        $amount = $refundType === RefundRequest::TYPE_FULL ? $remaining : (float) $request->amount;
+            $refundType = $request->refund_type;
+            $amount = $refundType === RefundRequest::TYPE_FULL ? $remaining : (float) $request->amount;
 
-        if ($refundType === RefundRequest::TYPE_PARTIAL && ($amount <= 0 || $amount - $remaining > 0.01)) {
-            return response()->json(['success' => false, 'message' => 'Refund amount exceeds the remaining balance.'], 422);
-        }
+            if ($refundType === RefundRequest::TYPE_PARTIAL && ($amount <= 0 || $amount - $remaining > 0.01)) {
+                return response()->json(['success' => false, 'message' => 'Refund amount exceeds the remaining balance.'], 422);
+            }
 
-        if (abs($amount - $remaining) < 0.01) {
-            $refundType = RefundRequest::TYPE_FULL;
-        }
+            if (abs($amount - $remaining) < 0.01) {
+                $refundType = RefundRequest::TYPE_FULL;
+            }
 
-        DB::transaction(function () use ($shipment, $transaction, $user, $refundType, $amount, $request, $auditLogService) {
             RefundRequest::create([
                 'shipment_id' => $shipment->id,
                 'transxn_id' => $transaction->id,
@@ -182,9 +186,9 @@ class RefundRequestController extends Controller
                 ],
                 'Refund requested by ' . ($user->name ?? 'System')
             );
-        });
 
-        return response()->json(['success' => true, 'message' => 'Refund request submitted.']);
+            return response()->json(['success' => true, 'message' => 'Refund request submitted.']);
+        }, 3);
     }
 
     public function approve($id, RefundService $refundService, AuditLogService $auditLogService)
@@ -200,8 +204,10 @@ class RefundRequestController extends Controller
 
         try {
             DB::transaction(function () use ($refundRequest, $refundService, $auditLogService, $user) {
-                $shipment = $refundRequest->shipment;
-                if (!$shipment || !$shipment->paid) {
+                $shipment = Shipment::lockForUpdate()->findOrFail($refundRequest->shipment_id);
+                $refundRequest = RefundRequest::lockForUpdate()->findOrFail($refundRequest->id);
+                abort_unless(app(\Modules\Cargo\Services\ShipmentOperationAccessService::class)->canOperate($user, $shipment, 'approve-refund-requests'), 403);
+                if ($refundRequest->status !== RefundRequest::STATUS_PENDING || !$shipment->paid) {
                     throw new \RuntimeException('Shipment is not eligible for refund.');
                 }
 
@@ -221,7 +227,8 @@ class RefundRequestController extends Controller
                     $shipment,
                     (float) $refundRequest->amount,
                     $refundRequest->refund_type,
-                    $refundRequest->reason
+                    $refundRequest->reason,
+                    (int) $refundRequest->id
                 );
 
                 $refundRequest->update([
@@ -246,6 +253,8 @@ class RefundRequestController extends Controller
             });
 
             return redirect()->back()->with(['message_alert' => 'Refund request approved and processed.']);
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
+            throw $e;
         } catch (\Exception $e) {
             return redirect()->back()->with(['message_alert' => 'Failed to process refund request: ' . $e->getMessage()]);
         }
@@ -266,7 +275,11 @@ class RefundRequestController extends Controller
             return redirect()->back()->with(['message_alert' => 'This refund request has already been reviewed.']);
         }
 
-        DB::transaction(function () use ($refundRequest, $request, $auditLogService, $user) {
+        $declined = DB::transaction(function () use ($refundRequest, $request, $auditLogService, $user) {
+            $shipment = Shipment::lockForUpdate()->findOrFail($refundRequest->shipment_id);
+            $refundRequest = RefundRequest::lockForUpdate()->findOrFail($refundRequest->id);
+            abort_unless(app(\Modules\Cargo\Services\ShipmentOperationAccessService::class)->canOperate($user, $shipment, 'approve-refund-requests'), 403);
+            if ($refundRequest->status !== RefundRequest::STATUS_PENDING) return false;
             $refundRequest->update([
                 'status' => RefundRequest::STATUS_DECLINED,
                 'reviewed_by' => $user?->id,
@@ -274,7 +287,7 @@ class RefundRequestController extends Controller
                 'review_notes' => $request->review_notes,
             ]);
 
-            $transaction = $refundRequest->transaction;
+            $transaction = $refundRequest->transaction()->lockForUpdate()->first();
             if ($transaction && $transaction->status === 'refund_requested') {
                 $transaction->update([
                     'status' => ((float) ($transaction->refunded_amount ?? 0)) > 0 ? 'partially_refunded' : 'completed',
@@ -294,9 +307,10 @@ class RefundRequestController extends Controller
                 ],
                 'Refund request declined by ' . ($user->name ?? 'System')
             );
-        });
+            return true;
+        }, 3);
 
-        return redirect()->back()->with(['message_alert' => 'Refund request declined.']);
+        return redirect()->back()->with(['message_alert' => $declined ? 'Refund request declined.' : 'This refund request has already been reviewed.']);
     }
 
     private function authorizeAccess(): void

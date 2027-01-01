@@ -51,6 +51,9 @@ class ReturnController extends PortalController
                 ->whereIn('status', ['requested', 'approved', 'in_transit'])->lockForUpdate()
                 ->first();
             if ($existing) {
+                if ($existing->reason !== $request->input('reason') || $existing->handover !== $request->input('handover')) {
+                    return $this->problem($request, 'RETURN_ALREADY_REQUESTED', 'An active return already exists with different details. Review your returns.', 409);
+                }
                 return $this->success($request, (new ReturnRequestResource($existing->load('shipment')))->resolve($request));
             }
 

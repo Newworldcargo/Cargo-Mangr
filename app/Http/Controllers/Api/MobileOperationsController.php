@@ -7,7 +7,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Modules\Cargo\Entities\{OnlineBookingRequest, Shipment};
-use Modules\Cargo\Services\Mobile\{Conversation, Dispatch, LocationExchange, Operator, OperatorWallet, Realtime, ServiceStop, Workboard};
+use Modules\Cargo\Services\Mobile\{Conversation, Dispatch, LocationExchange, MatchingConsent, Operator, OperatorWallet, Realtime, ServiceStop, Workboard};
 use Modules\CustomerPortalApi\Models\StagingCustomerCredential;
 use Modules\CustomerPortalApi\Services\Portal\{PortalBffService, PortalCustomerAccess, StagingDeviceGrant, StagingOtp};
 
@@ -43,33 +43,60 @@ final class MobileOperationsController
         }, 3);
     }
 
+    public function matchingCapability(Request $request, string $role): JsonResponse
+    {
+        abort_if($request->query(),415);
+        return $this->response(MatchingConsent::capability(Operator::session($request,$role)));
+    }
+
+    public function matchingConsent(Request $request, string $role, string $operation): JsonResponse
+    {
+        abort_unless($request->isJson() && !$request->query(),415);
+        return DB::transaction(function () use ($request,$role,$operation) {
+            $op = Operator::session($request,$role);
+            if ($operation === 'end') {
+                $input = $request->validate(['consentId'=>['required','string','regex:/^[a-f0-9]{32}$/D']]);
+                abort_if(array_diff_key($request->json()->all(),$input),422);
+                return $this->response(MatchingConsent::end($op,$input['consentId']));
+            }
+            abort_if(\Illuminate\Support\Facades\RateLimiter::hit('matching-start:'.$op->grant->id,60) > 12,429);
+            $input = $request->validate(['revision'=>'required|integer|min:1','consent'=>'required|accepted','foreground'=>'required|accepted']);
+            abort_if(array_diff_key($request->json()->all(),$input)
+                || $input['consent'] !== true || $input['foreground'] !== true,422);
+            return $this->response(MatchingConsent::start($op,(int)$input['revision']));
+        },3);
+    }
+
     public function matchingCheckIn(Request $request, string $role): JsonResponse
     {
         $op = Operator::session($request,$role);
         abort_if(\Illuminate\Support\Facades\RateLimiter::hit('matching-check-in:'.$op->grant->id,60) > 12,429);
         abort_unless($request->isJson() && !$request->query(),415);
+        abort_unless(MatchingConsent::enabled($op),403,'Matching check-in unavailable.');
         $input = $request->validate([
             'latitude'=>'required|numeric|between:-90,90','longitude'=>'required|numeric|between:-180,180',
             'accuracyMeters'=>'required|numeric|between:0.1,100','capturedAt'=>'required|integer',
             'consent'=>'required|accepted','foreground'=>'required|accepted','revision'=>'required|integer|min:1',
+            'consentId'=>['required','string','regex:/^[a-f0-9]{32}$/D'],
         ]);
-        abort_if(array_diff_key($request->json()->all(),$input),422);
+        abort_if(array_diff_key($request->json()->all(),$input) || $input['consent'] !== true || $input['foreground'] !== true,422);
         abort_unless($input['capturedAt'] <= time() && $input['capturedAt'] > time()-60,422);
-        $equipment = config('nwc_matching.fleet')[$op->grant->id] ?? null;
-        abort_unless(is_array($equipment) && isset($equipment['vehicle'],$equipment['capacity_g']),403);
+        $equipment = MatchingConsent::equipment($op);
+        abort_unless($equipment && $op->deviceHash,403);
         try {
             app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class)->observe([
                 'grant'=>$op->grant->id,'role'=>$role,'consent'=>true,'position'=>[
                     'lat'=>$input['latitude'],'lon'=>$input['longitude']],
                 'observed_at'=>$input['capturedAt'],'vehicle'=>$equipment['vehicle'],
                 'capacity_g'=>$equipment['capacity_g'],'availability_revision'=>$input['revision'],
-            ]);
+            ],$op->deviceHash,$input['consentId']);
         } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $error) {
             throw $error;
         } catch (\RuntimeException $error) {
             abort(503,'Matching check-in unavailable.');
         }
-        return $this->response(['accepted'=>true,'expiresAt'=>$input['capturedAt']+60]);
+        return $this->response(['accepted'=>true,'consentId'=>$input['consentId'],'revision'=>(int)$input['revision'],
+            'expiresAt'=>(int)$input['capturedAt']+60,'serverTime'=>time()]);
     }
 
     public function conversations(Request $request, string $role, Conversation $chat, ?int $assignment = null): JsonResponse
@@ -166,7 +193,7 @@ final class MobileOperationsController
             $input = $request->validate(['revision' => 'required|integer|min:1|max:2147483647',
                 'action' => 'required|in:accept,decline,collect,release,receive,present',
                 'float'=>'sometimes|array','float.termsId'=>'sometimes|integer|min:1','float.feeMinor'=>'sometimes|integer|min:0',
-                'reference' => 'sometimes|string|max:80']);
+                'reference' => 'sometimes|string|max:80', 'counted'=>'sometimes|prohibited_if:action,accept,decline|integer|min:0|max:2147483647']);
             $event = $this->dispatch->act($assignment, $role, $operator->user->id, $operator, $input);
             return $this->response(Workboard::receipt($event));
         }, 3);

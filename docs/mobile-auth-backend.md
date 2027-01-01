@@ -12,6 +12,8 @@ Send JSON with `Accept: application/json` and `X-NWC-Mobile-Client: 1`. The app 
 | Agent | /api/v1/mobile/agent/auth | GET /api/v1/mobile/agent/auth/me | data.access_token |
 | Driver | /api/v1/mobile/driver/auth | GET /api/v1/mobile/driver/auth/me | data.access_token |
 
+The Agent/Driver authenticated `GET .../auth/me` response includes `data.access_version` (positive integer for the exact current access grant; zero only for legacy fixture access). It is not a device token or a new permission. Older apps ignore it; upgraded apps keep it only as an opaque local recovery marker, separate from the account ID. Missing/zero version never proves a previous grant; do not clear an unmatched interrupted action on that basis. The bearer still has to be current for every operational read/write.
+
 Append `/login`, `/password/forgot`, `/password/reset` or `/logout` to the password base and POST. Use a bearer token from the same app to check or end its session. Customer logout also requires `X-CSRF-Token` from `meta.mobileSession.csrfToken`. Agent and Driver share a five-attempt login limit per minute. Respect Retry-After on HTTP 429.
 
 Forgot accepts `identifier` and returns the same response for unknown accounts. A successful response does not confirm delivery. Approved resets go to the account email, including when a phone was entered. Reset accepts `identifier`, a six-digit string `code`, `password` and `password_confirmation`. A successful shared password reset invalidates existing sessions across the three apps. Logging out of one device session leaves the others intact. Changing the password invalidates unused staging codes. The recovery cache key change invalidates pending staging codes at deployment.

@@ -1093,6 +1093,85 @@ class CustomerPortalApiTest extends TestCase
         $this->assertSame(0, OnlineBookingRequest::where('client_id', $client->id)->count());
     }
 
+    public function test_versioned_mobile_booking_validation_preserves_drafts_and_rejects_invalid_submissions()
+    {
+        [$user, $client] = $this->createCustomer('booking-validation@example.test');
+        $branch = $this->createBranch();
+        $branch->update(['country_id'=>Country::where('iso2','ZM')->value('id')]);
+        $china = Country::create(['name'=>'China','iso2'=>'CN','iso3'=>'CHN','latitude'=>0,'longitude'=>0,'covered'=>1]);
+        $origin = Branch::create(['code'=>19,'user_id'=>$branch->user_id,'name'=>'Fixture origin',
+            'email'=>'booking-origin@example.test','address'=>'China','country_id'=>$china->id,'is_archived'=>0]);
+        $fixtures = json_decode(file_get_contents(base_path('tests/fixtures/mobile-booking-v1.json')),true,512,JSON_THROW_ON_ERROR);
+        $fixtures['import']['form']['pickupBranchId']=(string)$origin->id;
+        $fixtures['import']['form']['destinationBranchId']=(string)$branch->id;
+        foreach (['local','intercity','import'] as $svc) {
+            ShipmentSetting::updateOrCreate(['key'=>'mobile_pricing_'.$svc.'_advance_enabled'],['value'=>'0']);
+        }
+        $this->actingAs($user,'web')->withSession(['_token'=>'booking-csrf'])->withHeader('X-CSRF-Token','booking-csrf');
+        $create = fn ($payload) => $this->postJson('/api/v1/shipment-drafts',['payload'=>$payload])
+            ->assertCreated()->json('data.id');
+        $submit = fn ($id) => $this->postJson('/api/v1/shipment-drafts/'.$id.'/submit');
+        $baseline=OnlineBookingRequest::where('client_id',$client->id)->count();
+        $partial=$fixtures['local']; $partial['cargoRows'][0]['quantity']=0;
+        $id=$create($partial);
+        $submit($id)->assertStatus(422);
+        $this->getJson('/api/v1/shipment-drafts/'.$id)->assertOk()->assertJsonPath('data.status','draft');
+        $badBranch=$fixtures['import']; $badBranch['form']['pickupBranchId']=(string)$branch->id;
+        $submit($create($badBranch))->assertStatus(422);
+        $missingBranch=$fixtures['import']; $missingBranch['form']['pickupBranchId']='999999';
+        $submit($create($missingBranch))->assertStatus(422);
+        $this->assertEquals($baseline,OnlineBookingRequest::where('client_id',$client->id)->count());
+        foreach ($fixtures as $service=>$payload) {
+            $submit($create($payload))->assertCreated()->assertJsonPath('data.status','pending');
+            $booking=OnlineBookingRequest::where('client_id',$client->id)->where('service',$service)->latest('id')->firstOrFail();
+            $this->assertEquals(4,(float)$booking->total_weight);
+            $this->assertNull($booking->shipment_id);
+        }
+    }
+
+    public function test_booking_submission_keys_recover_exact_receipts_and_guard_draft_revision_and_owner()
+    {
+        [$user,$client]=$this->createCustomer('booking-recovery@example.test');
+        [$other,$otherClient]=$this->createCustomer('booking-recovery-other@example.test');
+        $branch=$this->createBranch();
+        $branch->update(['country_id'=>Country::where('iso2','ZM')->value('id')]);
+        $fixtures=json_decode(file_get_contents(base_path('tests/fixtures/mobile-booking-v1.json')),true,512,JSON_THROW_ON_ERROR);
+        $payload=$fixtures['custom'];
+        $key='8d515700-512c-4d65-96d0-29aab5a78001';
+        $base='/api/v1/shipment-drafts';
+        $this->actingAs($user,'web')->withSession(['_token'=>'booking-recovery-csrf'])
+            ->withHeaders(['X-CSRF-Token'=>'booking-recovery-csrf','X-NWC-Booking-Account'=>(string)$user->id,'Idempotency-Key'=>$key]);
+        $this->getJson("$base/requests/$key")->assertOk()->assertJsonPath('data',null);
+        $id=$this->postJson($base,['payload'=>$payload])->assertCreated()->assertJsonPath('data.submissionKey',$key)->json('data.id');
+        $this->postJson($base,['payload'=>$payload])->assertOk()->assertJsonPath('data.id',$id);
+        $this->assertEquals(1,\Modules\CustomerPortalApi\Models\PortalShipmentDraft::where('client_id',$client->id)->where('idempotency_key',$key)->count());
+        $this->getJson("$base/requests/$key")->assertOk()->assertJsonPath('data.id',$id)->assertJsonPath('data.status','draft');
+        $edited=$payload;$edited['form']['instructions']='Reviewed change';
+        $this->postJson($base,['payload'=>$edited])->assertStatus(409);
+        $this->withHeader('If-Match','1')->putJson("$base/$id",['payload'=>$edited])->assertOk()->assertJsonPath('data.revision',2);
+        $this->withHeader('If-Match','1')->postJson("$base/$id/submit")->assertStatus(409);
+        $receipt=$this->withHeader('If-Match','2')->postJson("$base/$id/submit")->assertCreated()->assertJsonPath('data.draftId',$id)->json('data');
+        // Repeat with the original submitted revision, without validating an expired quote again.
+        $this->postJson("$base/$id/submit")->assertOk()->assertJsonPath('data.id',$receipt['id'])->assertJsonPath('data.reference',$receipt['reference']);
+        $this->getJson("$base/requests/$key")->assertOk()->assertJsonPath('data.booking.id',$receipt['id'])->assertJsonPath('data.status','submitted');
+        $this->getJson("$base/$id/submission")->assertOk()->assertJsonPath('data.booking.draftId',$id);
+        $this->withHeader('If-Match','3')->deleteJson("$base/$id")->assertStatus(409);
+        $this->putJson("$base/$id",['payload'=>$payload])->assertStatus(409);
+        $this->assertEquals(1,OnlineBookingRequest::where('client_id',$client->id)->count());
+        $this->assertNull(OnlineBookingRequest::where('client_id',$client->id)->first()->shipment_id);
+        $this->actingAs($other,'web')->withHeader('X-NWC-Booking-Account',(string)$user->id);
+        $this->getJson("$base/$id/submission")->assertStatus(403);
+        $this->withHeader('X-NWC-Booking-Account',(string)$other->id);
+        $this->getJson("$base/requests/$key")->assertOk()->assertJsonPath('data',null);
+        $this->getJson("$base/$id/submission")->assertStatus(404);
+        $otherId=$this->postJson($base,['payload'=>$payload])->assertCreated()->json('data.id');
+        $this->assertNotEquals($id,$otherId);
+        $this->withHeader('If-Match','1')->deleteJson("$base/$otherId")->assertNoContent();
+        $this->getJson("$base/requests/$key")->assertOk()->assertJsonPath('data.status','deleted')->assertJsonPath('data.payload',null);
+        $this->postJson($base,['payload'=>$payload])->assertStatus(409);
+        $this->assertEquals(0,OnlineBookingRequest::where('client_id',$otherClient->id)->count());
+    }
+
     private function createCustomer($email)
     {
         $user = User::create([

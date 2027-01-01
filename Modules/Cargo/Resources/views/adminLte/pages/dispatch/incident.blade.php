@@ -38,12 +38,10 @@
             @endforeach
         </details>
     @endif
-    @if($incident->status !== 'review')
+    @if($incident->decision_note)
         <p>{{ $incident->decision_note }}</p>
     @endif
-    @if($incident->status === 'return_authorized')
-        <p class="mb-0">Waiting for the {{ $incident->custodian }} to scan the parcel at the branch.</p>
-    @elseif($owner && !$mine)
+    @if($owner && !$mine)
         <p class="mb-0">Take over this review before recording a decision.</p>
     @else
         <form action="{{ route('shipments.dispatch.store', $item->id) }}" method="POST">
@@ -52,10 +50,30 @@
             <input type="hidden" name="version" value="{{ $latest->id ?? 0 }}">
             <input type="hidden" name="assignment" value="{{ $job->id }}">
             <input type="hidden" name="revision" value="{{ $job->revision }}">
-            @if($incident->status === 'tendered')
+            @if($incident->status === 'return_authorized')
+                <p>Waiting for the {{ $incident->custodian }} to scan the parcel at the branch. If unavailable, witness the actual physical tender; another staff member must receive it.</p>
+                @if($countExpected)
+                    <label class="d-block">Parcel reference <input class="form-control" name="reference" maxlength="80" required></label>
+                    <label class="d-block">Count observed (expected {{ $countExpected }}) <input class="form-control" name="counted" type="number" min="0" max="2147483647" step="1" required></label>
+                    <label class="d-block">Witness evidence <input class="form-control" name="note" maxlength="300" minlength="5" required></label>
+                    <button class="btn btn-primary" name="decision" value="witness_tender">Record witnessed tender</button>
+                @else
+                    <p>Verify package quantities before witnessed tender.</p>
+                @endif
+            @elseif($incident->status === 'tendered' && $witnessActor == auth()->id())
+                <p>Another independent staff member must take over and record receipt.</p>
+            @elseif($incident->status === 'tendered')
                 <label class="d-block">Scan the parcel only after taking custody at the branch
                     <input class="form-control" name="reference" maxlength="80" autocomplete="off" required>
                 </label>
+                @if($countExpected > 1 || $witnessActor || config('mobile_operations.piece_checks'))
+                    <label class="d-block">Physical count (expected {{ $countExpected ?? 'verify with Dispatch' }})
+                        <input class="form-control" name="counted" type="number" min="0" max="2147483647" step="1" required>
+                    </label>
+                    <label class="d-block">Evidence note (required for discrepancy)
+                        <input class="form-control" name="note" maxlength="300">
+                    </label>
+                @endif
                 <button class="btn btn-primary" name="decision" value="receive_return">Receive into branch stock</button>
             @else
                 <label class="d-block">Decision

@@ -91,6 +91,48 @@ class MobileBookingQuoteSigner
         }
     }
 
+    /** Bind the versioned form and cargo rows to the server's priced snapshot for every paid service. */
+    public function validateVersionedDraft(PortalQuote $quote, array $payload, array $rows): void
+    {
+        $request = $quote->snapshot['request'] ?? [];
+        $form = $payload['form'] ?? [];
+        foreach (['pickup','destination'] as $point) {
+            foreach (['latitude','longitude'] as $axis) {
+                $actual = $form[$point.ucfirst($axis)] ?? null;
+                $expected = $request[$point][$axis] ?? null;
+                if (($actual === null) !== ($expected === null) || ($actual !== null &&
+                    (!is_numeric($actual) || !is_numeric($expected) || (float)$actual !== (float)$expected))) {
+                    throw new InvalidArgumentException('Booking coordinates changed.');
+                }
+            }
+            if (($form[$point.'BranchId'] ?? null) !== ($request[$point]['branchId'] ?? null)) {
+                throw new InvalidArgumentException('Booking branch changed.');
+            }
+        }
+        foreach (['schedule','scheduledAt','fulfilment','transportMode','vehicleType'] as $field) {
+            if (($form[$field] ?? null) !== ($request[$field] ?? null)) throw new InvalidArgumentException('Service details changed.');
+        }
+        if ((($form['handling'] ?? 'standard') === 'fragile') !== (bool)($request['cargo']['fragile'] ?? false)) {
+            throw new InvalidArgumentException('Handling changed.');
+        }
+        $items = $request['cargo']['items'] ?? [];
+        if (!is_array($items) || count($items) !== count($rows)) throw new InvalidArgumentException('Cargo changed.');
+        $totalWeight = 0.0; $declaredValue = 0.0;
+        foreach ($rows as $i=>$row) {
+            $item = $items[$i] ?? [];
+            if (($item['name'] ?? null) !== $row['name'] || (int)($item['quantity'] ?? 0) !== $row['quantity'] ||
+                (float)($item['weight'] ?? 0) !== $row['weight'] || (float)($item['amount'] ?? 0) !== $row['amount']) {
+                throw new InvalidArgumentException('Cargo changed.');
+            }
+            $totalWeight += $row['quantity'] * $row['weight'];
+            $declaredValue += $row['quantity'] * $row['amount'];
+        }
+        if (abs($totalWeight - (float)($request['cargo']['totalWeight'] ?? 0)) > 0.000001 ||
+            abs($declaredValue - (float)($request['cargo']['declaredValue'] ?? 0)) > 0.000001) {
+            throw new InvalidArgumentException('Cargo totals changed.');
+        }
+    }
+
     private function encode(array $value): string
     {
         return json_encode($this->canonicalize($value), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);

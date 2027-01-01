@@ -131,6 +131,17 @@
     @if($job)
         @if($incident)
             @include('cargo::adminLte.pages.dispatch.incident')
+        @elseif($canOpenStaffReview)
+            <form class="card card-body mb-3" action="{{ route('shipments.dispatch.store', $item->id) }}" method="POST">
+                @csrf
+                <input type="hidden" name="mobile_action" value="incident">
+                <input type="hidden" name="assignment" value="{{ $job->id }}">
+                <input type="hidden" name="revision" value="{{ $job->revision }}">
+                <label>Custody review note (for example, operator unavailable)
+                    <input class="form-control" name="note" required minlength="5" maxlength="300">
+                </label>
+                <button class="btn btn-light-primary" name="decision" value="staff_report">Open custody review</button>
+            </form>
         @endif
         <div class="card"><div class="card-body p-4">
             <h4 class="h5">Assignment #{{ $job->id }} · Activity</h4>
@@ -152,7 +163,7 @@
             <div class="table-responsive"><table class="table table-row-dashed">
                 <thead><tr><th>Time</th><th>Role</th><th>Action</th><th>State</th></tr></thead>
                 <tbody>@foreach($events as $event)
-                    <tr><td>{{ $event->created_at }}</td><td>{{ ucfirst($event->actor) }}</td><td>{{ ucfirst($event->action) }}</td><td>{{ ucfirst(str_replace('_',' ',$event->state)) }}</td></tr>
+                    <tr><td>{{ $event->created_at }}</td><td>{{ ucfirst($event->actor) }}</td><td>{{ ucfirst($event->action) }} @if(isset($event->counted_pieces)) ({{ $event->counted_pieces }}/{{ $event->expected_pieces }} pieces) @endif @if(isset($event->evidence_note))<div class="small">{{ $event->evidence_note }}</div>@endif</td><td>{{ ucfirst(str_replace('_',' ',$event->state)) }}</td></tr>
                 @endforeach</tbody>
             </table></div>
         </div></div>

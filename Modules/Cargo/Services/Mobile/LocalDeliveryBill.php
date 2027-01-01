@@ -17,16 +17,25 @@ use Modules\Users\Services\ImpersonationService;
 
 final class LocalDeliveryBill
 {
-    public static function booking(Shipment $shipment): ?OnlineBookingRequest
+    private static function current($query)
     {
-        if ($shipment->booking_source !== 'online_booking') return null;
-        return OnlineBookingRequest::where('shipment_id',$shipment->id)->where('service','local')->first();
+        // A consistent snapshot may predate the shipment lock on MariaDB.
+        // Financial decisions inside a transaction must read current rows.
+        return DB::transactionLevel() > 0 ? $query->lockForUpdate() : $query;
     }
 
-    public static function portalDraft(Shipment $shipment, OnlineBookingRequest $booking): ?PortalShipmentDraft
+    public static function booking(Shipment $shipment, bool $lock = false): ?OnlineBookingRequest
+    {
+        if ($shipment->booking_source !== 'online_booking') return null;
+        return OnlineBookingRequest::where('shipment_id',$shipment->id)->where('service','local')
+            ->when($lock && DB::transactionLevel() > 0, fn ($q) => $q->lockForUpdate())->first();
+    }
+
+    public static function portalDraft(Shipment $shipment, OnlineBookingRequest $booking, bool $lock = false): ?PortalShipmentDraft
     {
         return PortalShipmentDraft::where('online_booking_id',$booking->id)->where('client_id',$shipment->client_id)
-            ->where('shipment_id',$shipment->id)->where('status','submitted')->first();
+            ->where('shipment_id',$shipment->id)->where('status','submitted')
+            ->when($lock && DB::transactionLevel() > 0, fn ($q) => $q->lockForUpdate())->first();
     }
 
     public static function canIssue(User $actor, Shipment $shipment): bool
@@ -41,8 +50,8 @@ final class LocalDeliveryBill
         DB::transaction(function () use ($actor,$id,$minor) {
             $s = Shipment::lockForUpdate()->findOrFail($id);
             abort_unless(self::canIssue($actor,$s),403);
-            $booking = self::booking($s);
-            $draft = $booking ? self::portalDraft($s,$booking) : null;
+            $booking = self::booking($s, true);
+            $draft = $booking ? self::portalDraft($s,$booking,true) : null;
             abort_unless($booking && $draft && $booking->status === 'accepted' && $booking->branch_id == $s->branch_id
                 && $booking->client_id == $s->client_id && $booking->currency === 'ZMW' && $minor > 0
                 && !$s->mission_id && !$s->consignment_id && !$s->is_flagged && !$s->paid
@@ -75,20 +84,37 @@ final class LocalDeliveryBill
         },3);
     }
 
-    /** Called under the shipment lock before offering work or accepting either leg. */
+    /** Called under the shipment lock before offering work or advancing custody. */
     public static function cleared(Shipment $s): bool
     {
-        $booking = self::booking($s);
-        if (!$booking) return (float) $s->amount_to_be_collected === 0.0;
-        $bill = Transxn::where('shipment_id',$s->id)->where('status','!=','voided_duplicate')->latest('id')->first();
+        $booking = self::booking($s, true);
+        // An orphaned or non-local online booking cannot fall through to the
+        // zero-collection legacy path. Existing non-online staff shipments remain supported.
+        if (!$booking) return $s->booking_source !== 'online_booking'
+            && PaymentAttemptGuard::minorUnits($s->amount_to_be_collected) === 0
+            && !self::current(OnlineBookingRequest::where('shipment_id',$s->id))->first();
+        $bills = self::current(Transxn::where('shipment_id',$s->id)->where('status','!=','voided_duplicate')
+            ->latest('id')->limit(2))->get();
+        if ($bills->count() !== 1) return false;
+        $bill = $bills->first();
         $minor = PaymentAttemptGuard::minorUnits($booking->quoted_amount);
+        $details = $bill?->online_payment_details;
         if (!$s->paid || !$minor || $booking->currency !== 'ZMW' || $booking->status !== 'accepted'
-            || $booking->client_id != $s->client_id || $booking->branch_id != $s->branch_id
+            || $booking->client_id != $s->client_id || $booking->branch_id != $s->branch_id || $booking->reference !== $s->order_id
+            || !self::portalDraft($s, $booking, true)
             || !$bill || $bill->status !== 'completed' || $bill->currency !== 'ZMW'
+            || $bill->collection_branch_id != $s->branch_id
+            || PaymentAttemptGuard::minorUnits($bill->refunded_amount ?? 0) !== 0
+            || !is_array($details) || ($details['source'] ?? null) !== 'local-delivery'
+            || ($details['booking_id'] ?? null) != $booking->id
+            || ($details['base_minor'] ?? null) !== $minor || ($details['charges'] ?? null) !== []
             || PaymentAttemptGuard::minorUnits($bill->total) !== $minor
             || !in_array(PaymentAttemptGuard::minorUnits($s->amount_to_be_collected),[0,$minor],true)
-            || app(PaymentAttemptGuard::class)->unresolved($s->id)) return false;
-        return PortalPaymentIntent::from('customer_portal_payment_intents as p')
+            || app(PaymentAttemptGuard::class)->unresolved($s->id, DB::transactionLevel() > 0)) return false;
+        // More than one active receipt is a reconciliation exception, not clearance.
+        if (self::current(ShipmentPaymentReceipt::where('shipment_id', $s->id)->where('refunded', false)
+            ->whereIn('status', ['active', 'completed'])->limit(2))->get(['id'])->count() !== 1) return false;
+        return self::current(PortalPaymentIntent::from('customer_portal_payment_intents as p')
             ->join('shipment_payment_receipts as r','r.id','=','p.receipt_id')
             ->where('p.invoice_id',$bill->id)->where('p.client_id',$s->client_id)->where('p.shipment_id',$s->id)
             ->whereNull('p.initiated_by')->where(function ($query) {
@@ -105,6 +131,7 @@ final class LocalDeliveryBill
             ->where('p.provider','lipila')->where('p.method','mobile-money')->where('p.status','succeeded')
             ->where('p.currency','ZMW')->where('p.amount_minor',$minor)->where('r.shipment_id',$s->id)
             ->where('r.currency','ZMW')->where('r.amount',$minor / 100)->where('r.refunded',false)
-            ->whereIn('r.status',['active','completed'])->exists();
+            ->where('r.collection_branch_id', $s->branch_id)->where('r.method_of_payment', 'Lipila mobile money')
+            ->whereNull('r.user_id')->whereIn('r.status',['active','completed'])->limit(2))->get(['p.id'])->count() === 1;
     }
 }

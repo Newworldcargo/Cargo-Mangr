@@ -1,0 +1,373 @@
+{
+  "local": {
+    "version": 1,
+    "service": "local",
+    "draft": {
+      "service": "local",
+      "pickup": {
+        "city": "Lusaka",
+        "area": "Roma",
+        "detail": "Fixture pickup",
+        "latitude": -15.3665,
+        "longitude": 28.3206
+      },
+      "destination": {
+        "city": "Lusaka",
+        "area": "CBD",
+        "detail": "Fixture destination",
+        "latitude": -15.4162,
+        "longitude": 28.3074
+      },
+      "sender": {
+        "name": "Fixture contact",
+        "phone": "0971000000"
+      },
+      "receiver": {
+        "name": "Fixture contact",
+        "phone": "0971000000"
+      },
+      "cargoItems": [
+        {
+          "id": "row1",
+          "name": "Synthetic box",
+          "quantity": 2,
+          "weight": 2,
+          "amount": 3.5
+        }
+      ],
+      "vehicle": "scooter",
+      "schedule": "as_soon_as_possible"
+    },
+    "pricing": {
+      "request": {
+        "service": "local",
+        "bookingType": "local_delivery",
+        "pickup": {
+          "city": "Lusaka",
+          "area": "Roma",
+          "latitude": -15.3665,
+          "longitude": 28.3206
+        },
+        "destination": {
+          "city": "Lusaka",
+          "area": "CBD",
+          "latitude": -15.4162,
+          "longitude": 28.3074
+        },
+        "distanceKm": 5.7,
+        "vehicleType": "scooter",
+        "schedule": "as_soon_as_possible",
+        "cargo": {
+          "items": [
+            {
+              "name": "Synthetic box",
+              "quantity": 2,
+              "weight": 2,
+              "amount": 3.5
+            }
+          ],
+          "totalWeight": 4,
+          "declaredValue": 7,
+          "fragile": false,
+          "packageType": "standard"
+        }
+      }
+    },
+    "form": {
+      "pickup": "Fixture pickup, Roma, Lusaka",
+      "destination": "Fixture destination, CBD, Lusaka",
+      "pickupLatitude": -15.3665,
+      "pickupLongitude": 28.3206,
+      "destinationLatitude": -15.4162,
+      "destinationLongitude": 28.3074,
+      "distanceKm": 5.7,
+      "recipient": "Fixture contact",
+      "phone": "+260971000000",
+      "sender": "Fixture contact",
+      "senderPhone": "+260971000000",
+      "service": "local",
+      "vehicleType": "scooter",
+      "schedule": "as_soon_as_possible"
+    },
+    "cargoRows": [
+      {
+        "name": "Synthetic box",
+        "quantity": 2,
+        "weight": 2,
+        "amount": 3.5
+      }
+    ]
+  },
+  "intercity": {
+    "version": 1,
+    "service": "intercity",
+    "draft": {
+      "service": "intercity",
+      "originCity": "Lusaka",
+      "originLatitude": -15.3665,
+      "originLongitude": 28.3206,
+      "originAddress": {
+        "city": "Lusaka",
+        "area": "Roma",
+        "detail": "Fixture pickup",
+        "latitude": -15.3665,
+        "longitude": 28.3206
+      },
+      "destinationCity": "Kitwe",
+      "destinationLatitude": -12.8024,
+      "destinationLongitude": 28.2132,
+      "destinationAddress": {
+        "city": "Kitwe",
+        "area": "Central",
+        "detail": "Fixture address",
+        "latitude": -12.8024,
+        "longitude": 28.2132
+      },
+      "sender": {
+        "name": "Fixture contact",
+        "phone": "0971000000"
+      },
+      "receiver": {
+        "name": "Fixture contact",
+        "phone": "0971000000"
+      },
+      "cargoItems": [
+        {
+          "id": "row1",
+          "name": "Synthetic box",
+          "quantity": 2,
+          "weight": 2,
+          "amount": 3.5
+        }
+      ],
+      "fulfilment": "door_delivery",
+      "schedule": "next_available"
+    },
+    "pricing": {
+      "request": {
+        "service": "intercity",
+        "bookingType": "city_to_city",
+        "pickup": {
+          "city": "Lusaka",
+          "area": "Roma",
+          "latitude": -15.3665,
+          "longitude": 28.3206
+        },
+        "destination": {
+          "city": "Kitwe",
+          "area": "Central",
+          "latitude": -12.8024,
+          "longitude": 28.2132
+        },
+        "distanceKm": 285.4,
+        "fulfilment": "door_delivery",
+        "schedule": "next_available",
+        "cargo": {
+          "items": [
+            {
+              "name": "Synthetic box",
+              "quantity": 2,
+              "weight": 2,
+              "amount": 3.5
+            }
+          ],
+          "totalWeight": 4,
+          "declaredValue": 7,
+          "fragile": false,
+          "packageType": "standard"
+        }
+      }
+    },
+    "form": {
+      "pickup": "Fixture pickup, Roma, Lusaka",
+      "destination": "Fixture address, Central, Kitwe",
+      "pickupLatitude": -15.3665,
+      "pickupLongitude": 28.3206,
+      "destinationLatitude": -12.8024,
+      "destinationLongitude": 28.2132,
+      "distanceKm": 285.4,
+      "recipient": "Fixture contact",
+      "phone": "+260971000000",
+      "sender": "Fixture contact",
+      "senderPhone": "+260971000000",
+      "service": "intercity",
+      "schedule": "next_available",
+      "fulfilment": "door_delivery"
+    },
+    "cargoRows": [
+      {
+        "name": "Synthetic box",
+        "quantity": 2,
+        "weight": 2,
+        "amount": 3.5
+      }
+    ]
+  },
+  "import": {
+    "version": 1,
+    "service": "import",
+    "draft": {
+      "service": "import",
+      "originCountry": "China",
+      "originCity": "Guangzhou",
+      "originBranchId": "9",
+      "destinationCity": "Lusaka",
+      "destinationBranchId": "1",
+      "method": "air",
+      "consignee": {
+        "name": "Fixture contact",
+        "phone": "0971000000"
+      },
+      "supplier": {
+        "name": "Fixture Supplier",
+        "phone": "+8613800000000",
+        "email": "fixture@example.test"
+      },
+      "cargoItems": [
+        {
+          "id": "row1",
+          "name": "Synthetic box",
+          "quantity": 2,
+          "weight": 2,
+          "amount": 3.5
+        }
+      ]
+    },
+    "pricing": {
+      "request": {
+        "service": "import",
+        "bookingType": "international_import",
+        "pickup": {
+          "city": "Guangzhou",
+          "area": "Guangzhou",
+          "branchId": "9"
+        },
+        "destination": {
+          "city": "Lusaka",
+          "area": "Lusaka",
+          "branchId": "1"
+        },
+        "receivingHub": {
+          "city": "Lusaka",
+          "area": "Lusaka",
+          "branchId": "1"
+        },
+        "transportMode": "air",
+        "onwardDelivery": "collection",
+        "cargo": {
+          "items": [
+            {
+              "name": "Synthetic box",
+              "quantity": 2,
+              "weight": 2,
+              "amount": 3.5
+            }
+          ],
+          "totalWeight": 4,
+          "declaredValue": 7,
+          "fragile": false,
+          "packageType": "standard"
+        }
+      }
+    },
+    "form": {
+      "pickup": "Guangzhou, China",
+      "destination": "Lusaka",
+      "pickupBranchId": "9",
+      "destinationBranchId": "1",
+      "recipient": "Fixture contact",
+      "phone": "+260971000000",
+      "sender": "Fixture Supplier",
+      "senderPhone": "+8613800000000",
+      "supplierEmail": "fixture@example.test",
+      "service": "import",
+      "originCountry": "China",
+      "transportMode": "air"
+    },
+    "cargoRows": [
+      {
+        "name": "Synthetic box",
+        "quantity": 2,
+        "weight": 2,
+        "amount": 3.5
+      }
+    ]
+  },
+  "custom": {
+    "version": 1,
+    "service": "custom",
+    "draft": {
+      "service": "custom",
+      "pickup": {
+        "city": "London",
+        "area": "Test",
+        "detail": "Fixture"
+      },
+      "destination": {
+        "city": "Lusaka",
+        "area": "CBD",
+        "detail": "Fixture"
+      },
+      "cargoItems": [
+        {
+          "id": "row1",
+          "name": "Synthetic box",
+          "quantity": 2,
+          "weight": 2,
+          "amount": 3.5
+        }
+      ],
+      "contact": {
+        "name": "Fixture",
+        "phone": "+447700900000"
+      },
+      "requestType": "other"
+    },
+    "pricing": {
+      "request": {
+        "service": "custom",
+        "bookingType": "custom_request",
+        "pickup": {
+          "city": "London",
+          "area": "Test"
+        },
+        "destination": {
+          "city": "Lusaka",
+          "area": "CBD"
+        },
+        "cargo": {
+          "items": [
+            {
+              "name": "Synthetic box",
+              "quantity": 2,
+              "weight": 2,
+              "amount": 3.5
+            }
+          ],
+          "totalWeight": 4,
+          "declaredValue": 7,
+          "fragile": false,
+          "packageType": "standard"
+        }
+      }
+    },
+    "form": {
+      "pickup": "Fixture, Test, London",
+      "destination": "Fixture, CBD, Lusaka",
+      "recipient": "Fixture",
+      "phone": "+447700900000",
+      "sender": "Fixture",
+      "senderPhone": "+447700900000",
+      "service": "custom",
+      "requestType": "other"
+    },
+    "cargoRows": [
+      {
+        "name": "Synthetic box",
+        "quantity": 2,
+        "weight": 2,
+        "amount": 3.5
+      }
+    ]
+  }
+}

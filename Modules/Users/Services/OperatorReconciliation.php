@@ -26,6 +26,34 @@ final class OperatorReconciliation
             ->where('src.role', $this->wallet->role);
     }
 
+    // Cases are scoped by the original entry, not by the current grant. A
+    // revoked grant is history; an unrelated grant is not valid evidence.
+    private function settlementCases(): Builder
+    {
+        return $this->scoped('operator_entries')
+            ->join('operator_settlement_cases as sc','sc.entry_id','=','src.id')
+            ->leftJoin('mobile_access_events as g','g.id','=','sc.grant_id')
+            ->leftJoin('operator_terms as st',function ($join) {
+                $join->on('st.id','=','src.terms_id')->on('st.user_id','=','src.user_id')
+                    ->on('st.role','=','src.role')->where('st.status','approved');
+            });
+    }
+
+    private function validSettlementSql(): string
+    {
+        return "(g.id IS NOT NULL AND g.user_id = src.user_id AND g.app = src.role AND g.granted = 1
+            AND st.id IS NOT NULL AND (
+                (src.kind = 'purchase' AND src.amount_minor > 0 AND sc.kind = 'refund')
+                OR (src.kind = 'commission_pending' AND src.amount_minor > 0 AND sc.kind IN ('payout','reversal'))
+                OR (src.kind IN ('delivery','daily') AND src.amount_minor < 0 AND sc.kind = 'reversal')
+            ) AND (
+                (sc.status = 'pending' AND sc.open_entry = src.id AND sc.reviewer IS NULL)
+                OR (sc.status = 'rejected' AND sc.open_entry IS NULL AND sc.reviewer <> sc.author)
+                OR (sc.status = 'approved' AND sc.open_entry = src.id AND sc.kind IN ('refund','payout') AND sc.reviewer <> sc.author)
+                OR (sc.status = 'reversed' AND sc.open_entry = src.id AND sc.kind = 'reversal' AND sc.reviewer <> sc.author)
+            ))";
+    }
+
     private function expected(): Builder
     {
         $purchases = $this->scoped('operator_purchases')->where('src.status', 'credited')
@@ -36,11 +64,8 @@ final class OperatorReconciliation
             ->join('mobile_assignments as a', 'a.id', '=', 'src.assignment_id')
             ->where('a.state', 'delivered');
 
-        $reversals = $this->scoped('operator_entries')
-            ->join('operator_settlement_cases as sc', 'sc.open_entry', '=', 'src.id')
-            ->whereColumn('sc.entry_id', 'src.id')->where('sc.kind', 'reversal')
-            ->where('sc.status', 'reversed')->whereColumn('sc.author', '<>', 'sc.reviewer')
-            ->whereIn('src.kind', ['delivery','daily','commission_pending'])
+        $reversals = $this->settlementCases()
+            ->where('sc.status', 'reversed')->whereRaw($this->validSettlementSql())
             ->selectRaw("CASE WHEN src.kind = 'commission_pending' THEN 'commission_reversal'
                 ELSE 'fee_reversal' END, src.id, src.terms_id, -src.amount_minor, 'reversal:'");
 
@@ -145,18 +170,23 @@ final class OperatorReconciliation
             || $available !== ($summary['availableMinor'] ?? 0)
             || $commission !== ($summary['pendingCommissionMinor'] ?? 0);
 
-        $approved = $this->scoped('operator_entries')->join('operator_settlement_cases as sc', 'sc.open_entry', '=', 'src.id')
-            ->whereColumn('sc.entry_id', 'src.id')->where('sc.status', 'approved')
-            ->whereIn('sc.kind', ['payout','refund'])->groupBy('sc.kind')
+        $approved = $this->settlementCases()->where('sc.status', 'approved')
+            ->whereRaw($this->validSettlementSql())->groupBy('sc.kind')
             ->selectRaw('sc.kind, SUM(src.amount_minor) AS amount')->pluck('amount','kind')->all();
+        $invalidCases = $this->settlementCases()
+            ->whereRaw('CASE WHEN '.$this->validSettlementSql().' THEN 0 ELSE 1 END = 1');
+        $settlementIssues = (clone $invalidCases)->count();
+        $issues += $settlementIssues;
         $purchases = $this->scoped('operator_purchases')->whereIn('status', ['pending','review'])
             ->groupBy('status')->selectRaw('status, COUNT(*) AS entries, SUM(amount_minor) AS amount')->get()->keyBy('status');
 
-        $examples = $sources->get('daily')->examples ?? [];
+        $examples = $invalidCases->orderBy('sc.id')->limit(20)->selectRaw(
+            "src.kind, src.reference, 'Invalid settlement case' AS issue")->get()->all();
+        $examples = array_slice(array_merge($examples, $sources->get('daily')->examples ?? []),0,20);
         if ($issues > count($examples) && count($examples) < 20) {
             $examples = array_slice(array_merge($examples, $this->examples()), 0, 20);
         }
 
-        return compact('rows','issues','examples','float','commission','balanceWarning','approved','purchases');
+        return compact('rows','issues','settlementIssues','examples','float','commission','balanceWarning','approved','purchases');
     }
 }

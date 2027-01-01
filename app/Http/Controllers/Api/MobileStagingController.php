@@ -133,7 +133,7 @@ final class MobileStagingController
             || !hash_equals($session['binding'], hash('sha256', $user->password))) {
             return response()->json(['message' => 'Unauthenticated.'], 401);
         }
-        return response()->json(['data' => ['role' => $role, 'user_id' => $user->id]])
+        return response()->json(['data' => ['role' => $role, 'user_id' => $user->id, 'access_version' => (int) $session['version']]])
             ->header('Cache-Control', 'no-store');
     }
 
