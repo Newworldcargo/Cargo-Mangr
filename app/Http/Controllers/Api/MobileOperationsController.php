@@ -283,10 +283,11 @@ final class MobileOperationsController
                 ->whereColumn('newer.shipment_id', 'm.shipment_id')->whereColumn('newer.id', '>', 'm.id'))
             ->where(fn ($q) => $q->where('m.state', 'expired')
                 ->orWhere(fn ($w) => $w->where('m.state', 'waiting')->whereColumn('m.active_shipment', 's.id')))
-            ->get(['m.shipment_id', 'm.state', 'm.expires_at', 's.branch_id'])
+            ->get(['m.shipment_id', 'm.state', 'm.created_at', 'm.expires_at', 's.branch_id'])
             ->filter(fn ($row) => \Modules\Cargo\Services\Mobile\DeliveryMatching::enabled((int) $row->branch_id))
             ->map(fn ($row) => [
                 'shipmentId' => (string) $row->shipment_id,
+                'startedAt' => $row->created_at ? \Carbon\Carbon::parse($row->created_at)->getTimestamp() : null,
                 'stage' => $row->state === 'waiting' && $row->expires_at > now()->toDateTimeString() ? 'matching' : 'timed_out',
                 'expiresAt' => \Carbon\Carbon::parse($row->expires_at)->getTimestamp(),
             ]);
@@ -307,9 +308,10 @@ final class MobileOperationsController
                     $q->whereIn('a.state', ['assigned', 'collected', 'handover', 'in_transit', 'awaiting_customer'])
                         ->orWhere(fn ($offer) => $offer->whereIn('a.state', ['agent_offer', 'driver_offer'])->whereNotNull('a.expires_at'));
                 })
-                ->get(['a.shipment_id as shipmentId', 'a.state', 'a.expires_at'])
+                ->get(['a.shipment_id as shipmentId', 'a.state', 'a.created_at', 'a.expires_at'])
                 ->map(fn ($row) => [
                     'shipmentId' => (string) $row->shipmentId,
+                    ...($row->expires_at && $row->created_at ? ['startedAt' => \Carbon\Carbon::parse($row->created_at)->getTimestamp()] : []),
                     'stage' => in_array($row->state, ['agent_offer', 'driver_offer'], true) ? ($row->expires_at > now()->toDateTimeString() ? 'searching' : 'timed_out') : $row->state,
                     'expiresAt' => $row->expires_at ? \Carbon\Carbon::parse($row->expires_at)->getTimestamp() : null,
                 ])->concat($searches)->values(),

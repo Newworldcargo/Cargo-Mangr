@@ -1794,7 +1794,7 @@ class MobileOperationsTest extends TestCase
         $this->assertNull($stage());
         DB::table('shipments')->where('id',$s->id)->update(['paid'=>true]);
         $this->assertSame('matching',$stage()['stage']);
-        $this->assertSame(['shipmentId','stage','expiresAt'],array_keys($stage()));
+        $this->assertSame(['shipmentId','startedAt','stage','expiresAt'],array_keys($stage()));
         DB::table('mobile_match_requests')->where('id',$id)->update(['state'=>'expired','active_shipment'=>null,'expires_at'=>now()->subMinute()]);
         $this->assertSame('timed_out',$stage()['stage']);
         DB::table('mobile_match_requests')->where('id',$id)->update(['state'=>'cancelled']);
@@ -1806,7 +1806,8 @@ class MobileOperationsTest extends TestCase
     public function test_customer_search_stops_on_offer_expiry(): void
     {
         $rows = $this->send('customer', 'GET', 'dashboard')->assertOk()->json('data.deliveryStages');
-        $this->assertSame(['shipmentId', 'stage', 'expiresAt'], array_keys($rows[0]));
+        $this->assertSame(['shipmentId', 'startedAt', 'stage', 'expiresAt'], array_keys($rows[0]));
+        $this->assertLessThan($rows[0]['expiresAt'], $rows[0]['startedAt']);
         $this->assertGreaterThan(now()->timestamp, $rows[0]['expiresAt']);
         DB::table('mobile_assignments')->where('id', $this->id)->update(['expires_at' => now()->subMinute()]);
         $this->send('customer', 'GET', 'dashboard')->assertJsonPath('data.deliveryStages.0.stage', 'timed_out');
