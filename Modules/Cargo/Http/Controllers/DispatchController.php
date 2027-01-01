@@ -258,10 +258,23 @@ class DispatchController extends Controller
                 $event = app(Dispatch::class)->reviewIncident($request->user(), $shipment->id, $data);
                 $message = ($event->action === 'return_count_mismatch' ? 'Discrepancy recorded. Custody remains on hold. Receipt ' : 'Dispatch decision recorded. Receipt ').$event->receipt;
             } elseif ($action === 'bill') {
+                $request->validate(['auto_dispatch'=>'sometimes|boolean']);
                 $price = $request->validate(['price'=>['required','regex:/^[0-9]{1,7}(?:\.[0-9]{1,2})?$/D'],'confirm'=>'accepted'])['price'];
                 LocalDeliveryBill::issue($request->user(),$shipment->id,
                     (int) \Modules\CustomerPortalApi\Services\PaymentAttemptGuard::minorUnits($price));
                 $message = 'Invoice issued. The customer can pay in Bills.';
+                // A failed search must never cause a successful invoice to be reissued.
+                if ($request->boolean('auto_dispatch', true) && ($grams = DeliveryMatching::defaultLoad($shipment))) {
+                    try {
+                        app(DeliveryMatching::class)->queue($request->user(), $shipment->id, (int) $shipment->revision, $grams);
+                        $message .= ' Automatic search queued for 15 minutes. Offers require verified payment.';
+                    } catch (\Throwable $error) {
+                        if (!$error instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) {
+                            report($error);
+                        }
+                        $message .= ' Automatic search unavailable. Review the shipment in Dispatch.';
+                    }
+                }
             } else {
                 $data = $request->validate(['agent'=>'required|integer|min:1','driver_id'=>'required|integer|min:1',
                     'revision'=>'required|integer|min:0','last_job'=>'required|integer|min:0','position'=>'required|integer|between:1,65535','minutes'=>'required|integer|between:1,1440']);

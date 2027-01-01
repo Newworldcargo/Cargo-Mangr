@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\{Cache, DB};
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Modules\Cargo\Entities\{Shipment, ShipmentDispatchEntry};
 use Modules\Cargo\Services\ShipmentDispatchService;
+use Modules\CustomerPortalApi\Models\PortalQuote;
 use Modules\CustomerPortalApi\Services\BookingServiceArea;
 use Modules\CustomerPortalApi\Services\Portal\StagingDeviceGrant;
 use Modules\Users\Services\ImpersonationService;
@@ -15,9 +16,27 @@ final class DeliveryMatching
 {
     public static function enabled(int $branch): bool
     {
+        $hub = config('nwc_matching.hubs')[$branch] ?? null;
         return app()->environment('staging') && StagingDeviceGrant::enabled()
             && config('nwc_matching.enabled') === true && config('nwc_matching.automatic') === true
-            && isset(config('nwc_matching.hubs')[$branch]);
+            && is_array($hub) && app(BookingServiceArea::class)->contains('local', $hub['lat'] ?? null, $hub['lon'] ?? null);
+    }
+
+    /** Do not treat the item-count fallback on older unweighed bookings as kilograms. */
+    public static function defaultLoad(Shipment $shipment): ?int
+    {
+        if (!self::enabled($shipment->branch_id) || $shipment->captain_id
+            || $shipment->status_id != Shipment::APPROVED_STATUS) return null;
+        $booking = LocalDeliveryBill::booking($shipment);
+        $draft = $booking ? LocalDeliveryBill::portalDraft($shipment, $booking) : null;
+        if (!$draft) return null;
+        $rows = collect($booking->payload['cargoRows'] ?? []);
+        if ($rows->isEmpty() || $rows->contains(fn ($row) => (float) ($row['weight'] ?? 0) <= 0)) {
+            $quote = $draft->quote_id ? PortalQuote::find($draft->quote_id) : null;
+            if ((float) ($quote?->snapshot['request']['cargo']['totalWeight'] ?? 0) <= 0) return null;
+        }
+        $grams = (int) ceil(1000 * max((float) $booking->total_weight, (float) $shipment->total_weight));
+        return $grams > 0 && $grams <= 100000000 ? $grams : null;
     }
 
     private function opaque(string $value): string

@@ -112,9 +112,16 @@ namespace {
     require __DIR__.'/../../Modules/Cargo/Services/Mobile/DeliveryMatching.php';
     require __DIR__.'/../../Modules/Cargo/Services/Mobile/MatchingConsent.php';
     $cfg=['app.key'=>'fixture','nwc_matching.fleet'=>[],'nwc_matching.enabled'=>true,
-        'nwc_matching.automatic'=>true,'nwc_matching.mobile_checkins'=>true,'nwc_matching.hubs'=>[1=>[]]];
+        'nwc_matching.automatic'=>true,'nwc_matching.mobile_checkins'=>true,'nwc_matching.hubs'=>[1=>['lat'=>-15.387,'lon'=>28.31]]];
     $fixtureTime=time();
-    function app() { return new class { public function environment($name) { return $name==='staging'; } }; }
+    function app() {
+        return new class {
+            public function environment($name) { return $name==='staging'; }
+            public function contains($service,$lat,$lon) {
+                return $service === 'local' && $lat === -15.387 && $lon === 28.31;
+            }
+        };
+    }
     function config($key,$default=null) { global $cfg; return $cfg[$key] ?? $default; }
     function abort_if($condition,$status,$message='') { if ($condition) throw new Status($status); }
     function abort_unless($condition,$status,$message='') { abort_if(!$condition,$status,$message); }

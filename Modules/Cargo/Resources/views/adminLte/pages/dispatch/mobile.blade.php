@@ -31,6 +31,14 @@
                             @if($booking->quoted_amount > 0) readonly value="{{ $booking->quoted_amount }}" @endif>
                     </label>
                     <label class="d-block my-3"><input type="checkbox" required name="confirm" value="1"> I checked the booking, route and charge. The customer will pay through Bills.</label>
+                    <input type="hidden" name="auto_dispatch" value="0">
+                    @if($grams = \Modules\Cargo\Services\Mobile\DeliveryMatching::defaultLoad($item))
+                        <label class="d-block mb-3">
+                            <input type="checkbox" name="auto_dispatch" value="1" checked>
+                            Confirm {{ number_format($grams) }} g and search for a team for 15 minutes.
+                            Offers wait for verified payment.
+                        </label>
+                    @endif
                     <button class="btn btn-primary" name="mobile_action" value="bill">Issue invoice</button>
                 </form>
             @else

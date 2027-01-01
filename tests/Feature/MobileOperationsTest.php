@@ -567,11 +567,11 @@ class MobileOperationsTest extends TestCase
 
     public function bookingPricing(): array
     {
-        return ['percentage float decline'=>[false,false,false,true], 'automatic team'=>[true,false,true], 'staff price'=>[false], 'signed local quote'=>[true], 'isolated live gateway'=>[false, true], 'missed callback'=>[true, true]];
+        return ['percentage float decline'=>[false,false,false,true], 'manual override'=>[true,false,true,false,true], 'automatic team'=>[true,false,true], 'staff price'=>[false], 'signed local quote'=>[true], 'isolated live gateway'=>[false, true], 'missed callback'=>[true, true]];
     }
 
     /** @dataProvider bookingPricing */
-    public function test_native_booking_enters_staff_review_and_dispatch_before_mobile_confirmation(bool $priced, bool $live = false, bool $auto = false, bool $percentageDecline = false): void
+    public function test_native_booking_enters_staff_review_and_dispatch_before_mobile_confirmation(bool $priced, bool $live = false, bool $auto = false, bool $percentageDecline = false, bool $manual = false): void
     {
         if ($auto) $this->action('agent','decline',1)->assertOk();
         if ($priced) {
@@ -644,10 +644,27 @@ class MobileOperationsTest extends TestCase
         $this->assertSame('ZMW',$summary['total']['currency']);
         $this->assertSame((int) round($booking->quoted_amount*100),$summary['total']['amountMinor']);
         $this->assertNull(app(\Modules\CustomerPortalApi\Services\CustomerShipmentBill::class)->quote($this->shipment));
+        if ($auto) {
+            if (!\Illuminate\Support\Facades\Schema::hasTable('jobs')) {
+                DB::statement('CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT, payload TEXT,
+                    attempts INTEGER, reserved_at INTEGER, available_at INTEGER, created_at INTEGER)');
+            }
+            config(['nwc_matching.enabled'=>true,'nwc_matching.automatic'=>true,
+                'nwc_matching.hubs'=>[$this->shipment->branch_id=>['lat'=>-15.387,'lon'=>28.31]]]);
+            $hubs = config('nwc_matching.hubs');
+            $branch = $this->shipment->branch_id;
+            config(['nwc_matching.hubs'=>[$branch=>['lat'=>0,'lon'=>0]]]);
+            $this->assertFalse(\Modules\Cargo\Services\Mobile\DeliveryMatching::enabled($branch));
+            config(['nwc_matching.hubs'=>$hubs + [9999=>['lat'=>-15.4301,'lon'=>28.2802]]]);
+            $this->assertTrue(\Modules\Cargo\Services\Mobile\DeliveryMatching::enabled(9999));
+            $this->assertFalse(\Modules\Cargo\Services\Mobile\DeliveryMatching::enabled(9998));
+            $this->actingAs($this->admin)->get($screen)->assertOk()->assertSee('name="auto_dispatch" value="1" checked', false);
+        }
         $this->actingAs($this->admin)->get($screen)->assertOk()->assertSee('Issue invoice');
         $price = $priced ? $booking->quoted_amount : ($percentageDecline ? '40.04' : '100.00');
         $this->assertGreaterThan(0,(float) $price);
         $issue = ['mobile_action'=>'bill','price'=>$price,'confirm'=>1];
+        if ($manual) $issue['auto_dispatch'] = 0;
         $offer = ['mobile_action'=>'offer','last_job'=>0,'driver_id'=>Driver::sole()->id,'agent'=>$this->agent->id,
             'position'=>1,'minutes'=>30,'revision'=>(int) $this->shipment->fresh()->revision];
         if (!$auto) $this->postJson($store,$offer)->assertStatus(409);
@@ -658,14 +675,9 @@ class MobileOperationsTest extends TestCase
         $this->postJson($store,$issue)->assertUnprocessable();
         $bill = \App\Models\Transxn::sole();
         if ($auto) {
-            if (!\Illuminate\Support\Facades\Schema::hasTable('jobs')) {
-                DB::statement('CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT, payload TEXT,
-                    attempts INTEGER, reserved_at INTEGER, available_at INTEGER, created_at INTEGER)');
-            }
-            config(['nwc_matching.enabled'=>true,'nwc_matching.automatic'=>true,
-                'nwc_matching.hubs'=>[$this->shipment->branch_id=>['lat'=>-15.387,'lon'=>28.31]]]);
+            $this->assertSame($manual ? 0 : 1, DB::table('jobs')->where('queue','nwc-matching')->count());
             $queue = ['mobile_action'=>'queue_match','mass_g'=>4000,'revision'=>(int)$this->shipment->fresh()->revision];
-            $this->get($screen)->assertOk()->assertSee('Auto-match for 15 minutes');
+            $this->get($screen)->assertOk()->assertSee($manual ? 'Auto-match for 15 minutes' : 'Automatic search queued');
             $this->postJson($store,$queue)->assertRedirect($screen);
             $this->postJson($store,$queue)->assertRedirect($screen);
             $this->assertSame(1,DB::table('jobs')->where('queue','nwc-matching')->count());
