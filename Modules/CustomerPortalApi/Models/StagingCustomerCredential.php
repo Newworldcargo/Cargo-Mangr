@@ -16,6 +16,33 @@ use Modules\CustomerPortalApi\Services\Portal\StagingOtp;
 final class StagingCustomerCredential extends Model
 {
     private const AUDIENCE = 'customer-profile';
+    public const LINKED = 'customer-linked';
+    private ?object $linkedDevice = null;
+
+    public function linked(): bool
+    {
+        return (string) config('mobile_staging.linked_client_id') === (string) $this->client_id
+            && (int) $this->client_id > 0;
+    }
+
+    public function device(): ?object
+    {
+        return $this->linkedDevice;
+    }
+
+    public static function forOperations(Request $request): ?self
+    {
+        $credential = self::fromToken($request);
+        if (!$credential) return null;
+        abort_unless($credential->device() && app(\Modules\CustomerPortalApi\Services\Portal\PortalBffService::class)
+            ->isMobileRequest($request), 403);
+        if (!$request->isMethod('GET')) {
+            abort_unless(hash_equals(self::csrf($request->bearerToken()),
+                (string) $request->header(config('customerportalapi.csrf_header', 'X-CSRF-Token'))), 419);
+        }
+        return $credential;
+    }
+
     public $incrementing = false;
     protected $hidden = ['password'];
 
@@ -60,7 +87,7 @@ final class StagingCustomerCredential extends Model
             abort_unless($this->current(), 409);
             $locked->password = Hash::make($password);
             $locked->saveOrFail();
-            DB::table('staging_mobile_grants')->where('role', self::AUDIENCE)
+            DB::table('staging_mobile_grants')->whereIn('role', [self::AUDIENCE, self::LINKED])
                 ->where('user_id', $this->id)->delete();
         });
     }
@@ -69,7 +96,7 @@ final class StagingCustomerCredential extends Model
     {
         abort_unless($this->password && StagingOtp::customer($this), 401);
         $token = Str::random(96);
-        StagingDeviceGrant::issue(self::AUDIENCE, $token, $this, null, $this->client_id);
+        StagingDeviceGrant::issue($this->linked() ? self::LINKED : self::AUDIENCE, $token, $this, null, $this->client_id);
         return ['token' => $token, 'csrfToken' => self::csrf($token), 'expiresAt' => null];
     }
 
@@ -78,7 +105,8 @@ final class StagingCustomerCredential extends Model
         if (!app()->environment('staging')) {
             return null;
         }
-        $grant = StagingDeviceGrant::lookup(self::AUDIENCE, (string) $request->bearerToken());
+        $grant = StagingDeviceGrant::lookup(self::LINKED, (string) $request->bearerToken())
+            ?? StagingDeviceGrant::lookup(self::AUDIENCE, (string) $request->bearerToken());
         if (!$grant) {
             return null;
         }
@@ -86,6 +114,10 @@ final class StagingCustomerCredential extends Model
         abort_unless($credential && $credential->password && StagingOtp::customer($credential)
             && (int) $grant->access_version === (int) $credential->client_id
             && StagingDeviceGrant::matches($grant, $credential), 401);
+        if ($grant->role === self::LINKED) {
+            abort_unless($credential->linked(), 401);
+            $credential->linkedDevice = $grant;
+        }
         return $credential;
     }
 
@@ -96,6 +128,7 @@ final class StagingCustomerCredential extends Model
 
     public static function logout(Request $request): void
     {
+        StagingDeviceGrant::revoke(self::LINKED, (string) $request->bearerToken());
         StagingDeviceGrant::revoke(self::AUDIENCE, (string) $request->bearerToken());
     }
 }

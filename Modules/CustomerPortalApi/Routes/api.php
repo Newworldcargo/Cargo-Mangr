@@ -33,8 +33,11 @@ use Modules\CustomerPortalApi\Http\Middleware\PortalCsrfMiddleware;
 
 Route::get('healthz', [HealthController::class, 'health']);
 Route::get('readyz', [HealthController::class, 'ready']);
+// Staging replaces the browser challenge on this route with Customer authentication.
 Route::get('reference-data', [ReferenceDataController::class, 'show'])
-    ->middleware('throttle:customer-portal');
+    ->middleware(app()->environment('staging')
+        ? [PortalAuthenticate::class, 'throttle:customer-portal']
+        : ['throttle:customer-portal']);
 Route::get('auth/csrf', [AuthController::class, 'csrf'])
     ->middleware('throttle:customer-portal');
 Route::post('telemetry/events', [TelemetryController::class, 'store'])

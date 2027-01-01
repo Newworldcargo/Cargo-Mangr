@@ -3,6 +3,7 @@
 namespace Modules\Cargo\Services\Mobile;
 
 use App\Models\User;
+use Modules\CustomerPortalApi\Models\StagingCustomerCredential;
 use Firebase\JWT\JWT;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -30,15 +31,16 @@ final class Realtime
     public function ticket(Request $request, string $role): array
     {
         abort_unless(StagingDeviceGrant::enabled(), 404);
-        $device = StagingDeviceGrant::lookup($role, (string) $request->bearerToken());
+        $linked = $role === 'customer' ? StagingCustomerCredential::forOperations($request) : null;
+        $device = $linked?->device() ?? StagingDeviceGrant::lookup($role, (string) $request->bearerToken());
         abort_unless($device, 401);
-        if ($role === 'customer') {
+        if ($role === 'customer' && !$linked) {
             $portal = app(PortalBffService::class);
             $user = $portal->authenticateMobileToken($request);
             abort_unless($user && $user->verified && StagingOtp::customer($user)
                 && StagingDeviceGrant::matches($device, $user), 401);
             abort_unless($portal->validMobileCsrf($request), 419);
-        } else {
+        } elseif (!$linked) {
             Operator::session($request, $role);
         }
         abort_unless($this->enabled(), 503, 'Use REST polling.');
@@ -55,7 +57,8 @@ final class Realtime
         if ($dispatch) {
             return 'nwc.'.hash_hmac('sha256', 'dispatch|'.$request->user()->id.'|'.$request->session()->getId(), config('mobile_realtime.secret'));
         }
-        $device = StagingDeviceGrant::lookup('customer', (string) $request->bearerToken());
+        $device = StagingCustomerCredential::forOperations($request)?->device()
+            ?? StagingDeviceGrant::lookup('customer', (string) $request->bearerToken());
         abort_unless($device, 401);
         return $this->channel($device);
     }
@@ -74,6 +77,13 @@ final class Realtime
     {
         if ($role === 'customer') {
             $user = User::find($id);
+            $linked = StagingCustomerCredential::resolve($user);
+            if ($linked && $linked->linked() && $linked->client_id == $client && StagingOtp::customer($linked)) {
+                return DB::table('staging_mobile_grants')->where('role', StagingCustomerCredential::LINKED)
+                    ->where('user_id', $id)->where('access_version', $client)
+                    ->where('password_binding', hash('sha256', $linked->password))
+                    ->get(['device_hash', 'role'])->map(fn ($d) => $this->channel($d))->all();
+            }
             if (!$user || !$user->verified || !StagingOtp::customer($user)
                 || app(PortalCustomerAccess::class)->clientFor($user)?->id != $client) return [];
         } else {

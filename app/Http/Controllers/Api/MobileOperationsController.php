@@ -202,7 +202,9 @@ final class MobileOperationsController
     private function customer(Request $request): array
     {
         abort_unless(StagingDeviceGrant::enabled(), 404);
-        abort_if(StagingCustomerCredential::fromToken($request), 403);
+        if ($credential = StagingCustomerCredential::forOperations($request)) {
+            return [$credential, $credential->client];
+        }
         $portal = app(PortalBffService::class);
         $user = $portal->authenticateMobileToken($request);
         abort_unless($user && $user->verified && StagingOtp::customer($user)
@@ -234,8 +236,8 @@ final class MobileOperationsController
     {
         if (in_array($operation, ['watch', 'snapshot', 'unwatch'], true)) {
             abort_unless(StagingDeviceGrant::enabled(), 404);
-            abort_if(StagingCustomerCredential::fromToken($request), 403);
-            $client = app(PortalBffService::class)->liveLocationClient($request);
+            $client = StagingCustomerCredential::forOperations($request)?->client
+                ?? app(PortalBffService::class)->liveLocationClient($request);
         } else {
             [, $client] = $this->customer($request);
         }

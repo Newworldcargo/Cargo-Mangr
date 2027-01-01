@@ -11,6 +11,26 @@ use Modules\CustomerPortalApi\Services\Portal\PortalBffService;
 
 class PortalCsrfMiddleware
 {
+    // Exact customer operations only. Never expose staff profile or account management.
+    private function linkedOperation(Request $request): bool
+    {
+        $uri = $request->route()->uri();
+        if (!str_starts_with($uri, 'api/v1/')) return false;
+        return in_array(substr($uri, 7), match ($request->method()) {
+            'GET' => [
+                'profile', 'reference-data', 'shipments', 'shipments/{shipment}', 'bookings', 'bookings/{booking}',
+                'shipment-drafts', 'shipment-drafts/{draft}', 'shipment-drafts/requests/{key}',
+                'shipment-drafts/{draft}/submission', 'invoices', 'invoices/{invoice}', 'payment-methods',
+                'wallet', 'wallet/transactions', 'notifications', 'notifications/preferences',
+                'saved-places', 'recipients', 'addresses', 'returns', 'returns/{return}', 'pickups/current',
+                'support/cases', 'support/cases/{case}', 'shipments/{shipment}/proof-of-delivery',
+            ],
+            'POST' => ['bookings/quote', 'shipment-drafts', 'shipment-drafts/{draft}/submit'],
+            'PUT', 'DELETE' => ['shipment-drafts/{draft}'],
+            default => [],
+        }, true);
+    }
+
     public function handle(Request $request, Closure $next)
     {
         $bff = app(PortalBffService::class);
@@ -23,7 +43,8 @@ class PortalCsrfMiddleware
                 || $request->is('api/v1/telemetry/events');
 
             if (!$exempt && ($credential = StagingCustomerCredential::fromToken($request))) {
-                if (!$request->is('api/v1/session', 'api/v1/auth/logout', 'api/v1/auth/password/change', 'api/v1/auth/password/verify')) {
+                if (!$request->is('api/v1/session', 'api/v1/auth/logout', 'api/v1/auth/password/change', 'api/v1/auth/password/verify')
+                    && !($credential->device() && $this->linkedOperation($request))) {
                     return $this->problem($request, 'FORBIDDEN', 'Customer authentication only.', 403);
                 }
                 $provided = (string) $request->header(config('customerportalapi.csrf_header', 'X-CSRF-Token'));

@@ -29,3 +29,9 @@ The staging routes use GET and POST at `/api/v1/mobile/{app}/auth/google` for cu
 5. Check HTTP 401 for invalid, expired or reused challenges, 403 for denied access or missing ownership proof, and 503 for unavailable configuration. Google availability is independent of password sign-in. Disabling Google stops new Google logins. Existing sessions remain subject to normal revocation.
 
 Run scripts/identity-regression.sh in the isolated test checkout. MobileIdentityTest uses temporary signing keys and captures outgoing codes in memory. It does not prove live Google, email delivery or physical device behavior.
+
+### Linked Customer app access on staging
+
+An enrolled administrator with one active matching customer profile can use a separate Customer app password. Setting NWC_STAGING_LINKED_CLIENT_ID to that exact client ID enables the linked customer session on the next mobile sign-in. Existing authentication-only tokens retain their scope. The session remains bound to the customer password, client ID and verified email. It never authenticates the web guard. Remove the setting to disable the linked session.
+
+Send X-NWC-Mobile-Client with value 1 and the bearer token. Include the session CSRF header on writes. The linked session supports customer dashboard, shipment, invoice, wallet and saved payment method reads, booking drafts and submission, notification reads, and customer delivery activity. Account administration, shared profile edits, financial writes and operator access are outside this grant. Staging reference data requires a Customer session. Sign out and sign in again when moving from authentication-only access.

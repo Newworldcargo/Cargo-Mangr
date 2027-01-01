@@ -74,6 +74,51 @@ class CustomerProfileLoginTest extends TestCase
             ->assertJsonPath('data.firstName', 'Customer')->json('meta.mobileSession');
     }
 
+    public function test_linked_customer_session_is_client_scoped_without_web_access(): void
+    {
+        $this->enroll();
+        $this->reset('customer-secret');
+        $limited = $this->login('customer-secret');
+        config(['mobile_staging.linked_client_id' => $this->client->id,
+            'mobile_realtime.secret'=>str_repeat('s', 32), 'mobile_realtime.key'=>str_repeat('k', 32)]);
+        $this->withToken($limited['token'])->getJson('/api/v1/shipments')->assertForbidden();
+        $session = $this->login('customer-secret');
+        $this->withToken($session['token']);
+        foreach (['profile','reference-data','shipments','wallet','wallet/transactions','payment-methods','bookings',
+            'invoices','notifications','notifications/preferences','recipients','saved-places','shipment-drafts',
+            'mobile/customer/dashboard'] as $path) {
+            $this->getJson('/api/v1/'.$path)->assertOk();
+            $this->assertGuest('web');
+        }
+        $this->getJson('/api/v1/profile')->assertJsonPath('data.firstName','Customer');
+        $this->getJson('/api/v1/account/settings')->assertForbidden();
+        $this->getJson('/api/v1/mobile/driver/dashboard')->assertUnauthorized();
+        $this->postJson('/api/v1/shipment-drafts')->assertStatus(419);
+        $this->postJson('/api/v1/mobile/customer/realtime/token')->assertStatus(419);
+        $this->withHeader('X-CSRF-Token', $session['csrfToken']);
+        $this->postJson('/api/v1/mobile/customer/realtime/token')->assertOk();
+        $this->patchJson('/api/v1/profile',['firstName'=>'Changed'])->assertForbidden();
+        $this->postJson('/api/v1/shipment-drafts',['payload'=>['service'=>'local']])->assertCreated();
+        $this->assertDatabaseHas('customer_portal_shipment_drafts',['client_id'=>$this->client->id]);
+        $draft = DB::table('customer_portal_shipment_drafts')->sole();
+        $other = $this->client->replicate();
+        $other->user_id = User::create(['name'=>'Other','email'=>'second@example.test', 'role'=>4,
+            'password'=>bcrypt('other-secret')])->id;
+        $other->email = 'second@example.test';
+        $other->code = 988;
+        $other->save();
+        DB::table('customer_portal_shipment_drafts')->where('id', $draft->id)->update(['client_id'=>$other->id]);
+        $this->getJson('/api/v1/shipment-drafts/'.$draft->id)->assertNotFound();
+        $this->deleteJson('/api/v1/shipment-drafts/'.$draft->id)->assertNotFound();
+        $this->assertSame('Admin', $this->owner->refresh()->name);
+        config(['mobile_staging.linked_client_id'=>null]);
+        $this->getJson('/api/v1/shipments')->assertUnauthorized();
+        config(['mobile_staging.linked_client_id'=>$this->client->id]);
+        $this->postJson(self::AUTH.'logout')->assertNoContent();
+        $this->getJson('/api/v1/mobile/customer/dashboard')->assertUnauthorized();
+        $this->assertGuest('web');
+    }
+
     public function test_reset_and_login_never_use_admin_password_or_web_guard(): void
     {
         $this->enroll();

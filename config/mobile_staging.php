@@ -2,6 +2,7 @@
 
 // Explicit database account approval. Empty lists deny all access.
 return [
+    'linked_client_id' => env('NWC_STAGING_LINKED_CLIENT_ID'),
     'driver_delivery_user_id' => env('NWC_STAGING_DRIVER_DELIVERY_USER_ID'),
     'google_clients' => [
         'customer' => env('NWC_STAGING_GOOGLE_CUSTOMER_CLIENT_ID'),
