@@ -65,6 +65,8 @@ final class BranchCount
             ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mobile_assignments as newer')
                 ->whereColumn('newer.shipment_id', 's.id')->whereColumn('newer.id', '>', 'a.id'))
             ->select(['s.id as shipment_id', 's.branch_id', 'h.state', 'h.created_at as started']);
+        // SQLite builds without optional math functions can truncate positive counts instead.
+        $wholeQty = DB::connection()->getDriverName() === 'sqlite' ? 'CAST(p.qty AS INTEGER)' : 'FLOOR(p.qty)';
         $missing = DB::table('mobile_assignments as a')->join('shipments as s','s.id','=','a.shipment_id')
             ->where('a.state','returned')->whereNull('a.active_shipment')
             ->whereColumn('a.branch_id','s.branch_id')->whereColumn('a.client_id','s.client_id')
@@ -73,7 +75,7 @@ final class BranchCount
             ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mobile_assignments as newer')
                 ->whereColumn('newer.shipment_id','a.shipment_id')->whereColumn('newer.id','>','a.id'))
             ->whereExists(fn ($q) => $q->selectRaw('1')->from('package_shipment as p')->whereColumn('p.shipment_id','s.id')
-                ->groupBy('p.shipment_id')->havingRaw('SUM(p.qty) > 1 OR SUM(CASE WHEN p.qty IS NULL OR p.qty < 1 OR p.qty <> FLOOR(p.qty) THEN 1 ELSE 0 END) > 0'))
+                ->groupBy('p.shipment_id')->havingRaw('SUM(p.qty) > 1 OR SUM(CASE WHEN p.qty IS NULL OR p.qty < 1 OR p.qty <> ' . $wholeQty . ' THEN 1 ELSE 0 END) > 0'))
             ->selectRaw("s.id as shipment_id, s.branch_id, 'open_required' as state, a.updated_at as started");
         return DB::query()->fromSub($recorded->unionAll($missing), 'pending_counts');
     }

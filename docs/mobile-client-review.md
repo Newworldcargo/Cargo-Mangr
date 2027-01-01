@@ -8,9 +8,15 @@ All three use `feature/mobile-staging-api`. These revisions describe GitHub sour
 
 | App | Source reviewed | Tested with Laravel fixtures |
 | --- | --- | --- |
-| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/2122efaac2e0a861ca694bbf38f2d0542d429179/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form, checkout, notifications and proof export | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove, inbox and read actions |
-| [Agent](https://github.com/Greenwebb/ncw-agents/tree/a7eef944584a72c253bffde56a8729f3e4264d4d/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
-| [Driver](https://github.com/Greenwebb/nwc-driver/tree/3da93d6bd1fc0fee04581d42e6ee632eae2e32a1/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+| [Customer](https://github.com/georgemunganga/new-world-cargo-mobile/tree/71baa9deb6678042e0b35a8414938da7151fa556/src/infrastructure/laravel) | Dashboard, bookings, billing, saved-method form, checkout, notifications and proof export | Dashboard, invoice recovery, receipt replay, payer reset, save, list, set default, remove, inbox and read actions |
+| [Agent](https://github.com/Greenwebb/ncw-agents/tree/323741fb9c3b09835cd943932a075a5388ad6a6a/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+| [Driver](https://github.com/Greenwebb/nwc-driver/tree/2959091f8f28fdb099b6e369c37f7e698e27139b/src/infrastructure/auth) | Dispatch, delivery exceptions, wallet and operational inbox | Manifest, dashboard, statement pages, review holds, custody, lost-response checks and persistent activity reads |
+
+### Combined backend replay / 1 January 2027
+
+The three revisions above passed the local fixture replay on the combined backend with the SQLite count portability change. The operator adapters validate physical piece counts and keep interrupted work tied to the access grant. Customer distinguishes account phones from mobile money numbers. The replay checks that a failed provider status with a missing or false retry authorization cannot clear the outstanding attempt. The synthetic operator grant in the restart fixture stays constant across the interrupted request.
+
+The integration branch workflow runs source checks only. A skipped locked dependency job is not release evidence. Require a separately authorized locked run on the exact candidate, production-equivalent database verification, compatible Android builds and physical UAT. Recheck the pins whenever staging advances.
 
 ### Invoice recovery · 31 December 2026
 

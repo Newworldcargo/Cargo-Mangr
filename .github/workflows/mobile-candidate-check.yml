@@ -1,19 +1,24 @@
 name: NWC backend candidate checks (no deployment)
 on:
   push:
-    branches: ['feature/mobile-onboarding']
+    branches: ['feature/mobile-onboarding', 'integration/nwc-production-access', 'integration/uat-stabilisation']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: nwc-backend-candidate
+  group: nwc-backend-candidate-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   source:
-    if: github.ref == 'refs/heads/feature/mobile-onboarding' && github.event.deleted != true
+    name: Source checks only (no release attestation)
+    if: >-
+      github.event.deleted != true &&
+      (github.ref == 'refs/heads/feature/mobile-onboarding' ||
+       github.ref == 'refs/heads/integration/nwc-production-access' ||
+       github.ref == 'refs/heads/integration/uat-stabilisation')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -30,6 +35,7 @@ jobs:
           python3 -B -m unittest discover -s tests/scripts -p 'test_*.py'
           php -l scripts/mobile-release-attest.php
           for script in tests/scripts/test_*.php; do php "$script"; done
+  # Keep private Composer credentials confined to the original approved branch.
   candidate:
     if: github.ref == 'refs/heads/feature/mobile-onboarding' && github.event.deleted != true
     runs-on: ubuntu-latest
@@ -68,6 +74,8 @@ jobs:
             exit 1
           fi
           composer install --no-interaction --prefer-dist --no-scripts --no-progress
+      - name: Prepare disposable Laravel cache directories
+        run: mkdir -p bootstrap/cache storage/framework/{views,sessions,cache/data}
       - name: Generate ephemeral test-only key
         run: echo "APP_KEY=base64:$(php -r 'echo base64_encode(random_bytes(32));')" >> "$GITHUB_ENV"
       - name: Run isolated Laravel regression suite (network namespace, SQLite, no provider access)

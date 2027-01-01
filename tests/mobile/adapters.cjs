@@ -78,6 +78,8 @@ async function testCustomer() {
     ['patch', base + '/' + id + '/default', data.default],
     ['delete', base + '/' + id],
     ['get', recovery, intent],
+    ['get', recovery, { ...intent, status: 'failed', canRetry: undefined }],
+    ['get', recovery, { ...intent, status: 'failed', canRetry: false }],
     ['get', recovery, { ...intent, status: 'failed', canRetry: true }],
     ['get', recovery, { ...intent, status: 'failed', invoiceId: 'other' }],
     ['get', recovery.replace(/intent$/, 'requests/' + requestId), intent],
@@ -94,7 +96,7 @@ async function testCustomer() {
   }
   const customer = (file, symbol, extras) => load('customer', file, { apiClient, ...extras }, symbol);
   await customer('customer-dashboard.ts', 'customerDashboardQuery')(1).queryFn();
-  const isValidInternationalMobile = customer('auth-flow.ts', 'isValidInternationalMobile');
+  const isValidMobileMoneyPhone = customer('auth-flow.ts', 'isValidMobileMoneyPhone');
   const createInvoicePaymentRecovery = customer('invoice-payment-recovery.ts', 'createInvoicePaymentRecovery');
   let marker = null;
   const invoicePaymentStore = {
@@ -103,18 +105,21 @@ async function testCustomer() {
   };
   const session = { accountId: '1' };
   const billing = customer('laravel-billing-actions-adapter.ts', 'laravelBillingActionsRepository', {
-    isValidInternationalMobile, createInvoicePaymentRecovery, invoicePaymentStore, mobileEnv: { apiBaseUrl: 'https://test.invalid' },
+    isValidMobileMoneyPhone, createInvoicePaymentRecovery, invoicePaymentStore, mobileEnv: { apiBaseUrl: 'https://test.invalid' },
   });
   assert.equal((await billing.savePaymentMethod('mobile', data.input)).id, id);
   const [saved] = await billing.listPaymentMethods();
   assert.equal(saved.phone, data.input.phone);
   assert.equal(saved.provider, data.input.provider);
-  const payer = customer('saved-payer.ts', 'savedPayer', { isValidInternationalMobile });
+  const payer = customer('saved-payer.ts', 'savedPayer', { isValidMobileMoneyPhone });
   assert.equal(payer(saved).phone, data.input.phone);
   assert.equal(payer(data.legacy).phone, '');
   assert.equal(payer().phone, '');
   assert.equal((await billing.setDefaultPaymentMethod(id))[0].isDefault, true);
   await billing.removePaymentMethod(id);
+  assert.equal(await billing.hasInvoiceAttempt(intent.invoiceId, session), true);
+  // A failed provider status alone never permits a second debit.
+  assert.equal(await billing.hasInvoiceAttempt(intent.invoiceId, session), true);
   assert.equal(await billing.hasInvoiceAttempt(intent.invoiceId, session), true);
   assert.equal(await billing.hasInvoiceAttempt(intent.invoiceId, session), false);
   assert.equal(await billing.hasInvoiceAttempt(intent.invoiceId, session), true);
@@ -248,7 +253,7 @@ async function operatorRestart(role, clock, item, trace, step) {
         return load(role, 'delivery-journal.js');
       },
     });
-    return deliveryRecovery({ store, role, account, dispatch, token: 'fixture',
+    return deliveryRecovery({ store, role, account, grant: '1', dispatch, token: 'fixture',
       scope: 'staging.example.test', cancelled: () => closed });
   }
   await assert.rejects(open().submit({
