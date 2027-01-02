@@ -63,6 +63,9 @@ final class LiveLocation
         if ($op === 'watch' && !$result[3]) $this->demand($stop);
         $fix = $result[2] === '' ? null : json_decode(Crypt::decryptString($result[2]), true, 8, JSON_THROW_ON_ERROR);
         if ($fix && $fix['expiresAt'] <= now()->timestamp) $fix = null;
+        if ($fix && isset($stop->grant_id) && ($class = DeliveryMatching::mapClass($stop->grant_id))) {
+            $fix['vehicleClass'] = $class;
+        }
         return ['watchUntil' => $result[1], 'position' => $fix, 'serverTime' => now()->timestamp];
     }
 

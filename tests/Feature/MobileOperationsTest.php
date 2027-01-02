@@ -369,6 +369,10 @@ class MobileOperationsTest extends TestCase
             $this->assertCount(1,$cells);
             $this->assertSame(['latitude'=>-15.38,'longitude'=>28.31,'expiresAt'=>$cells[0]['expiresAt']],$cells[0]);
             $this->assertLessThanOrEqual(time()+20,$cells[0]['expiresAt']);
+            config(["nwc_matching.fleet.$grant.map_class"=>'private-fleet-tag']);
+            $this->assertArrayNotHasKey('vehicleClass',$near()[0]);
+            config(["nwc_matching.fleet.$grant.map_class"=>'small_van']);
+            $this->assertSame('small_van',$near()[0]['vehicleClass']);
             $this->send('customer','POST','nearby-areas',['latitude'=>-15.5,'longitude'=>28.31])->assertJsonPath('data.areas',[]);
             $this->send($role,'POST','matching/consent/end',['consentId'=>$map])->assertOk();
             $this->assertSame([], $near());

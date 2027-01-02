@@ -68,6 +68,13 @@ final class DeliveryMatching
         return $grams > 0 && $grams <= 100000000 ? $grams : null;
     }
 
+    // The fleet vehicle identifier is private. Only allow public artwork categories.
+    public static function mapClass(int $grant): ?string
+    {
+        $type = config('nwc_matching.fleet', [])[$grant]['map_class'] ?? null;
+        return in_array($type, ['scooter','small_van','cargo_van'], true) ? $type : null;
+    }
+
     /** One marker per roughly 1 km cell. Never return operator IDs or fleet counts. */
     public function nearbyAreas(int $customer, float $lat, float $lon): array
     {
@@ -99,7 +106,11 @@ final class DeliveryMatching
             $ids = DB::table('mobile_access_events')->where('user_id',$grant->user_id)->orWhereIn('id',$aliases)->select('id');
             if (DB::table('mobile_assignments')->whereNotNull('active_shipment')
                 ->where(fn($q)=>$q->whereIn('agent_grant',$ids)->orWhereIn('driver_grant',$ids))->exists()) continue;
-            $areas[$y.','.$x] = ['latitude'=>$y,'longitude'=>$x,'expiresAt'=>min(time()+20,$row['until'])];
+            $key = $y.','.$x;
+            $class = self::mapClass($grant->id);
+            if (isset($areas[$key]) && ($areas[$key]['vehicleClass'] ?? null) !== $class) $class = null;
+            $areas[$key] = ['latitude'=>$y,'longitude'=>$x,'expiresAt'=>min(time()+20,$row['until'])]
+                + ($class ? ['vehicleClass'=>$class] : []);
         }
         ksort($areas);
         return array_slice(array_values($areas),0,16);
