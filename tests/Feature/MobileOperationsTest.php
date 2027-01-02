@@ -974,6 +974,11 @@ class MobileOperationsTest extends TestCase
         $trace['profileId'] = $this->getJson('/api/v1/profile')->assertOk()->json('data.id');
         $trace['completedDashboard'] = $this->send('customer', 'GET', 'dashboard')
             ->assertOk()->assertJsonCount(0, 'data.awaitingConfirmation')->json('data');
+        if ($direct) {
+            $this->assertSame($this->id, $trace['completedDashboard']['ratingDue']['id']);
+            $this->send('customer','POST',"assignments/$this->id/rating",['stars'=>5])->assertOk();
+            $this->assertDatabaseHas('mobile_assignments',['id'=>$this->id,'driver_grant'=>null,'rider_stars'=>5]);
+        }
         $trace['evidence'] = $this->getJson('/api/v1/shipments/'.$this->shipment->id.'/proof-of-delivery')
             ->assertOk()->json('data');
         $trace['proofDocument'] = $this->getJson('/api/v1/shipments/'.$this->shipment->id.'/proof-of-delivery-document')
@@ -1794,6 +1799,33 @@ class MobileOperationsTest extends TestCase
         $this->postJson("$base/read-all")->assertNoContent();
         $this->postJson("$base/read-all")->assertNoContent();
         $this->assertEqualsCanonicalizing($blocked, DB::table('notifications')->whereNull('read_at')->pluck('id')->all());
+    }
+
+    public function test_only_owner_can_rate_the_delivering_driver_after_confirmation(): void
+    {
+        $path = "assignments/{$this->id}/rating";
+        $rate = fn ($stars) => $this->send('customer','POST',$path,compact('stars'));
+        $rate(4)->assertStatus(419);
+        $this->withHeader('X-CSRF-Token', $this->csrf);
+        $rate(4)->assertNotFound();
+        $this->acceptedJob();
+        $this->action('agent','collect',3)->assertOk();
+        $this->action('agent','release',4)->assertOk();
+        $this->action('driver','receive',5)->assertOk();
+        $this->action('driver','present',6)->assertOk();
+        $rate(5)->assertNotFound();
+        $this->send('customer','POST',"assignments/{$this->id}/confirm",['received'=>true,'revision'=>7])->assertOk();
+        $this->send('customer','GET','dashboard')->assertJsonPath('data.ratingDue.id',$this->id);
+        foreach ([0,6,1.5,'5',true] as $invalid) $rate($invalid)->assertUnprocessable();
+        $jobs = DB::table('mobile_assignments')->where('id',$this->id);
+        $jobs->update(['customer_id'=>$this->agent->id]);
+        $rate(4)->assertNotFound();
+        $jobs->update(['customer_id'=>$this->customer->id]);
+        $rate(4)->assertOk()->assertJsonPath('data.stars',4);
+        $rate(4)->assertOk();
+        $rate(1)->assertStatus(409);
+        $this->send('customer','GET','dashboard')->assertJsonPath('data.ratingDue',null);
+        $this->assertDatabaseHas('mobile_assignments',['id'=>$this->id,'rider_stars'=>4,'state'=>'delivered']);
     }
 
     public function test_customer_confirmation_lookup_requires_exact_owned_transition_without_replaying_it(): void

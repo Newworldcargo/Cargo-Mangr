@@ -105,12 +105,12 @@ final class DeliveryMatching
         return in_array($type, ['scooter','small_van','cargo_van'], true) ? $type : null;
     }
 
-    /** One marker per roughly 1 km cell. Never return operator IDs or fleet counts. */
+    /** Anonymous markers for consenting agents. Slots are local to a rounded cell, never operator IDs. */
     public function nearbyAreas(int $customer, float $lat, float $lon): array
     {
         if (config('nwc_matching.mobile_checkins') !== true ||
             !app(BookingServiceArea::class)->contains('local',$lat,$lon)) return [];
-        $areas = [];
+        $areas = $slots = $seenVehicles = [];
         $fleet = config('nwc_matching.fleet', []);
         $grants = DB::table('mobile_access_events')->whereIn('id',array_keys($fleet))
             ->where('app','agent')->where('granted',true)->where('user_id','!=',$customer)->get();
@@ -136,14 +136,19 @@ final class DeliveryMatching
             $ids = DB::table('mobile_access_events')->where('user_id',$grant->user_id)->orWhereIn('id',$aliases)->select('id');
             if (DB::table('mobile_assignments')->whereNotNull('active_shipment')
                 ->where(fn($q)=>$q->whereIn('agent_grant',$ids)->orWhereIn('driver_grant',$ids))->exists()) continue;
+            if (isset($seenVehicles[$vehicle])) continue;
+            $seenVehicles[$vehicle] = true;
             $key = $y.','.$x;
+            $slot = $slots[$key] ?? 0;
+            $slots[$key] = $slot + 1;
             $class = self::mapClass($grant->id);
-            if (isset($areas[$key]) && ($areas[$key]['vehicleClass'] ?? null) !== $class) $class = null;
-            $areas[$key] = ['latitude'=>$y,'longitude'=>$x,'expiresAt'=>min(time()+20,$row['until'])]
+            $areas[] = ['latitude'=>$y,'longitude'=>$x,'expiresAt'=>min(time()+20,$row['until'])]
+                + ($slot ? ['slot'=>$slot] : [])
                 + ($class ? ['vehicleClass'=>$class] : []);
         }
-        ksort($areas);
-        return array_slice(array_values($areas),0,16);
+        $distanceTo = fn($a) => hypot(($a['latitude']-$lat)*111, ($a['longitude']-$lon)*107);
+        usort($areas,fn($a,$b) => $distanceTo($a) <=> $distanceTo($b));
+        return array_slice($areas,0,48);
     }
 
     private function opaque(string $value): string

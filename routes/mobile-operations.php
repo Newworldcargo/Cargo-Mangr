@@ -16,6 +16,8 @@ Route::prefix('v1/mobile')->middleware('throttle:90,1,mobile-operations')->group
     Route::get('customer/dashboard', 'Api\MobileOperationsController@customerDashboard');
     Route::get('customer/assignments/{assignment}/confirmation', 'Api\MobileOperationsController@confirmation')
         ->where('assignment', '[1-9][0-9]{0,17}');
+    Route::post('customer/assignments/{assignment}/rating', 'Api\MobileOperationsController@rateRider')
+        ->where('assignment', '[1-9][0-9]{0,17}');
     Route::post('customer/assignments/{assignment}/confirm', 'Api\MobileOperationsController@confirm')
         ->where('assignment', '[1-9][0-9]{0,17}');
     Route::prefix('{role}')->where(['role' => 'agent|driver', 'assignment' => '[1-9][0-9]{0,17}'])->group(function () {

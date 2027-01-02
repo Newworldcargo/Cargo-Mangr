@@ -275,6 +275,43 @@ final class MobileOperationsController
         return $this->response(['areas'=>$areas, 'serverTime'=>time()])->header('Cache-Control','private, no-store');
     }
 
+    private function confirmedDeliveries(int $customer, int $client)
+    {
+        return DB::table('mobile_assignments as a')
+            ->join('shipments as s', 's.id', '=', 'a.shipment_id')
+            ->join('mobile_dispatch_events as e', 'e.assignment_id', '=', 'a.id')
+            ->where('a.customer_id', $customer)->where('e.user_id', $customer)
+            ->where('a.client_id', $client)->where('s.client_id', $client)
+            // Direct deliveries belong to the agent. A team delivery belongs to its final driver.
+            ->where(fn ($q) => $q->where(fn ($team) => $team->whereNotNull('a.driver_id')->whereNotNull('a.driver_grant'))
+                ->orWhere(fn ($direct) => $direct->whereNull('a.driver_id')->whereNull('a.driver_grant')->whereNotNull('a.agent_grant')))
+            ->where('s.status_id', Shipment::DELIVERED_STATUS)
+            ->where('a.state', 'delivered')->whereNull('a.active_shipment')
+            ->whereColumn('e.revision', 'a.revision')->where('e.actor', 'customer')
+            ->where('e.action', 'confirm')->where('e.state', 'delivered')
+            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mobile_assignments as newer')
+                ->whereColumn('newer.shipment_id', 'a.shipment_id')->whereColumn('newer.id', '>', 'a.id'));
+    }
+
+    public function rateRider(Request $request, int $assignment): JsonResponse
+    {
+        [$user, $client] = $this->customer($request);
+        $stars = $request->json('stars');
+        abort_unless(is_int($stars) && $stars >= 1 && $stars <= 5, 422);
+        return DB::transaction(function () use ($user, $client, $assignment, $stars) {
+            $row = $this->confirmedDeliveries($user->id, $client->id)
+                ->where('a.id', $assignment)->lockForUpdate()->first(['a.rider_stars']);
+            abort_unless($row, 404);
+            // A retry may acknowledge the original score but never replace it.
+            abort_if($row->rider_stars !== null && (int)$row->rider_stars !== $stars, 409);
+            if ($row->rider_stars === null) {
+                DB::table('mobile_assignments')->where('id', $assignment)
+                    ->update(['rider_stars'=>$stars, 'rider_rated_at'=>now()]);
+            }
+            return $this->response(['id'=>$assignment, 'stars'=>$stars]);
+        }, 3);
+    }
+
     public function customerDashboard(Request $request): JsonResponse
     {
         [$user, $client] = $this->customer($request);
@@ -307,6 +344,8 @@ final class MobileOperationsController
                 'expiresAt' => \Carbon\Carbon::parse($row->expires_at)->getTimestamp(),
             ]);
         return $this->response([
+            'ratingDue' => $this->confirmedDeliveries($user->id, $client->id)
+                ->whereNull('a.rider_stars')->orderByDesc('e.id')->first(['a.id','s.code']),
             'pendingBookings' => OnlineBookingRequest::where('client_id', $client->id)->where('status', 'pending')->count(),
             'shipments' => (clone $shipments)->count(),
             'delivered' => (clone $shipments)->where('status_id', Shipment::DELIVERED_STATUS)->count(),
