@@ -25,7 +25,8 @@ class PortalCsrfMiddleware
                 'saved-places', 'recipients', 'addresses', 'returns', 'returns/{return}', 'pickups/current',
                 'support/cases', 'support/cases/{case}', 'shipments/{shipment}/proof-of-delivery',
             ],
-            'POST' => ['bookings/quote', 'shipment-drafts', 'shipment-drafts/{draft}/submit'],
+            'POST' => ['bookings/quote', 'shipment-drafts', 'shipment-drafts/{draft}/submit',
+                'bookings/{booking}/cancel', 'bookings/{booking}/cancellation-feedback'],
             'PUT', 'DELETE' => ['shipment-drafts/{draft}'],
             default => [],
         }, true);

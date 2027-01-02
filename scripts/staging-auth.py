@@ -107,6 +107,7 @@ def render(source, address):
              r'    ~^staging\.newworldcargo\.com:PATCH:/api/v1/notifications/[a-fA-F0-9-]+/read$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/notifications/read-all$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/(bookings/quote|shipment-drafts|shipment-drafts/[1-9][0-9]*/submit)$ $nwc_staging_customer_gate;'+'\n'
+             r'    ~^staging\.newworldcargo\.com:POST:/api/v1/bookings/[1-9][0-9]*/(cancel|cancellation-feedback)$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:(GET|PUT):/api/v1/shipment-drafts/[1-9][0-9]*$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/shipment-drafts/[1-9][0-9]*/submission$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/shipment-drafts/requests/'+file_id.replace('a-f', 'a-fA-F')+r'$ $nwc_staging_customer_gate;'+'\n'

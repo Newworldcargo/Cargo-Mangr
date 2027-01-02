@@ -119,6 +119,21 @@ class CustomerProfileLoginTest extends TestCase
         $this->assertGuest('web');
     }
 
+    public function test_linked_customer_cancel_checks_csrf_and_reaches_owned_booking_lookup(): void
+    {
+        $this->enroll();
+        $this->reset('customer-secret');
+        config(['mobile_staging.linked_client_id' => $this->client->id]);
+        $session = $this->login('customer-secret');
+        $this->withToken($session['token']);
+        $this->postJson('/api/v1/bookings/1/cancel')->assertStatus(419);
+        $this->withHeader('X-CSRF-Token', $session['csrfToken']);
+        $this->postJson('/api/v1/bookings/999999/cancel')->assertNotFound();
+        $this->postJson('/api/v1/bookings/999999/cancellation-feedback', ['reasons'=>['courier_requested']])
+            ->assertNotFound();
+        $this->assertGuest('web');
+    }
+
     public function test_reset_and_login_never_use_admin_password_or_web_guard(): void
     {
         $this->enroll();

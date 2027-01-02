@@ -73,6 +73,12 @@ class StagingRunnerTest(unittest.TestCase):
             self.assertEqual('$nwc_staging_customer_gate', gate('GET', path))
             self.assertIsNone(gate('POST', path))
             self.assertIsNone(gate('GET', path, 'newworldcargo.com'))
+        for path in ('bookings/4/cancel', 'bookings/4/cancellation-feedback'):
+            self.assertEqual('$nwc_staging_customer_gate', gate('POST', path))
+            self.assertIsNone(gate('GET', path))
+            self.assertIsNone(gate('POST', path, 'newworldcargo.com'))
+        self.assertIsNone(gate('POST', 'bookings/0/cancel'))
+        self.assertIsNone(gate('POST', 'bookings/4/approve'))
         for path in ('shipment-drafts/2', 'shipment-drafts/2/submission',
                      f'shipment-drafts/requests/{file_id}'):
             self.assertEqual('$nwc_staging_customer_gate', gate('GET', path))
