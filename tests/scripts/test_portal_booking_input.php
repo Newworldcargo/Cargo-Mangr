@@ -15,6 +15,19 @@ foreach ($fixtures as $service=>$payload) {
     $result=$expect($payload,true,$service.' exact mobile projection');
     if ($result['rows'] !== [['name'=>'Synthetic box','quantity'=>2,'weight'=>2.0,'amount'=>3.5]]) throw new RuntimeException('normalized cargo differs');
 }
+foreach (['import','intercity'] as $service) {
+    $p=$fixtures[$service];
+    $p['form']['phone']='0044 7700 900000';
+    $p['form']['senderPhone']='+86 138 0000 0000';
+    $result=$expect($p,true,$service.' international contacts');
+    if ($result['form']['phone'] !== '+447700900000' || $result['form']['senderPhone'] !== '+8613800000000')
+        throw new RuntimeException('International phone codes changed');
+    $p['form']['phone']='+123';
+    $expect($p,false,$service.' invalid phone');
+}
+$p=$fixtures['local'];
+$p['form']['senderPhone']='+8613800000000';
+$expect($p,false,'local sender requires Zambia number');
 foreach ([0,-1,1.5,100001,'2',null] as $invalid) {
     $p=$fixtures['local']; $p['cargoRows'][]=['name'=>'Another','quantity'=>$invalid];
     $expect($p,false,'invalid mixed row quantity');

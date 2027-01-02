@@ -44,7 +44,7 @@ final class PortalBookingInput
             else $form[$field] = $value;
         }
         $phone = self::phone($form['phone'] ?? null, $strict);
-        if (!$phone || ($strict && $service !== 'custom' && !str_starts_with($phone,'+260'))) {
+        if (!$phone || ($strict && $service === 'local' && !str_starts_with($phone,'+260'))) {
             $error('form.phone', 'Enter a valid receiver phone number.');
         } else $form['phone'] = $phone;
         $requiresSender = $strict && in_array($service,['local','intercity','custom'],true);
@@ -55,7 +55,7 @@ final class PortalBookingInput
         }
         if ($requiresSender || (isset($form['senderPhone']) && $form['senderPhone'] !== '')) {
             $senderPhone = self::phone($form['senderPhone'] ?? null,$strict);
-            if (!$senderPhone || ($strict && in_array($service,['local','intercity'],true) && !str_starts_with($senderPhone,'+260'))) {
+            if (!$senderPhone || ($strict && $service === 'local' && !str_starts_with($senderPhone,'+260'))) {
                 $error('form.senderPhone','Enter a valid sender phone number.');
             } else $form['senderPhone'] = $senderPhone;
         }
