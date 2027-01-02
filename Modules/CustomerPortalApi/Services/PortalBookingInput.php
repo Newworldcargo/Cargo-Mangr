@@ -43,7 +43,7 @@ final class PortalBookingInput
             if ($value === null || $value === '') $error('form.'.$field, 'Enter the '.$field.' details.');
             else $form[$field] = $value;
         }
-        $phone = self::phone($form['phone'] ?? null, $strict);
+        $phone = self::phone($form['phone'] ?? null, $strict, $service !== 'local');
         if (!$phone || ($strict && $service === 'local' && !str_starts_with($phone,'+260'))) {
             $error('form.phone', 'Enter a valid receiver phone number.');
         } else $form['phone'] = $phone;
@@ -54,7 +54,7 @@ final class PortalBookingInput
             else $form['sender'] = $sender;
         }
         if ($requiresSender || (isset($form['senderPhone']) && $form['senderPhone'] !== '')) {
-            $senderPhone = self::phone($form['senderPhone'] ?? null,$strict);
+            $senderPhone = self::phone($form['senderPhone'] ?? null, $strict, $service !== 'local');
             if (!$senderPhone || ($strict && $service === 'local' && !str_starts_with($senderPhone,'+260'))) {
                 $error('form.senderPhone','Enter a valid sender phone number.');
             } else $form['senderPhone'] = $senderPhone;
@@ -155,7 +155,7 @@ final class PortalBookingInput
         return mb_strlen($value) <= $max ? $value : null;
     }
 
-    private static function phone($value, bool $strict): ?string
+    private static function phone($value, bool $strict, bool $allowNational): ?string
     {
         if (!is_string($value)) return null;
         $value = trim($value);
@@ -165,6 +165,8 @@ final class PortalBookingInput
         elseif (str_starts_with($value,'00')) $number = substr($digits,2);
         elseif (preg_match('/^0[679][0-9]{8}$/D',$digits)) $number = '260'.substr($digits,1);
         elseif (preg_match('/^260[679][0-9]{8}$/D',$digits)) $number = $digits;
+        // Keep a national contact as entered when its country is unknown.
+        elseif ($allowNational && preg_match('/^(?!00)[0-9]{10}$/D', $digits)) return $digits;
         elseif (!$strict && preg_match('/^[679][0-9]{8}$/D',$digits)) $number = '260'.$digits;
         elseif (!$strict) $number = $digits;
         else return null;

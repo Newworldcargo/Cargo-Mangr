@@ -15,6 +15,21 @@ foreach ($fixtures as $service=>$payload) {
     $result=$expect($payload,true,$service.' exact mobile projection');
     if ($result['rows'] !== [['name'=>'Synthetic box','quantity'=>2,'weight'=>2.0,'amount'=>3.5]]) throw new RuntimeException('normalized cargo differs');
 }
+foreach (['import','intercity','custom'] as $service) {
+    $p = $fixtures[$service];
+    $p['form']['phone'] = '202 555 0123';
+    $p['form']['senderPhone'] = '(212) 555-0199';
+    $result = $expect($p, true, $service.' national contact numbers');
+    if ($result['form']['phone'] !== '2025550123' || $result['form']['senderPhone'] !== '2125550199')
+        throw new RuntimeException('Unexpected country code on national contact');
+    foreach (['0000000000','123456789','12345678901','2025550123x'] as $invalid) {
+        $p['form']['phone'] = $invalid;
+        $expect($p, false, $service.' invalid national phone');
+    }
+}
+$p = $fixtures['local'];
+$p['form']['phone'] = '2025550123';
+$expect($p, false, 'local recipient requires a Zambian mobile number');
 foreach (['import','intercity'] as $service) {
     $p=$fixtures[$service];
     $p['form']['phone']='0044 7700 900000';
