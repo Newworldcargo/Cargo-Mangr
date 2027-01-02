@@ -12,14 +12,14 @@ final class Workboard
     public function active(Operator $operator)
     {
         $g = $operator->grant;
-        $query = Dispatch::eligible(false)->join('mobile_assignments as a', 'a.active_shipment', '=', 'shipments.id')
+        $query = Dispatch::eligible(false,true)->join('mobile_assignments as a', 'a.active_shipment', '=', 'shipments.id')
             ->leftJoin('mobile_delivery_incidents as incident', 'incident.open_assignment', '=', 'a.id')
             ->join('shipment_dispatch_entries as queue', 'queue.id', '=', 'a.dispatch_id')
             ->join('clients as c', 'c.id', '=', 'a.client_id')
             ->whereColumn('queue.shipment_id', 'shipments.id')
             ->whereColumn('shipments.client_id', 'a.client_id')->whereColumn('c.user_id', 'a.customer_id')
             ->where('c.is_archived', 0)->whereColumn('shipments.revision', 'a.shipment_revision')
-            ->whereColumn('shipments.captain_id', 'a.driver_id')
+            ->where(fn ($q) => Dispatch::captainMatches($q,'shipments'))
             ->where('shipments.branch_id', $g->branch_id)->where('a.branch_id', $g->branch_id)
             ->where('a.'.$g->app.'_grant', $g->id)
             ->where(fn ($q) => $q->whereNull('a.expires_at')->orWhere('a.expires_at', '>', now()))
@@ -34,7 +34,7 @@ final class Workboard
             $query->where('shipments.captain_id', $g->profile_id)->where('a.state', '!=', 'agent_offer');
         }
         return $query->select('shipments.id', 'shipments.status_id', 'shipments.code', 'shipments.barcode',
-            'shipments.client_address', 'shipments.reciver_address', 'a.id as assignment', 'a.state', 'a.revision as version', 'a.position', 'a.expires_at',
+            'shipments.client_address', 'shipments.reciver_address', 'a.driver_id', 'a.driver_grant', 'a.id as assignment', 'a.state', 'a.revision as version', 'a.position', 'a.expires_at',
             'incident.status as incident_status', 'incident.id as incident_id', 'incident.review_by as incident_due')
             ->selectSub(DB::table('mobile_incident_ownership')->whereColumn('incident_id', 'incident.id')
                 ->latest('id')->limit(1)->select('owner_id'), 'incident_owner');
@@ -116,12 +116,13 @@ final class Workboard
 
     public function item(Operator $operator, Shipment $s, array $quotes = []): array
     {
-        $driver = $operator->grant->app === 'driver';
+        $driver = $operator->grant->app === 'driver' || (Dispatch::direct($s) && in_array($s->state,['in_transit','awaiting_customer'],true));
         $accepted = $s->state !== $operator->grant->app.'_offer';
         $deadline = $accepted && $s->incident_id ? Carbon::parse($s->incident_due) : null;
         $destination = $driver ? $s->reciver_address : $s->client_address;
         return [
             'id' => (int) $s->assignment, 'revision' => (int) $s->version, 'state' => $s->state,
+            ...(Dispatch::direct($s) ? ['deliveryMode'=>'direct_rider'] : []),
             'actions' => app()->environment('production') ? [] : Dispatch::actions($s, $operator->grant->app),
             'floatQuote' => $accepted ? null : ($quotes[$s->id] ?? null),
             'expiresAt' => $s->expires_at ? Carbon::parse($s->expires_at)->toIso8601String() : null,
@@ -135,7 +136,7 @@ final class Workboard
                 'kind' => $driver ? 'delivery' : 'collection', 'address' => $destination,
                 'navigationVerified' => false,
             ] : null,
-            'custodian' => Dispatch::custodian($s->state),
+            'custodian' => Dispatch::custodian($s->state,Dispatch::direct($s)),
             'incidentStatus' => $s->incident_status,
             'incidentReview' => $deadline ? [
                 'id' => (int) $s->incident_id,
@@ -143,9 +144,9 @@ final class Workboard
                 'overdue' => $deadline->lte(now()),
                 'claimed' => $s->incident_owner !== null,
             ] : null,
-            'reportableIssues' => $s->incident_status ? [] : Dispatch::issues($s->state, $operator->grant->app),
+            'reportableIssues' => $s->incident_status ? [] : Dispatch::issues($s->state, $operator->grant->app,Dispatch::direct($s)),
             'canTenderReturn' => $s->incident_status === 'return_authorized'
-                && Dispatch::custodian($s->state) === $operator->grant->app,
+                && Dispatch::custodian($s->state,Dispatch::direct($s)) === $operator->grant->app,
         ];
     }
 }

@@ -210,7 +210,7 @@ class DispatchController extends Controller
                     return back()->withErrors(['match'=>'No offer sent. Check the load, payment and team availability or dispatch manually.']);
                 }
                 return redirect()->route('shipments.dispatch.index',['mobile'=>$shipment->id])
-                    ->with('dispatch_message','Team selected. Waiting for the agent and driver to accept.');
+                    ->with('dispatch_message','Offer sent. Waiting for acceptance.');
             }
             if ($action === 'conversation') {
                 $input = $request->validate(['assignment' => 'required|integer|min:1'] + Conversation::rules(true));

@@ -118,12 +118,12 @@ final class Realtime
         $targets = [];
         foreach ($messages as $m) {
             $targets['agent'][$m->agent_grant] = null;
-            $targets['driver'][$m->driver_grant] = null;
+            if ($m->driver_grant) $targets['driver'][$m->driver_grant] = null;
             $targets['customer'][$m->customer_id] = $m->client_id;
         }
         foreach ($events as $e) {
             $targets['agent'][$e->agent_grant] = null;
-            if ($e->state !== 'agent_offer' && $e->revision > 1) $targets['driver'][$e->driver_grant] = null;
+            if ($e->driver_grant && $e->state !== 'agent_offer' && $e->revision > 1) $targets['driver'][$e->driver_grant] = null;
             if (in_array($e->state, ['in_transit','awaiting_customer','delivered'], true)
                 || str_starts_with($e->action, 'report_') || in_array($e->action, ['resume', 'receive_return'], true)) {
                 $targets['customer'][$e->customer_id] = $e->client_id;

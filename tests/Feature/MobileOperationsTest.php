@@ -388,13 +388,13 @@ class MobileOperationsTest extends TestCase
         }
     }
 
-    private function exerciseMatching(string $screen, string $store): void
+    private function exerciseMatching(string $screen, string $store, bool $direct): void
     {
         $s = $this->shipment->refresh();
         $body = ['mobile_action'=>'match','mass_g'=>4000,'revision'=>(int)$s->revision];
         $this->postJson($store,$body)->assertForbidden();
         config(['nwc_matching.enabled'=>true,'nwc_matching.automatic'=>true,'nwc_matching.mobile_checkins'=>true,
-            'nwc_matching.hubs'=>[$s->branch_id=>['lat'=>-15.387,'lon'=>28.31]]]);
+            'nwc_matching.hubs'=>[$s->branch_id=>['lat'=>-15.387,'lon'=>28.31] + ($direct ? ['rider_max_g'=>5000] : [])]]);
         $this->get($screen)->assertOk()->assertSee('Automatic search queued')->assertSee('Check truck availability');
         $preview = ['mobile_action'=>'truck_preview','scenario'=>'customer_customer']+$body;
         $this->postJson($store,['scenario'=>'customer_warehouse']+$preview)->assertUnprocessable();
@@ -420,7 +420,7 @@ class MobileOperationsTest extends TestCase
         $this->app->instance($class, new $class(true));
         $rows = $ranked = $keys = [];
         Http::swap(new \Illuminate\Http\Client\Factory);
-        Http::fake(function ($request) use (&$rows,&$ranked,&$keys,$real) {
+        Http::fake(function ($request) use (&$rows,&$ranked,&$keys,$real,$direct) {
             if (isset($request['channels'])) return Http::response(['result'=>['responses'=>array_fill(0,count($request['channels']),['result'=>[]])]]);
             $this->assertTrue($request->hasHeader('X-Tenant','nwc_rehearsal'));
             $this->assertContains($request->url(),['http://127.0.0.1:9087/v1/plans','http://127.0.0.1:9087/v1/resources/bulk']);
@@ -436,7 +436,7 @@ class MobileOperationsTest extends TestCase
                     if (!$real) return Http::response(['search_complete'=>true,'state'=>'ranked','candidates'=>[['id'=>'private-truck']]]);
                 } else {
                     $this->assertContains($data['mass_g'], [4000,6000]);
-                    $this->assertSame(str_starts_with($data['capability'],'agent_') ? -15.387 : -15.4162,$data['destination']['lat']);
+                    $this->assertSame(!$direct && str_starts_with($data['capability'],'agent_') ? -15.387 : -15.4162,$data['destination']['lat']);
                     $this->assertSame(str_starts_with($data['capability'],'agent_') ? -15.3665 : -15.387,$data['pickup']['lat']);
                     $keys[] = $request->header('Idempotency-Key')[0];
                     $candidates = $ranked[$data['capability']] ?? [$rows[$data['capability']]];
@@ -449,7 +449,7 @@ class MobileOperationsTest extends TestCase
                 ['allow_redirects'=>false,'proxy'=>'','timeout'=>3,'http_errors'=>false]));
         });
         try {
-            foreach (['agent','driver'] as $role) {
+            foreach ($direct ? ['agent'] : ['agent','driver'] as $role) {
                 $this->ready($role);
                 $grant = app(MobileAccess::class)->version($this->$role,$role);
                 $path = 'matching/check-in';
@@ -477,6 +477,22 @@ class MobileOperationsTest extends TestCase
 
             }
             $this->actingAs($this->admin);
+            if ($direct) {
+                $this->postJson($store,$body)->assertStatus(409);
+                config(["nwc_matching.fleet.$grant.direct"=>true]);
+                $matcher = app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class);
+                $this->assertFalse($matcher->unavailableNow(4000,'scooter',$s->branch_id));
+                $this->assertTrue($matcher->unavailableNow(5001,'scooter',$s->branch_id));
+                $this->assertTrue($matcher->unavailableNow(4000,'cargo_van',$s->branch_id));
+                $this->assertFalse($matcher::riderTrip($s,5001));
+                $queued = DB::table('mobile_match_requests')->where('active_shipment',$s->id)->sole();
+                (new \App\Jobs\MatchLocalShipment($queued->id))->handle(app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class));
+                $this->assertDatabaseHas('mobile_match_requests',['id'=>$queued->id,'state'=>'offered']);
+                $this->assertDatabaseHas('mobile_assignments',['active_shipment'=>$s->id,'agent_grant'=>$grant,
+                    'driver_grant'=>null,'driver_id'=>null]);
+                $this->assertNull($s->refresh()->captain_id);
+                return;
+            }
             if (!$real) {
                 $cache = \Illuminate\Support\Facades\Cache::getFacadeRoot();
                 $agentScope = 'agent_'.$s->branch_id;
@@ -593,11 +609,11 @@ class MobileOperationsTest extends TestCase
 
     public function bookingPricing(): array
     {
-        return ['percentage float decline'=>[false,false,false,true], 'manual override'=>[true,false,true,false,true], 'automatic team'=>[true,false,true], 'staff price'=>[false], 'signed local quote'=>[true], 'isolated live gateway'=>[false, true], 'missed callback'=>[true, true]];
+        return ['percentage float decline'=>[false,false,false,true], 'manual override'=>[true,false,true,false,true], 'direct rider'=>[true,false,true,false,false,true], 'automatic team'=>[true,false,true], 'staff price'=>[false], 'signed local quote'=>[true], 'isolated live gateway'=>[false, true], 'missed callback'=>[true, true]];
     }
 
     /** @dataProvider bookingPricing */
-    public function test_native_booking_enters_staff_review_and_dispatch_before_mobile_confirmation(bool $priced, bool $live = false, bool $auto = false, bool $percentageDecline = false, bool $manual = false): void
+    public function test_native_booking_enters_staff_review_and_dispatch_before_mobile_confirmation(bool $priced, bool $live = false, bool $auto = false, bool $percentageDecline = false, bool $manual = false, bool $direct = false): void
     {
         if ($auto) $this->action('agent','decline',1)->assertOk();
         if ($priced) {
@@ -679,7 +695,7 @@ class MobileOperationsTest extends TestCase
                     attempts INTEGER, reserved_at INTEGER, available_at INTEGER, created_at INTEGER)');
             }
             config(['nwc_matching.enabled'=>true,'nwc_matching.automatic'=>true,
-                'nwc_matching.hubs'=>[$this->shipment->branch_id=>['lat'=>-15.387,'lon'=>28.31]]]);
+                'nwc_matching.hubs'=>[$this->shipment->branch_id=>['lat'=>-15.387,'lon'=>28.31] + ($direct ? ['rider_max_g'=>5000] : [])]]);
             $hubs = config('nwc_matching.hubs');
             $branch = $this->shipment->branch_id;
             config(['nwc_matching.hubs'=>[$branch=>['lat'=>0,'lon'=>0]]]);
@@ -821,7 +837,7 @@ class MobileOperationsTest extends TestCase
         $draftQuery->update(['status'=>'submitted']);
         $this->assertTrue($clearance());
         if ($auto) {
-            $this->exerciseMatching($screen,$store);
+            $this->exerciseMatching($screen,$store,$direct);
         } else {
             $this->get($screen)->assertOk()->assertSee('Send mobile offer');
             $this->post($store,$offer)->assertSessionHasNoErrors()->assertRedirect($screen);
@@ -867,6 +883,11 @@ class MobileOperationsTest extends TestCase
             $manifest = $this->send($role, 'GET', 'assignments?page=1')->assertOk()->json('data');
             $item = collect($manifest['items'])->firstWhere('id', $this->id);
             $this->assertContains($action, $item['actions']);
+            if (($item['deliveryMode'] ?? '') === 'direct_rider' && $action === 'present') {
+                $this->assertSame('agent',$item['custodian']);
+                $this->assertSame('delivery',$item['stop']['kind']);
+                $this->assertContains('delivery_failed',$item['reportableIssues']);
+            }
             $body = ['action' => $action, 'revision' => count($trace['steps']) + 1];
             if ($action === 'accept') {
                 $body['float'] = array_intersect_key($item['floatQuote'], ['termsId' => true, 'feeMinor' => true]);
@@ -901,33 +922,44 @@ class MobileOperationsTest extends TestCase
         };
         $estimate = $step('agent', 'accept');
         $this->send('agent','GET','wallet')->assertJsonPath('data.reservedMinor',500);
-        $step('driver', 'accept');
+        $courier = $direct ? 'agent' : 'driver';
+        $revision = $direct ? 3 : 6;
+        if ($direct) {
+            $this->action('driver','accept',2)->assertNotFound();
+        } else {
+            $step('driver', 'accept');
+        }
         $step('agent', 'collect');
-        $step('agent', 'release');
-        $step('driver', 'receive');
+        if (!$direct) {
+            $step('agent', 'release');
+            $step('driver', 'receive');
+        } else {
+            $this->action('agent','release',3)->assertStatus(409);
+        }
         // Allow travel between pickup and delivery. The simulated devices share
         // one IP and exercise both rejected and successful scans at every stop.
         $this->travel(61)->seconds();
         $this->configureRealtime();
-        $this->send('driver','POST','current-stop/start',['assignmentId'=>$this->id,'revision'=>6])->assertOk();
+        $this->send($courier,'POST','current-stop/start',['assignmentId'=>$this->id,'revision'=>$revision])->assertOk()
+            ->assertJsonPath('data.currentStop.kind','delivery');
         $path = "assignments/$this->id/location";
         $requestId = $this->send('customer','POST',"$path/request")->assertOk()->json('data.requestId');
-        $this->send('driver','POST',"$path/reply",compact('requestId')+['decision'=>'share','consent'=>true,
+        $this->send($courier,'POST',"$path/reply",compact('requestId')+['decision'=>'share','consent'=>true,
             'latitude'=>-15.4162,'longitude'=>28.3074,'capturedAt'=>now()->timestamp,'accuracyMeters'=>12,'foreground'=>true])->assertOk();
         $this->send('customer','POST',"$path/read",['envelope'=>$this->published[1]['data']['envelope']])->assertOk()->assertJsonPath('data.longitude',28.307);
-        $step('driver', 'present');
-        $trace['awaiting'] = $this->send('driver','GET','assignments?page=1')->assertOk()->json('data');
+        $step($courier, 'present');
+        $trace['awaiting'] = $this->send($courier,'GET','assignments?page=1')->assertOk()->json('data');
         $this->assertDatabaseCount('operator_entries', 1);
         $trace['dashboard'] = $this->send('customer', 'GET', 'dashboard')->assertOk()->json('data');
         $confirmPath = "assignments/$this->id/confirm";
-        $this->send('customer', 'POST', $confirmPath, ['received'=>false,'revision'=>7])->assertUnprocessable();
-        $this->send('customer', 'POST', $confirmPath, ['received'=>true,'revision'=>6])->assertStatus(409);
-        $this->assertDatabaseHas('mobile_assignments', ['id'=>$this->id,'state'=>'awaiting_customer','revision'=>7]);
+        $this->send('customer', 'POST', $confirmPath, ['received'=>false,'revision'=>$revision+1])->assertUnprocessable();
+        $this->send('customer', 'POST', $confirmPath, ['received'=>true,'revision'=>$revision])->assertStatus(409);
+        $this->assertDatabaseHas('mobile_assignments', ['id'=>$this->id,'state'=>'awaiting_customer','revision'=>$revision+1]);
         $this->assertDatabaseCount('operator_entries', 1);
-        $trace['confirm'] = ['received' => true, 'revision' => 7];
+        $trace['confirm'] = ['received' => true, 'revision' => $revision+1];
         DB::table('shipment_payment_receipts')->where('shipment_id',$this->shipment->id)->update(['refunded'=>true]);
         $this->send('customer', 'POST', $confirmPath, $trace['confirm'])->assertStatus(409);
-        $this->assertDatabaseHas('mobile_assignments', ['id'=>$this->id,'state'=>'awaiting_customer','revision'=>7]);
+        $this->assertDatabaseHas('mobile_assignments', ['id'=>$this->id,'state'=>'awaiting_customer','revision'=>$revision+1]);
         $this->assertDatabaseCount('operator_entries', 1);
         DB::table('shipment_payment_receipts')->where('shipment_id',$this->shipment->id)->update(['refunded'=>false]);
         for ($i = 0; $i < 2; $i++) {
@@ -937,7 +969,7 @@ class MobileOperationsTest extends TestCase
         $this->assertSame($trace['receipts'][0]['receipt'], $trace['receipts'][1]['receipt']);
         $this->assertSame(1, DB::table('mobile_dispatch_events')->where('assignment_id',$this->id)
             ->where('action','confirm')->count());
-        $trace['confirmation'] = $this->send('customer', 'GET', "assignments/$this->id/confirmation?revision=7")
+        $trace['confirmation'] = $this->send('customer', 'GET', "assignments/$this->id/confirmation?revision=".($revision+1))
             ->assertOk()->assertExactJson(['data'=>$trace['receipts'][0] + ['shipmentId'=>$this->shipment->id]])->json('data');
         $trace['profileId'] = $this->getJson('/api/v1/profile')->assertOk()->json('data.id');
         $trace['completedDashboard'] = $this->send('customer', 'GET', 'dashboard')
@@ -950,12 +982,12 @@ class MobileOperationsTest extends TestCase
         $trace['notices'] = $this->getJson('/api/v1/notifications')->assertOk()->assertJsonCount(2, 'data')->json('data');
         $trace['read'] = $this->patchJson('/api/v1/notifications/'.$trace['notices'][0]['id'].'/read')->assertOk()->json('data');
         $this->postJson('/api/v1/notifications/read-all')->assertNoContent();
-        if (!$live && ($file = getenv('NWC_MOBILE_FIXTURES'))) {
+        if (!$direct && !$live && ($file = getenv('NWC_MOBILE_FIXTURES'))) {
             file_put_contents($file.($priced ? '.signed' : '.manual'), json_encode($trace, JSON_THROW_ON_ERROR));
         }
         $this->send('customer','POST',"$path/request")->assertNotFound();
         $this->getJson('/api/v1/shipments/'.$this->shipment->id)->assertOk()->assertJsonPath('data.status','delivered');
-        $this->send('driver','GET','wallet')->assertJsonPath('data.pendingCommissionMinor',250);
+        $this->send('driver','GET','wallet')->assertJsonPath('data.pendingCommissionMinor',$direct ? 0 : 250);
         $this->send('agent','GET','wallet')->assertJsonPath('data.reservedMinor',0)->assertJsonPath('data.availableMinor',500)
             ->assertJsonPath('data.pendingCommissionMinor',$estimate['commissionMinor']);
         $this->assertDatabaseCount('shipment_payment_receipts', 1);
@@ -972,20 +1004,20 @@ class MobileOperationsTest extends TestCase
         $this->assertSame(0, $agentLedger['rows']['delivery']['mismatched']);
         $this->assertSame($estimate['commissionMinor'], $agentLedger['rows']['commission_pending']['expected']);
         $this->assertSame(0, $agentLedger['issues']);
-        $this->assertSame(250, $driverLedger['commission']);
+        $this->assertSame($direct ? 0 : 250, $driverLedger['commission']);
         $overview = app(\Modules\Reports\Services\FinancialOverview::class)->report(now()->subDay(), now());
         $gross = (int) round($price * 100);
         $this->assertSame(intdiv($gross * 1000 + 5000, 10000), $estimate['commissionMinor']);
         $this->assertSame($gross, $overview['currencies']['ZMW']['services']['local']['net']);
         $this->assertSame(1000, $overview['operators']['agent']['purchase']);
         $this->assertSame(500, $overview['fees']);
-        $this->assertSame(250 + $estimate['commissionMinor'], $overview['commissions']);
+        $this->assertSame(($direct ? 0 : 250) + $estimate['commissionMinor'], $overview['commissions']);
         $this->assertSame($gross + 500 - $overview['commissions'], $overview['contribution']);
         $this->assertSame(0, $overview['missingReceipts']);
         $this->assertSame(0, $driverLedger['issues']);
-        $this->assertDatabaseCount('operator_work_terms', 2);
-        $this->assertDatabaseCount('operator_entries', 4); // One funding, one fee, two pending commissions.
-        $this->assertSame(2, DB::table('operator_entries')->where('kind', 'commission_pending')->count());
+        $this->assertDatabaseCount('operator_work_terms', $direct ? 1 : 2);
+        $this->assertDatabaseCount('operator_entries', $direct ? 3 : 4);
+        $this->assertSame($direct ? 1 : 2, DB::table('operator_entries')->where('kind', 'commission_pending')->count());
         $this->actingAs($this->admin)->get($screen)->assertOk()->assertSee('Delivered')->assertSee('Accepted terms')->assertDontSee('Send mobile offer');
     }
 

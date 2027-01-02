@@ -15,9 +15,16 @@ final class ServiceStop
     {
     }
 
-    private static function state(string $role): string
+    private function selectable(Operator $operator)
     {
-        return $role === 'agent' ? 'assigned' : 'in_transit';
+        return $this->board->active($operator)->where(function ($q) use ($operator) {
+            if ($operator->grant->app === 'driver') {
+                $q->where('a.state','in_transit');
+            } else {
+                $q->where('a.state','assigned')->orWhere(fn ($r) => $r->where('a.state','in_transit')
+                    ->whereNull('a.driver_grant')->whereNull('a.driver_id'));
+            }
+        });
     }
 
     private function selected(Operator $operator): ?object
@@ -35,10 +42,12 @@ final class ServiceStop
         $device = DB::table('staging_mobile_grants')->where('device_hash', $stop->device_hash)
             ->where('user_id', $stop->user_id)->where('role', $stop->role)->where('access_version', $stop->grant_id)
             ->where('password_binding', hash('sha256', $operator->user->password))->exists();
-        if (!$device || !$this->board->active($owner)->where('a.id', $stop->assignment_id)
-            ->where('a.state', self::state($stop->role))->where('a.revision', $stop->revision)
-            ->where('a.position', $stop->position)->exists()) return null;
-
+        if (!$device) return null;
+        $job = $this->selectable($owner)->where('a.id', $stop->assignment_id)
+            ->where('a.revision', $stop->revision)
+            ->where('a.position', $stop->position)->first();
+        if (!$job) return null;
+        $stop->kind = $job->state === 'assigned' ? 'collection' : 'delivery';
         return $stop;
     }
 
@@ -58,10 +67,10 @@ final class ServiceStop
 
         $selection = [
             'sessionId' => $stop->session_id, 'assignmentId' => (int) $stop->assignment_id,
-            'revision' => (int) $stop->revision, 'kind' => $stop->role === 'agent' ? 'collection' : 'delivery',
+            'revision' => (int) $stop->revision, 'kind' => $stop->kind,
             'expiresAt' => Carbon::parse($stop->expires_at)->timestamp,
         ];
-        if ($stop->role === 'driver' && $operator->grant->app === 'driver') {
+        if ($stop->kind === 'delivery' && $operator->grant->app === $stop->role) {
             $pin = $this->bookingPin($operator, $stop);
             if ($pin) $selection['bookingPin'] = $pin;
         }
@@ -100,7 +109,7 @@ final class ServiceStop
     {
         $role = $operator->grant->app;
         $job = $this->board->active($operator)->where('a.id', $assignment)->lockForUpdate()->firstOrFail();
-        abort_unless(!$job->incident_status && $job->state === self::state($role) && $job->version == $revision, 409);
+        abort_unless(!$job->incident_status && ($job->state === ($role === 'agent' ? 'assigned' : 'in_transit') || (Dispatch::direct($job) && $job->state === 'in_transit')) && $job->version == $revision, 409);
         $current = $this->status($operator);
         abort_if($current['busy'], 409, 'Finish the existing stop on the original device.');
         if ($current['currentStop']) {

@@ -22,14 +22,40 @@ final class DeliveryMatching
             && is_array($hub) && app(BookingServiceArea::class)->contains('local', $hub['lat'] ?? null, $hub['lon'] ?? null);
     }
 
-    // A live pair is necessary, but only dispatch can confirm a match for a route.
+    // A branch must explicitly opt in. Never infer custody from vehicle artwork.
+    public static function direct(int $branch, int $grams): bool
+    {
+        $limit = config('nwc_matching.hubs')[$branch]['rider_max_g'] ?? null;
+        return self::enabled($branch) && is_int($limit) && $grams > 0 && $grams <= $limit;
+    }
+
+    public static function riderTrip(Shipment $shipment, int $grams): bool
+    {
+        if (!self::direct($shipment->branch_id,$grams)) return false;
+        $booking = LocalDeliveryBill::booking($shipment);
+        if (!$booking) return false;
+        $draft = LocalDeliveryBill::portalDraft($shipment,$booking);
+        if (!$draft) return false;
+        $quote = $draft->quote_id ? PortalQuote::find($draft->quote_id) : null;
+        if ($draft->quote_id && !$quote) return false;
+        // An explicitly requested van cannot be replaced with a scooter.
+        foreach ([$quote?->snapshot['request']['vehicleType'] ?? null,
+                  $booking->payload['pricing']['request']['vehicleType'] ?? null,
+                  $booking->payload['form']['vehicleType'] ?? null] as $type) {
+            if ($type !== null && $type !== 'scooter') return false;
+        }
+        return true;
+    }
+
+    // Only dispatch can confirm a match for a route.
     // Do not expose identities, positions or fleet counts in a customer quote.
-    public function unavailableNow(): bool
+    public function unavailableNow(int $grams = 1, ?string $vehicle = null, ?int $branch = null): bool
     {
         $fleet = config('nwc_matching.fleet', []);
         $hubs = config('nwc_matching.hubs', []);
         if (!$fleet || !$hubs || !is_array($fleet) || !is_array($hubs)) return false;
         $branches = array_filter(array_keys($hubs), fn ($id) => is_int($id) && self::enabled($id));
+        if ($branch) $branches = array_intersect($branches,[$branch]);
         if (!$branches) return false;
 
         $online = DB::table('mobile_availability as a')
@@ -43,8 +69,12 @@ final class DeliveryMatching
         $roles = [];
         foreach ($online as $grant) {
             if (!isset($fleet[$grant->id])) continue;
-            $fix = $this->observation($this->opaque('grant:'.$grant->id), $grant->app.'_'.$grant->branch_id, 1);
+            $fix = $this->observation($this->opaque('grant:'.$grant->id), $grant->app.'_'.$grant->branch_id, $grams);
             if (!$fix || $fix['revision'] != $grant->revision) continue;
+            if (self::direct($grant->branch_id,$grams) && in_array($vehicle,[null,'scooter'],true)) {
+                if ($grant->app === 'agent' && ($fleet[$grant->id]['direct'] ?? false) === true) return false;
+                continue;
+            }
             $roles[$grant->branch_id][$grant->app] = true;
             if (count($roles[$grant->branch_id]) === 2) return false;
         }
@@ -230,6 +260,7 @@ final class DeliveryMatching
     {
         abort_unless(self::enabled($s->branch_id),403);
         [$from,$to] = $this->bookingPins($actor,$s,$revision,$grams);
+        if (self::riderTrip($s,$grams)) return [$from,$to];
         return [$from,$this->point(config('nwc_matching.hubs')[$s->branch_id]),$to];
     }
 
@@ -285,9 +316,9 @@ final class DeliveryMatching
 
     /** Collect the bounded ranked snapshot and all configured aliases of its vehicles,
      * before opening the transaction. No network traffic or GPS under identity locks. */
-    private function selectionSnapshot(array $ids, int $branch, int $grams): array
+    private function selectionSnapshot(array $ids, int $branch, int $grams, bool $direct = false): array
     {
-        $rows = ['agent'=>[], 'driver'=>[]];
+        $rows = $direct ? ['agent'=>[]] : ['agent'=>[], 'driver'=>[]];
         $users = $vehicles = [];
         foreach ($rows as $role => $_) {
             $ranked = array_values(array_unique($ids[$role]));
@@ -300,7 +331,7 @@ final class DeliveryMatching
                 $vehicles[$row['vehicle']] = [];
             }
         }
-        if (!$rows['agent'] || !$rows['driver']) throw new TeamUnavailable;
+        if (!$rows['agent'] || (isset($rows['driver']) && !$rows['driver'])) throw new TeamUnavailable;
         foreach (config('nwc_matching.fleet',[]) as $grant => $equipment) {
             if (!is_array($equipment) || !is_string($equipment['vehicle'] ?? null)) continue;
             $vehicle = $this->opaque('vehicle:'.$equipment['vehicle']);
@@ -358,12 +389,19 @@ final class DeliveryMatching
         $eligible = ['agent'=>[], 'driver'=>[]];
         foreach ($rows as $role=>$ranked) {
             foreach ($ranked as $id=>$row) {
+                if (!isset($rows['driver']) && (config('nwc_matching.fleet')[$row['grant']]['direct'] ?? false) !== true) continue;
                 $candidate = $this->eligibleCandidate($id,$row,$role.'_'.$branch,$grams,$shipment->id,
                     $customer === null ? null : (int) $customer,$vehicles[$row['vehicle']]);
                 if ($candidate) $eligible[$role][] = $candidate;
             }
         }
         $fresh = fn ($row) => $row['until'] > time();
+        if (!isset($rows['driver'])) {
+            foreach ($eligible['agent'] as $agent) {
+                if ($fresh($agent)) return [$agent, null];
+            }
+            throw new TeamUnavailable;
+        }
         $team = MatchingTeam::firstCompatible(array_filter($eligible['agent'],$fresh),array_filter($eligible['driver'],$fresh));
         if (!$team) throw new TeamUnavailable;
         return $team;
@@ -436,7 +474,8 @@ final class DeliveryMatching
             $engine = app(CollectionPlanner::class);
             // A new read-only round must not replay a prior no-match or stale ranking.
             $round = bin2hex(random_bytes(16));
-            foreach (['agent','driver'] as $i=>$role) {
+            $roles = count($points) === 2 ? ['agent'] : ['agent','driver'];
+            foreach ($roles as $i=>$role) {
                 $scope = $role.'_'.$branch;
                 $ids[$role] = $engine->delivery($scope,$this->opaque("$shipment->id:$revision:$scope:$round"),
                     $points[$i],$points[$i+1],$grams);
@@ -445,8 +484,8 @@ final class DeliveryMatching
         } catch (\RuntimeException $error) {
             abort(503,'Matching unavailable. Refresh Dispatch or select a team manually.');
         }
-        if (empty($ids['driver'])) throw new TeamUnavailable;
-        [$rows,$users,$vehicles] = $this->selectionSnapshot($ids,$branch,$grams);
+        if (empty($ids[$roles[array_key_last($roles)]])) throw new TeamUnavailable;
+        [$rows,$users,$vehicles] = $this->selectionSnapshot($ids,$branch,$grams,count($points) === 2);
         return DB::transaction(function () use ($actor,$shipment,$revision,$grams,$branch,$points,$rows,$users,$vehicles,$approval) {
             $s = Shipment::lockForUpdate()->findOrFail($shipment->id);
             // Acquire identities in stable order before the first ordinary read in
@@ -460,14 +499,14 @@ final class DeliveryMatching
                 $this->checkApproval($request,$actor,$s);
             }
             [$agent,$driver] = $this->selectTeam($rows,$vehicles,$branch,$grams,$s);
-            app(ShipmentDispatchService::class)->send($actor,$s->id,$driver['profile']);
-            if (min($agent['until'],$driver['until']) <= time()) throw new TeamUnavailable;
-            $job = app(Dispatch::class)->offer($s->id,$agent['user'],$driver['user'],1,15,$actor,(int)$s->refresh()->revision,0);
-            if (min($agent['until'],$driver['until']) <= time()) throw new TeamUnavailable;
+            if ($driver) app(ShipmentDispatchService::class)->send($actor,$s->id,$driver['profile']);
+            if (min($agent['until'],$driver['until'] ?? PHP_INT_MAX) <= time()) throw new TeamUnavailable;
+            $job = app(Dispatch::class)->offer($s->id,$agent['user'],$driver['user'] ?? null,1,15,$actor,(int)$s->refresh()->revision,0,$driver ? null : $grams);
+            if (min($agent['until'],$driver['until'] ?? PHP_INT_MAX) <= time()) throw new TeamUnavailable;
             app(\App\Services\AuditLogService::class)->createLog('shipment_team_match',$s,null,[],[
                 'profile'=>'dispatch.delivery','assignment_id'=>$job,'mass_g'=>$grams,
-                'agent_grant'=>$agent['grant'],'driver_grant'=>$driver['grant'],
-            ],'Local team selected for a mobile offer.');
+                'agent_grant'=>$agent['grant'],'driver_grant'=>$driver['grant'] ?? null,
+            ],$driver ? 'Local team selected for a mobile offer.' : 'Direct local rider selected.');
             DB::table('mobile_match_requests')->where('active_shipment',$s->id)
                 ->update(['active_shipment'=>null,'state'=>$approval ? 'offered' : 'superseded','assignment_id'=>$job,'updated_at'=>now()]);
             return $job;

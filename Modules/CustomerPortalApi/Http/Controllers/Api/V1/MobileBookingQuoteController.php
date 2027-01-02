@@ -203,7 +203,9 @@ class MobileBookingQuoteController extends PortalController
         $unavailable = false;
         if ($input['service'] === 'local' && ($input['schedule'] ?? 'as_soon_as_possible') === 'as_soon_as_possible') {
             try {
-                $unavailable = app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class)->unavailableNow();
+                $unavailable = app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class)->unavailableNow(
+                    max(1,(int) ceil(1000 * (float) ($input['cargo']['totalWeight'] ?? 0))),
+                    $input['vehicleType'] ?? null, (int) ($input['pickup']['branchId'] ?? 0));
             } catch (\Throwable $error) {
                 // A missing availability signal must not take down pricing.
                 report($error);

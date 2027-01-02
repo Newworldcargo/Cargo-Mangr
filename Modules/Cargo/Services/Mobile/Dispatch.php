@@ -28,14 +28,40 @@ final class Dispatch
         'awaiting_customer' => ['customer', ['confirm' => 'delivered']],
     ];
 
+    public static function direct(object $job): bool
+    {
+        $fields = $job instanceof Shipment ? $job->getAttributes() : (array) $job;
+        return array_key_exists('driver_grant', $fields) && $fields['driver_grant'] === null
+            && array_key_exists('driver_id', $fields) && $fields['driver_id'] === null;
+    }
+
+    private static function steps(object $job): array
+    {
+        if (!self::direct($job)) return self::STEPS[$job->state] ?? [null, []];
+        return match ($job->state) {
+            'agent_offer' => ['agent', ['accept'=>'assigned', 'decline'=>'declined']],
+            'assigned' => ['agent', ['collect'=>'in_transit']],
+            'in_transit' => ['agent', ['present'=>'awaiting_customer']],
+            'awaiting_customer' => self::STEPS['awaiting_customer'],
+            default => [null, []],
+        };
+    }
+
+    public static function captainMatches($query, string $table): void
+    {
+        $query->whereColumn('a.driver_id', "$table.captain_id")
+            ->orWhere(fn ($q) => $q->whereNull('a.driver_id')->whereNull('a.driver_grant')
+                ->whereNull("$table.captain_id")->where("$table.booking_source",'online_booking'));
+    }
+
     public static function actions(object $job, string $role): array
     {
         if (isset($job->incident_status)) return [];
-        [$actor, $steps] = self::STEPS[$job->state] ?? [null, []];
+        [$actor, $steps] = self::steps($job);
         return $actor === $role ? array_keys($steps) : [];
     }
 
-    public static function eligible(bool $requireCollection = true)
+    public static function eligible(bool $requireCollection = true, bool $allowDirect = false)
     {
         // Mission and consignment transitions have their own accounting and status rules.
         return Shipment::query()->whereNull('mission_id')
@@ -46,19 +72,23 @@ final class Dispatch
                     ->whereExists(fn ($b) => $b->selectRaw('1')->from('online_booking_requests as ob')
                         ->whereColumn('ob.shipment_id','shipments.id')->where('ob.service','local')
                         ->whereColumn('ob.quoted_amount','shipments.amount_to_be_collected')))))
-            ->whereNotNull('shipments.client_id')->whereNotNull('captain_id');
+            ->whereNotNull('shipments.client_id')->when(!$allowDirect, fn ($q) => $q->whereNotNull('captain_id'));
     }
 
-    public function offer(int $shipment, int $agent, int $driver, int $position, int $minutes, ?User $actor = null, ?int $revision = null, ?int $lastJob = null): int
+    public function offer(int $shipment, int $agent, ?int $driver, int $position, int $minutes, ?User $actor = null, ?int $revision = null, ?int $lastJob = null, ?int $directGrams = null): int
     {
         abort_unless(StagingDeviceGrant::enabled(), 404);
         abort_if($agent === $driver || $minutes < 1 || $minutes > 1440 || $position < 1, 422);
-        return DB::transaction(function () use ($shipment, $agent, $driver, $position, $minutes, $actor, $revision, $lastJob) {
+        return DB::transaction(function () use ($shipment, $agent, $driver, $position, $minutes, $actor, $revision, $lastJob, $directGrams) {
             $a = Operator::current($agent, 'agent');
-            $d = Operator::current($driver, 'driver');
-            $s = self::eligible()->whereKey($shipment)->where('branch_id', $a->grant->branch_id)
-                ->where('captain_id', $d->grant->profile_id)->lockForUpdate()->firstOrFail();
-            abort_unless($a->grant->branch_id == $d->grant->branch_id
+            $d = $driver === null ? null : Operator::current($driver, 'driver');
+            $s = self::eligible(true, !$d)->whereKey($shipment)->where('branch_id', $a->grant->branch_id)
+                ->where('captain_id', $d?->grant->profile_id)->lockForUpdate()->firstOrFail();
+            if (!$d) {
+                abort_unless($actor && $lastJob === 0 && $directGrams && DeliveryMatching::riderTrip($s,$directGrams)
+                    && (MatchingConsent::equipment($a)['direct'] ?? false) === true,409);
+            }
+            abort_unless((!$d || $a->grant->branch_id == $d->grant->branch_id)
                 && app(ShipmentDispatchService::class)->eligible($s)
                 && (int) $s->status_id !== Shipment::RECIVED_STATUS && !in_array(strtolower(trim((string) $s->reciver_address)), ['', 'not provided', '-'], true)
                 && preg_match('~^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$~D', (string) $s->code), 409);
@@ -84,12 +114,12 @@ final class Dispatch
                 $this->record($prior, 'dispatch', null, 'expire', 'expired');
             }
             (new OperatorWallet($a))->checkOffer($shipment);
-            (new OperatorWallet($d))->checkOffer($shipment);
+            if ($d) (new OperatorWallet($d))->checkOffer($shipment);
             $id = DB::table('mobile_assignments')->insertGetId([
                 'shipment_id' => $shipment, 'active_shipment' => $shipment, 'dispatch_id' => $dispatch->id,
                 'branch_id' => $s->branch_id, 'driver_id' => $s->captain_id, 'client_id' => $s->client_id,
                 'customer_id' => $customer, 'shipment_revision' => (int) $s->revision,
-                'agent_grant' => $a->grant->id, 'driver_grant' => $d->grant->id,
+                'agent_grant' => $a->grant->id, 'driver_grant' => $d?->grant->id,
                 'position' => $position, 'state' => 'agent_offer', 'revision' => 0,
                 'created_at' => now(), 'updated_at' => now(),
             ]);
@@ -107,14 +137,14 @@ final class Dispatch
     /** Recheck the live dispatch and both authorizations before a custody change. */
     private function lockShipment(object $job, bool $requireTeam = true): Shipment
     {
-        foreach ($requireTeam ? ['agent', 'driver'] : [] as $role) {
+        foreach ($requireTeam ? (self::direct($job) ? ['agent'] : ['agent', 'driver']) : [] as $role) {
             $id = $job->{$role.'_grant'};
             $event = DB::table('mobile_access_events')->find($id);
             abort_unless($event && Operator::current($event->user_id, $role)->grant->id == $id, 409);
         }
         // Pending custody remains reviewable even when billing eligibility
         // changes. All forward actions independently require clearance.
-        $s = self::eligible(false)->whereKey($job->shipment_id)->where('branch_id', $job->branch_id)
+        $s = self::eligible(false,self::direct($job))->whereKey($job->shipment_id)->where('branch_id', $job->branch_id)
             ->where('captain_id', $job->driver_id)->where('client_id', $job->client_id)
             ->where('revision', $job->shipment_revision)->lockForUpdate()->first();
         abort_unless($s && app(ShipmentDispatchService::class)->eligible($s)
@@ -159,7 +189,7 @@ final class Dispatch
             abort_unless(LocalDeliveryBill::cleared($s),409,'Dispatch must verify payment before continuing this delivery.');
         }
         if ($action === 'accept') {
-            if ($role === 'agent') {
+            if ($role === 'agent' && !self::direct($job)) {
                 $driver = DB::table('mobile_access_events')->find($job->driver_grant);
                 (new OperatorWallet(Operator::current($driver->user_id, 'driver')))->checkOffer($job->shipment_id);
             }
@@ -186,8 +216,8 @@ final class Dispatch
             }
             OperatorWallet::delivered($job->id);
         }
-        $next = self::STEPS[$job->state][1][$action];
-        if ($action === 'receive' || $action === 'confirm') {
+        $next = self::steps($job)[1][$action];
+        if ($next === 'in_transit' || $action === 'confirm') {
             $delivered = $action === 'confirm';
             $status = $delivered ? Shipment::DELIVERED_STATUS : Shipment::RECIVED_STATUS;
             $clientStatus = $delivered ? Shipment::CLIENT_STATUS_DELIVERED : Shipment::CLIENT_STATUS_OUT_FOR_DELIVERY;

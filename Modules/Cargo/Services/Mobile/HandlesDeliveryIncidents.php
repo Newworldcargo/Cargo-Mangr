@@ -11,8 +11,9 @@ use Modules\Users\Services\ImpersonationService;
 
 trait HandlesDeliveryIncidents
 {
-    public static function issues(string $state, string $role): array
+    public static function issues(string $state, string $role, bool $direct = false): array
     {
+        if ($direct && $role === 'agent' && in_array($state,['in_transit','awaiting_customer'],true)) $role = 'driver';
         $parcel = ['missing', 'damaged', 'return_to_branch'];
         return match ("$state:$role") {
             'assigned:agent' => ['pickup_failed', 'reassignment'],
@@ -25,11 +26,11 @@ trait HandlesDeliveryIncidents
         };
     }
 
-    public static function custodian(string $state): ?string
+    public static function custodian(string $state, bool $direct = false): ?string
     {
         return match ($state) {
             'collected', 'handover' => 'agent',
-            'in_transit', 'awaiting_customer' => 'driver',
+            'in_transit', 'awaiting_customer' => $direct ? 'agent' : 'driver',
             default => null,
         };
     }
@@ -61,13 +62,13 @@ trait HandlesDeliveryIncidents
             DB::table('mobile_delivery_incidents')->where('id', $open->id)
                 ->update(['status' => 'tendered', 'updated_at' => now()]);
         } else {
-            abort_if($open || !in_array($input['issue'], self::issues($job->state, $role), true), 409);
+            abort_if($open || !in_array($input['issue'], self::issues($job->state, $role,self::direct($job)), true), 409);
         }
         $event = $this->record($job, $role, $user, $action, $job->state);
         if (!$tender) {
             DB::table('mobile_delivery_incidents')->insert([
                 'assignment_id' => $id, 'open_assignment' => $id, 'issue' => $input['issue'],
-                'custodian' => self::custodian($job->state), 'report_event' => $event->id,
+                'custodian' => self::custodian($job->state,self::direct($job)), 'report_event' => $event->id,
                 'status' => 'review', 'review_by' => now()->addMinutes(config('mobile_operations.incident_minutes', 30)),
                 'created_at' => now(), 'updated_at' => now(),
             ]);
@@ -159,7 +160,7 @@ trait HandlesDeliveryIncidents
                 $event = $this->record($job, 'dispatch', $actor->id, 'report_staff_review', $job->state, null, ['evidence_note'=>$note]);
                 DB::table('mobile_delivery_incidents')->insert([
                     'assignment_id'=>$job->id,'open_assignment'=>$job->id,'issue'=>'custody_unverified',
-                    'custodian'=>self::custodian($job->state),'report_event'=>$event->id,'status'=>'review',
+                    'custodian'=>self::custodian($job->state,self::direct($job)),'report_event'=>$event->id,'status'=>'review',
                     'decision_note'=>$note,'review_by'=>now()->addMinutes(config('mobile_operations.incident_minutes',30)),
                     'created_at'=>now(),'updated_at'=>now(),
                 ]);

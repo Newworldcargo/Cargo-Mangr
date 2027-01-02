@@ -12,7 +12,7 @@
         </div>
         <div class="row">
             <div class="col-sm-4 mb-2"><small class="text-muted d-block">Branch</small>{{ $item->branch?->name }}</div>
-            <div class="col-sm-4 mb-2"><small class="text-muted d-block">Assigned driver</small>{{ $item->captain?->name ?? 'Unassigned' }}</div>
+            <div class="col-sm-4 mb-2"><small class="text-muted d-block">Assigned driver</small>{{ $job && \Modules\Cargo\Services\Mobile\Dispatch::direct($job) ? 'Direct rider' : ($item->captain?->name ?? 'Unassigned') }}</div>
             <div class="col-sm-4 mb-2"><small class="text-muted d-block">Delivery status</small>
                 {{ $job ? (\Modules\Cargo\Services\Mobile\Dispatch::expired($job) ? 'Expired' : ucfirst(str_replace('_',' ',$job->state))) : 'Queued' }}
             </div>
@@ -35,7 +35,7 @@
                     @if($grams = \Modules\Cargo\Services\Mobile\DeliveryMatching::defaultLoad($item))
                         <label class="d-block mb-3">
                             <input type="checkbox" name="auto_dispatch" value="1" checked>
-                            Confirm {{ number_format($grams) }} g and search for a team for 15 minutes.
+                            Confirm {{ number_format($grams) }} g and search for {{ \Modules\Cargo\Services\Mobile\DeliveryMatching::riderTrip($item,$grams) ? 'a direct rider' : 'a team' }} for 15 minutes.
                             Offers wait for verified payment.
                         </label>
                     @endif
@@ -53,7 +53,7 @@
         <form class="card mb-3 p-4" action="{{ route('shipments.dispatch.store',$item->id) }}" method="POST">
             @csrf
             <h4 class="h5">Automatic search queued</h4>
-            <p>{{ $search->mass_g }} g · {{ $cleared ? 'Waiting for an eligible team' : 'Waiting for verified payment' }} · Search ends {{ $search->expires_at }} (server time)</p>
+            <p>{{ $search->mass_g }} g · {{ $cleared ? 'Waiting for availability' : 'Waiting for verified payment' }} · Search ends {{ $search->expires_at }} (server time)</p>
             <input type="hidden" name="request_id" value="{{ $search->id }}">
             <div><button class="btn btn-outline-secondary" name="mobile_action" value="cancel_match">Cancel search</button></div>
         </form>
@@ -62,8 +62,8 @@
         <form class="card mb-3" action="{{ route('shipments.dispatch.store',$item->id) }}" method="POST">
             @csrf
             <div class="card-body p-4">
-                <h4 class="h5">Match a local delivery team</h4>
-                <p>Match pickup and delivery through this branch. Both operators have 15 minutes to accept.</p>
+                <h4 class="h5">Match a local delivery</h4>
+                <p>Eligible local parcels go directly with one rider at participating branches. Other deliveries require an agent and a driver. Offers expire after 15 minutes.</p>
                 <input type="hidden" name="revision" value="{{ (int) $item->revision }}">
                 <label>Confirmed total weight (grams)
                     <input class="form-control" name="mass_g" type="number" min="1" max="100000000" required>
@@ -130,7 +130,7 @@
                 <button class="btn btn-primary" name="mobile_action" value="offer">Send offer</button>
             </form>
         </div></div>
-    @elseif(!$active && !$item->captain && $cleared)
+    @elseif(!$active && !$item->captain && $cleared && !$search && !$job)
         <div class="alert alert-info">Assign a driver in Dispatch to send an offer.</div>
     @endif
     @if($chat)

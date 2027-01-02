@@ -33,7 +33,7 @@ final class LocationExchange
 
     private function active(object $job, ?Operator $operator = null): object
     {
-        $role = $job->state === 'assigned' ? 'agent' : 'driver';
+        $role = $job->state === 'assigned' || Dispatch::direct($job) ? 'agent' : 'driver';
         $grant = $job->{$role.'_grant'};
         if (!$operator) {
             $event = DB::table('mobile_access_events')->find($grant);

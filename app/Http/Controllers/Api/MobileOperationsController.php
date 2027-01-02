@@ -281,7 +281,7 @@ final class MobileOperationsController
         $shipments = Shipment::where('client_id', $client->id);
         $pending = DB::table('mobile_assignments as a')->join('shipments as s', 's.id', '=', 'a.active_shipment')
             ->where('a.customer_id', $user->id)->where('s.client_id', $client->id)
-            ->whereColumn('a.branch_id', 's.branch_id')->whereColumn('a.driver_id', 's.captain_id')
+            ->whereColumn('a.branch_id', 's.branch_id')->where(fn ($q) => Dispatch::captainMatches($q,'s'))
             ->whereColumn('a.shipment_revision', 's.revision')->where('s.status_id', Shipment::RECIVED_STATUS)
             ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mobile_delivery_incidents')->whereColumn('open_assignment', 'a.id'))
             ->where('a.state', 'awaiting_customer')->orderBy('a.id')->get(['a.id', 'a.revision', 's.code', 'a.shipment_id as shipmentId']);
@@ -317,7 +317,7 @@ final class MobileOperationsController
                 ->join('shipments as s', 's.id', '=', 'a.active_shipment')
                 ->where('a.customer_id', $user->id)->where('a.client_id', $client->id)->where('s.client_id', $client->id)
                 ->whereColumn('a.shipment_id', 's.id')->whereColumn('a.branch_id', 's.branch_id')
-                ->whereColumn('a.driver_id', 's.captain_id')->whereColumn('a.shipment_revision', 's.revision')
+                ->where(fn ($q) => Dispatch::captainMatches($q,'s'))->whereColumn('a.shipment_revision', 's.revision')
                 ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mobile_delivery_incidents')->whereColumn('open_assignment', 'a.id'))
                 ->where(function ($q) {
                     $q->whereIn('a.state', ['assigned', 'collected', 'handover', 'in_transit', 'awaiting_customer'])
