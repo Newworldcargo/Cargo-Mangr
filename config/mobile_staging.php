@@ -2,6 +2,8 @@
 
 // Explicit database account approval. Empty lists deny all access.
 return [
+    // Explicitly identified inactive reference cards may be ignored for estimates only.
+    'import_reference_ids' => array_filter(explode(',', (string) env('NWC_STAGING_IMPORT_REFERENCE_IDS', ''))),
     'linked_client_id' => env('NWC_STAGING_LINKED_CLIENT_ID'),
     'driver_delivery_user_id' => env('NWC_STAGING_DRIVER_DELIVERY_USER_ID'),
     'google_clients' => [

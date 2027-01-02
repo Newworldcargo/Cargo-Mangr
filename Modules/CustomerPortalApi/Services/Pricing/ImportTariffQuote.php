@@ -10,7 +10,24 @@ use Modules\Cargo\Services\{BranchAccessService, MobilePricingSettings};
 
 final class ImportTariffQuote
 {
-    public function calculate(array $input, array $rates): ?array
+    private function referenceOnly(array $cards, array $input): bool
+    {
+        if (!app()->environment('staging') || ($input['cargo']['category'] ?? 'general') !== 'general'
+            || app(MobilePricingSettings::class)->advancePricingEnabled('import')) {
+            return false;
+        }
+        $ids = config('mobile_staging.import_reference_ids', []);
+        foreach ($cards as $card) {
+            $config = json_decode($card->configuration, true);
+            if (!in_array((string) $card->id, $ids, true)
+                || ($config['active'] ?? null) !== '0' || ($config['booking_enabled'] ?? null) !== '0') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public function calculate(array $input, array $rates, bool $previewOnly = false): ?array
     {
         if (($input['service']??'') !== 'import') return null;
         $destination=$input['receivingHub']??$input['destination'];
@@ -25,7 +42,7 @@ final class ImportTariffQuote
             $matching[]=$candidate;
         }
         // Once a route uses rate cards, missing categories/dates must not fall back to legacy rates.
-        if (!$matching) return null;
+        if (!$matching || ($previewOnly && $this->referenceOnly($matching, $input))) return null;
         $category=$input['cargo']['category']??'general';
         if ($category==='general' && isset($input['cargo']['totalVolume'])) {
             foreach($matching as $candidate) {

@@ -132,7 +132,7 @@ class MobileBookingQuoteController extends PortalController
                 }
             }
             if ($advance || in_array($input['service'], ['import', 'intercity'], true)) {
-                $estimate = app(\Modules\CustomerPortalApi\Services\Pricing\ImportTariffQuote::class)->calculate($input,$this->pricingRates())
+                $estimate = app(\Modules\CustomerPortalApi\Services\Pricing\ImportTariffQuote::class)->calculate($input, $this->pricingRates(), previewOnly: !$advance)
                     ?? $calculator->calculate($input, $pricingSettings->ratesFor($input,$this->pricingRates()), $road);
                 if ($input['service'] === 'import') {
                     $source = strtoupper($estimate['currency'] ?? $defaultCurrency);

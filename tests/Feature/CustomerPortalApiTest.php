@@ -1120,6 +1120,42 @@ class CustomerPortalApiTest extends TestCase
         $this->assertSame(0, OnlineBookingRequest::where('client_id', $client->id)->count());
     }
 
+    public function test_reference_cards_only_allow_explicit_staging_general_cargo_estimates(): void
+    {
+        $hub = $this->createBranch();
+        $origin = Branch::create(['code'=>19,'user_id'=>$hub->user_id,'name'=>'Origin',
+            'email'=>'origin@example.test','address'=>'China','is_archived'=>0]);
+        $input = ['service'=>'import','transportMode'=>'air','pickup'=>['branchId'=>$origin->id],
+            'receivingHub'=>['branchId'=>$hub->id],'cargo'=>['totalWeight'=>4]];
+        $card = ['origin_id'=>$origin->id,'method'=>'air','active'=>'0','booking_enabled'=>'0','category'=>'general'];
+        $id = DB::table('billing_shipping_tariffs')->insertGetId(['service_id'=>88,'branch_id'=>$hub->id,
+            'configuration'=>json_encode($card)]);
+        $quote = app(\Modules\CustomerPortalApi\Services\Pricing\ImportTariffQuote::class);
+        $blocked = function (array $request, bool $preview = true) use ($quote) {
+            try {
+                $quote->calculate($request, [], $preview);
+                $this->fail('A binding, unapproved or specialized route cannot use the preview override');
+            } catch (\DomainException $e) {
+                $this->assertStringContainsString('confirmed', $e->getMessage());
+            }
+        };
+        $this->app->detectEnvironment(fn () => 'staging');
+        $blocked($input);
+        config(['mobile_staging.import_reference_ids'=>[(string)$id]]);
+        $this->assertNull($quote->calculate($input, [], true));
+        $blocked($input, false);
+        $blocked(['cargo'=>['category'=>'heavy']] + $input);
+        $this->app->detectEnvironment(fn () => 'production');
+        $blocked($input);
+        $this->app->detectEnvironment(fn () => 'staging');
+        $toggle = ShipmentSetting::create(['key'=>'mobile_pricing_import_advance_enabled','value'=>'1']);
+        $blocked($input);
+        $toggle->update(['value'=>'0']);
+        DB::table('billing_shipping_tariffs')->where('id',$id)->update([
+            'configuration'=>json_encode(['active'=>'1'] + $card)]);
+        $blocked($input);
+    }
+
     public function test_import_estimate_and_signed_review_request_remain_separate_from_payment()
     {
         [$user, $client] = $this->createCustomer('import-preview@example.test');

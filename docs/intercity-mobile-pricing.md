@@ -18,3 +18,9 @@ Deploy integration/nwc-production-access to staging and refresh the application'
 3. Verify an enabled international origin to Zambia receiving branch for both air and sea. Check the effective dates, billing service, cargo category, weight or volume units and a valid exchange rate to USD. Where billing rate cards are absent, check the mobile origin and receiving branch rates by method. Do not change the shared domestic currency to force USD.
 4. Compare collection with onward delivery to a valid Lusaka pin and to an intercity street address. Verify the relevant domestic leg is included before conversion. Check the displayed USD price after changing kg or dimensions. An unavailable verified tariff may still use the international quote request flow.
 5. Verify advance pricing is enabled for Local Delivery and International if the amount is intended to be binding at submission. Otherwise their estimates are advisory. End the phone checks at review.
+
+### General-cargo estimates on staging
+
+When disabled reference cards coexist with an enabled mobile route, staging may list the reviewed card IDs in NWC_STAGING_IMPORT_REFERENCE_IDS (comma-separated, no spaces). All cards for the method and lane must be listed, inactive and unavailable for booking. A new or activated card restores the standard rate-card checks. Remove the setting to disable the exception.
+
+This option applies only to general cargo in manual import pricing mode. The normal mobile route, currency and exchange-rate checks still apply. The customer preview is returned in breakdown.estimatedTotal in USD. The amount due remains zero pending staff review. Specialized cargo, binding quotes and production keep their existing rate-card requirements.
