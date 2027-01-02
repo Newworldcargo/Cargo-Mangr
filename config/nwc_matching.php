@@ -2,6 +2,7 @@
 
 return [
     'enabled' => env('NWC_MATCHING_ENABLED', false),
+    'rider_payment' => env('NWC_RIDER_PAYMENT','prepaid'),
     'automatic' => env('NWC_MATCHING_AUTO', false),
     'road_demand' => env('NWC_MATCHING_ROAD_DEMAND', false),
     'road_fleet' => env('NWC_MATCHING_ROAD_FLEET', false),

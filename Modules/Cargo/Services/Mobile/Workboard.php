@@ -114,7 +114,7 @@ final class Workboard
         ];
     }
 
-    public function item(Operator $operator, Shipment $s, array $quotes = []): array
+    public function item(Operator $operator, Shipment $s, array $quotes = [], array $payments = []): array
     {
         $driver = $operator->grant->app === 'driver' || (Dispatch::direct($s) && in_array($s->state,['in_transit','awaiting_customer'],true));
         $accepted = $s->state !== $operator->grant->app.'_offer';
@@ -124,6 +124,7 @@ final class Workboard
             'id' => (int) $s->assignment, 'revision' => (int) $s->version, 'state' => $s->state,
             ...(Dispatch::direct($s) ? ['deliveryMode'=>'direct_rider'] : []),
             'actions' => app()->environment('production') ? [] : Dispatch::actions($s, $operator->grant->app),
+            ...(isset($payments[$s->assignment]) ? ['payment'=>$payments[$s->assignment]] : []),
             'floatQuote' => $accepted ? null : ($quotes[$s->id] ?? null),
             'expiresAt' => $s->expires_at ? Carbon::parse($s->expires_at)->toIso8601String() : null,
             'shipmentId' => (int) $s->id, 'status_id' => (int) $s->status_id,

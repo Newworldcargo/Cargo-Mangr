@@ -117,7 +117,7 @@ final class Dispatch
                 abort_unless((int) $s->revision === $revision && (int) $latest === $lastJob,409,'Shipment changed. Refresh dispatch.');
             }
             BranchCount::checkOffer($s, $latest);
-            abort_unless(LocalDeliveryBill::cleared($s),409,'Confirm payment before offering this delivery.');
+            abort_unless(LocalDeliveryBill::cleared($s) || (!$d && RiderFare::pending($s)),409,'Confirm payment before offering this delivery.');
             $dispatch = ShipmentDispatchEntry::where('shipment_id', $shipment)->lockForUpdate()->firstOrFail();
             $customer = Client::whereKey($s->client_id)->where('is_archived', 0)->value('user_id');
             abort_if(!$customer || in_array((int) $customer, [$agent, $driver], true), 409);
@@ -186,12 +186,14 @@ final class Dispatch
         $job = $query->lockForUpdate()->first();
         abort_unless($job, 404);
         $action = $input['action'];
+        abort_if(isset($input['collection']) && !in_array($action,['present','confirm'],true),422);
         // A retry after a lost response returns the committed receipt, never another transition.
         $receipt = DB::table('mobile_dispatch_events')->where('assignment_id', $id)
             ->where('revision', $input['revision'] + 1)->where('actor', $role)->where('user_id', $user)
             ->where('action', $action)->first();
         if ($receipt) {
             self::checkEvidenceReplay($receipt, $input);
+            if (in_array($action,['present','confirm'],true)) RiderFare::replay($job,$input['collection'] ?? null);
             if (in_array($action, ['collect', 'release', 'receive', 'present'], true)) {
                 self::scan(Shipment::findOrFail($job->shipment_id), $input['reference'] ?? '');
             }
@@ -206,7 +208,7 @@ final class Dispatch
         // Revalidate settlement at every forward transition, even after pickup.
         // Declining an offer and exception/return handling must not require payment.
         if ($action !== 'decline') {
-            abort_unless(LocalDeliveryBill::cleared($s),409,'Dispatch must verify payment before continuing this delivery.');
+            abort_unless(LocalDeliveryBill::cleared($s) || (self::direct($job) && RiderFare::pending($s)),409,'Dispatch must verify payment before continuing this delivery.');
         }
         if ($action === 'accept') {
             if ($role === 'agent' && !self::direct($job)) {
@@ -217,6 +219,7 @@ final class Dispatch
             $wallet->checkOffer($job->shipment_id);
             abort_unless($operator->availability()['available'], 409, 'Set availability first.');
             $wallet->accept($job, $input['float'] ?? []);
+            RiderFare::bind($job,$wallet);
         }
         $evidence = [];
         if (in_array($action, ['collect', 'release', 'receive', 'present'], true)) {
@@ -224,6 +227,9 @@ final class Dispatch
             if (config('mobile_operations.piece_checks') || array_key_exists('counted', $input)) {
                 $evidence = self::physicalCount($s, $job, $input, false);
             }
+        }
+        if ($action === 'present' && isset($input['collection'])) {
+            RiderFare::report($job,$s,$input['collection']);
         }
         if ($action === 'confirm') {
             if (config('mobile_operations.piece_checks')) {
@@ -234,6 +240,7 @@ final class Dispatch
                     && (int) $presented->expected_pieces === BranchCount::expected($s->id,true),409,
                     'Dispatch must verify the parcel count before confirmation.');
             }
+            RiderFare::settle($job,$s,$input['collection'] ?? null);
             OperatorWallet::delivered($job->id);
         }
         $next = self::steps($job)[1][$action];

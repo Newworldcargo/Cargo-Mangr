@@ -78,6 +78,7 @@ final class LocalDeliveryBill
             $bill->online_payment_details = ['source'=>'local-delivery','base_minor'=>$minor,'charges'=>[],
                 'booking_id'=>$booking->id,'original_quote_minor'=>$quote];
             $bill->saveOrFail();
+            RiderFare::issue($s,$bill,$minor);
             app(AuditLogService::class)->createLog('local_delivery_invoice',$bill,null,[],
                 ['shipment_id'=>$id,'booking_id'=>$booking->id,'amount_minor'=>$minor,'actor_id'=>$actor->id],
                 'Local ZMW invoice issued for customer payment.');

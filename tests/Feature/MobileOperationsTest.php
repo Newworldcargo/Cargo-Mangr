@@ -400,14 +400,17 @@ class MobileOperationsTest extends TestCase
             config(["nwc_matching.hubs.$home->id"=>['lat'=>-15.387,'lon'=>28.31,'rider_max_g'=>5000,'rider_pool'=>9001]]);
             DB::table('mobile_access_events')->where('user_id',$this->agent->id)->where('app','agent')->update(['branch_id'=>$home->id]);
         }
-        $this->get($screen)->assertOk()->assertSee('Automatic search queued')->assertSee('Check truck availability');
+        $page = $this->get($screen)->assertOk()->assertSee('Automatic search queued');
+        if ($s->paid) $page->assertSee('Check truck availability');
         $preview = ['mobile_action'=>'truck_preview','scenario'=>'customer_customer']+$body;
         $this->postJson($store,['scenario'=>'customer_warehouse']+$preview)->assertUnprocessable();
         $this->actingAs($this->driver)->postJson($store,$preview)->assertForbidden();
         $this->actingAs($this->admin);
-        DB::table('shipment_payment_receipts')->where('shipment_id',$s->id)->update(['refunded'=>true]);
-        $this->postJson($store,$body)->assertStatus(409);
-        DB::table('shipment_payment_receipts')->where('shipment_id',$s->id)->update(['refunded'=>false]);
+        if ($s->paid) {
+            DB::table('shipment_payment_receipts')->where('shipment_id',$s->id)->update(['refunded'=>true]);
+            $this->postJson($store,$body)->assertStatus(409);
+            DB::table('shipment_payment_receipts')->where('shipment_id',$s->id)->update(['refunded'=>false]);
+        }
         $this->actingAs($this->driver)->postJson($store,$body)->assertForbidden();
         $this->actingAs($this->admin);
         $this->postJson($store,['revision'=>99]+$body)->assertStatus(409);
@@ -620,14 +623,116 @@ class MobileOperationsTest extends TestCase
         }
     }
 
+    private function arrivalTrip(string $case, string $screen, string $store, $bill): void
+    {
+        $s = $this->shipment->refresh();
+        $fare = DB::table('local_rider_fares')->sole();
+        $total = (int) round($bill->total*100);
+        $share = intdiv($total*2000+5000,10000);
+        $this->assertSame($share,(int)$fare->share_minor);
+        $this->assertDatabaseHas('mobile_match_requests',['active_shipment'=>$s->id,'state'=>'waiting']);
+        $this->assertSame(1,DB::table('jobs')->where('queue','nwc-matching')->count());
+        $this->send('customer','GET','dashboard')->assertJsonPath('data.deliveryStages.0.stage','matching');
+        $internal = $case === 'internal';
+        $id = $this->terms('agent',$internal ? ['engagement'=>'internal','mode'=>'exempt','minimum'=>0] : []);
+        if (!$internal) $this->fund($id,$share+100);
+        config(['customerportalapi.payment_provider'=>'lipila','lipila.base_url'=>'https://api.lipila.dev',
+            'lipila.callback_url'=>'https://staging.newworldcargo.com/api/v1/payments/lipila/webhook','lipila.enabled'=>true,
+            'lipila.secret_key'=>'fixture','lipila.webhook_secret'=>base64_encode(random_bytes(32))]);
+        Http::fake(fn ($r) => Http::response(['referenceId'=>$r['referenceId'],'status'=>'Successful',
+            'amount'=>$bill->total,'currency'=>'ZMW','type'=>'Collection']));
+        $pay = function () use ($bill) {
+            $this->withToken($this->tokens['customer'])->getJson('/api/v1/payments/invoices/'.$bill->id.'/checkout')->assertOk();
+            return $this->postJson('/api/v1/payments/intents',['invoiceId'=>$bill->id,'method'=>'mobile-money',
+                'phone'=>'+260977000000','idempotencyKey'=>(string) \Illuminate\Support\Str::uuid()]);
+        };
+        if ($case === 'prepay') $pay()->assertCreated();
+        config(['nwc_matching.automatic'=>false]);
+        $this->actingAs($this->admin);
+        $this->exerciseMatching($screen,$store,true,false);
+        $this->id = DB::table('mobile_assignments')->where('shipment_id',$s->id)->sole()->id;
+        $path = "assignments/$this->id";
+        $hold = $internal || $case === 'prepay' ? 0 : $share;
+        $quote = $this->send('agent','GET','assignments')->assertOk()->json('data.items.0.floatQuote');
+        $this->assertSame($hold,$quote['feeMinor']);
+        $accept = ['action'=>'accept','revision'=>1,'float'=>['termsId'=>$id,'feeMinor'=>$hold]];
+        if ($case === 'decline') {
+            $this->action('agent','decline',1)->assertOk();
+            $this->send('agent','GET','wallet')->assertJsonPath('data.reservedMinor',0);
+            return;
+        }
+        if ($case === 'short') {
+            DB::table('operator_entries')->where('terms_id',$id)->decrement('amount_minor',1);
+            $this->send('agent','POST',"$path/actions",$accept)->assertStatus(409);
+            $this->assertDatabaseCount('operator_work_terms',0);
+            return;
+        }
+        $this->send('agent','POST',"$path/actions",$accept)->assertOk();
+        $this->send('agent','GET','wallet')->assertJsonPath('data.reservedMinor',$hold);
+        $this->action('agent','collect',2,$s->code)->assertOk();
+        $direct = in_array($case,['cash_payment','airtel','dispute'],true);
+        $collection = ['amountMinor'=>$total,'method'=>$case === 'airtel' ? 'airtel' : 'cash_payment'];
+        $present = ['revision'=>3,'action'=>'present','reference'=>$s->code];
+        if ($internal || $case === 'prepay') {
+            $this->send('agent','POST',"$path/actions",$present+compact('collection'))->assertStatus(409);
+        }
+        if ($direct) $present['collection'] = $collection;
+        $this->send('agent','POST',"$path/actions",$present)->assertOk();
+        $confirm = ['received'=>true,'revision'=>4];
+        if ($case !== 'prepay') $this->send('customer','POST',"$path/confirm",$confirm)->assertStatus(409);
+        if ($direct) {
+            $this->send('customer','GET','dashboard')->assertJsonPath('data.awaitingConfirmation.0.payment.status','confirm_collection');
+            $this->send('customer','POST',"$path/confirm",$confirm+['collection'=>['amountMinor'=>1]+$collection])->assertStatus(409);
+            $confirm['collection'] = $collection;
+            $this->getJson('/api/v1/payments/invoices/'.$bill->id.'/checkout')->assertOk()->assertJsonPath('data.methods',[]);
+            $this->postJson('/api/v1/payments/intents',['invoiceId'=>$bill->id,'method'=>'mobile-money',
+                'phone'=>'+260977000000','idempotencyKey'=>(string) \Illuminate\Support\Str::uuid()])->assertUnprocessable();
+            $this->assertDatabaseCount('shipment_payment_receipts',0);
+            if ($case === 'dispute') {
+                $this->reportIssue('agent','disputed_delivery',4)->assertOk();
+                $this->send('customer','POST',"$path/confirm",$confirm)->assertStatus(409);
+                $this->send('agent','GET','wallet')->assertJsonPath('data.reservedMinor',$share);
+                $this->decideIssue('authorize_return',5)->assertStatus(422);
+                $this->actingAs($this->admin)->postJson(route('shipments.dispatch.store',$s->id),[
+                    'mobile_action'=>'incident','assignment'=>$this->id,'revision'=>5,'decision'=>'authorize_return',
+                    'collection_resolved'=>true,'note'=>'Customer verified cash returned',
+                ])->assertRedirect();
+                return;
+            }
+        } elseif ($case !== 'prepay') {
+            $pay()->assertCreated();
+        }
+        for ($i=0;$i<2;$i++) $this->send('customer','POST',"$path/confirm",$confirm)->assertOk()->assertJsonPath('data.state','delivered');
+        $this->assertDatabaseCount('shipment_payment_receipts',1);
+        $this->assertSame(1,(int)$s->refresh()->paid);
+        $this->assertSame('completed',$bill->fresh()->status);
+        $this->assertDatabaseHas('local_rider_fares',['method'=>$direct ? $case : 'app']);
+        if ($direct) {
+            $confirm['collection']['amountMinor']++;
+            $this->send('customer','POST',"$path/confirm",$confirm)->assertStatus(409);
+        }
+        $this->send('agent','GET','wallet')->assertJsonPath('data.reservedMinor',0)
+            ->assertJsonPath('data.availableMinor',$internal ? 0 : ($direct ? 100 : $share+100))
+            ->assertJsonPath('data.pendingCommissionMinor',$direct || $internal ? 0 : $total-$share);
+        $report = app(\Modules\Reports\Services\FinancialOverview::class)->report(now()->subDay(),now());
+        $this->assertSame($internal ? $total : $share,$report['contribution']);
+        $this->assertSame(0,$report['missingReceipts']);
+        $this->assertSame(0,$this->reconciliation()['rows']['delivery']['mismatched']);
+    }
+
     public function bookingPricing(): array
     {
-        return ['percentage float decline'=>[false,false,false,true], 'manual override'=>[true,false,true,false,true], 'pooled rider'=>[true,false,true,false,false,true,true], 'direct rider'=>[true,false,true,false,false,true], 'automatic team'=>[true,false,true], 'staff price'=>[false], 'signed local quote'=>[true], 'isolated live gateway'=>[false, true], 'missed callback'=>[true, true]];
+        $arrival = [];
+        foreach (['cash_payment','airtel','app','prepay','decline','dispute','internal','short'] as $case) {
+            $arrival['arrival '.$case] = [true,false,true,false,false,true,false,$case];
+        }
+        return $arrival + ['percentage float decline'=>[false,false,false,true], 'manual override'=>[true,false,true,false,true], 'pooled rider'=>[true,false,true,false,false,true,true], 'direct rider'=>[true,false,true,false,false,true], 'automatic team'=>[true,false,true], 'staff price'=>[false], 'signed local quote'=>[true], 'isolated live gateway'=>[false, true], 'missed callback'=>[true, true]];
     }
 
     /** @dataProvider bookingPricing */
-    public function test_native_booking_enters_staff_review_and_dispatch_before_mobile_confirmation(bool $priced, bool $live = false, bool $auto = false, bool $percentageDecline = false, bool $manual = false, bool $direct = false, bool $pooled = false): void
+    public function test_native_booking_enters_staff_review_and_dispatch_before_mobile_confirmation(bool $priced, bool $live = false, bool $auto = false, bool $percentageDecline = false, bool $manual = false, bool $direct = false, bool $pooled = false, ?string $arrival = null): void
     {
+        if ($arrival) config(['nwc_matching.rider_payment'=>'arrival']);
         if ($auto) $this->action('agent','decline',1)->assertOk();
         if ($pooled) {
             $client = Client::where('user_id',$this->customer->id)->sole();
@@ -742,6 +847,10 @@ class MobileOperationsTest extends TestCase
         $this->post($store,$issue)->assertSessionHasNoErrors()->assertRedirect($screen);
         $this->postJson($store,$issue)->assertUnprocessable();
         $bill = \App\Models\Transxn::sole();
+        if ($arrival) {
+            $this->arrivalTrip($arrival,$screen,$store,$bill);
+            return;
+        }
         if ($auto) {
             $this->assertSame($manual ? 0 : 1, DB::table('mobile_match_requests')->where('state','awaiting_payment')->count());
             $queue = ['mobile_action'=>'queue_match','mass_g'=>4000,'revision'=>(int)$this->shipment->fresh()->revision];

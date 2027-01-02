@@ -888,7 +888,11 @@ class CustomerPortalApiTest extends TestCase
             'is_archived' => 0,
         ]);
 
+        $this->app->detectEnvironment(fn () => 'staging');
+        $this->withSession(['_token'=>str_repeat('x',40)]);
         $this->actingAs($admin)->post(route('shipments.settings.fees.mobile-pricing.store'), [
+            '_token'=>csrf_token(),
+            'rider_payment'=>'arrival', 'rider_rate'=>'17.25',
             'currency' => 'ZMW',
             'pricing' => ['local_base_fee' => 55, 'local_per_km' => 6, 'local_per_kg' => 2],
             'advance_pricing' => ['local' => 1, 'intercity' => 0, 'import' => 0],
@@ -902,6 +906,8 @@ class CustomerPortalApiTest extends TestCase
         $pricing = app(MobilePricingSettings::class);
         $this->assertDatabaseHas('shipment_settings', ['key' => 'mobile_pricing_local_base_fee', 'value' => '55']);
         $this->assertDatabaseHas('shipment_settings', ['key' => 'mobile_pricing_local_advance_enabled', 'value' => '1']);
+        $this->assertDatabaseHas('shipment_settings', ['key'=>'local_rider_payment','value'=>'arrival']);
+        $this->assertDatabaseHas('shipment_settings', ['key'=>'local_rider_rate_bps','value'=>'1725']);
         $this->assertDatabaseHas('shipment_settings', ['key' => 'mobile_pricing_import_advance_enabled', 'value' => '0']);
         $this->assertDatabaseHas('shipment_settings', [
             'key' => $pricing->routeKey('intercity', $origin->id, $destination->id, 'enabled'),

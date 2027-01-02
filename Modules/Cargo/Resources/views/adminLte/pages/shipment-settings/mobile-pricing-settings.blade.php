@@ -75,6 +75,21 @@
                 <div class="card mt-5 w-100">
                     <div class="card-header"><h5 class="mb-0 h6">{{ $title }}</h5></div>
                     <div class="card-body">
+                        @if ($title === 'Local Delivery' && \Modules\Cargo\Services\Mobile\RiderFare::canConfigure())
+                            <div class="form-group">
+                                <label for="rider_payment">Direct rider payment</label>
+                                <select id="rider_payment" name="rider_payment" class="form-control">
+                                    @foreach(['arrival'=>'App or rider on arrival','app_arrival'=>'App by arrival','prepaid'=>'App before dispatch'] as $value=>$text)
+                                        <option value="{{ $value }}" {{ old('rider_payment', \Modules\Cargo\Services\Mobile\RiderFare::policy()) === $value ? 'selected' : '' }}>{{ $text }}</option>
+                                    @endforeach
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label for="rider_rate">NWC share of each external ride (%)</label>
+                                <input id="rider_rate" class="form-control" name="rider_rate" type="number" min="0" max="100" step="0.01" required value="{{ old('rider_rate', \Modules\Cargo\Services\Mobile\RiderFare::rate()/100) }}">
+                                <small class="form-text text-muted">Arrival policies apply to new direct invoices. The remaining fare goes to the rider. Internal riders use app payments. Prepaid trips retain existing operator terms.</small>
+                            </div>
+                        @endif
                         @foreach ($fields as $field => $label)
                             <div class="form-group">
                                 <label>{{ $label }}</label>

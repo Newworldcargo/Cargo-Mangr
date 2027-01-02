@@ -62,6 +62,10 @@ class LipilaPayments
                 $replay = app(PaymentRequestLookup::class)->find($clientId, $requestKey, $fingerprint);
                 if ($replay) return $replay;
             }
+            if (app()->environment('staging') && $shipment->booking_source === 'online_booking'
+                && \Modules\Cargo\Services\Mobile\RiderFare::find($shipment->id)?->reported_at) {
+                throw ValidationException::withMessages(['invoiceId'=>'A rider collection is awaiting confirmation or already settled.']);
+            }
             $existing = app(PaymentAttemptGuard::class)->unresolved($shipment->id);
             $restarting = isset($input['restartIntentId']);
             if ($restarting) {

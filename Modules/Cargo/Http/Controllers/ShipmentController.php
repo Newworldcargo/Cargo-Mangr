@@ -2413,6 +2413,12 @@ class ShipmentController extends Controller
                 ], 409);
             }
 
+            if ($shipment->booking_source === 'online_booking'
+                && \Modules\Cargo\Services\Mobile\RiderFare::find($shipment->id)?->reported_at) {
+                DB::rollBack();
+                return response()->json(['error'=>'RIDER_COLLECTION_PENDING',
+                    'message'=>'A direct rider payment is awaiting customer confirmation.'],409);
+            }
             $oldValues = $shipment->only(['paid']);
             $paymentGuard = app(\Modules\CustomerPortalApi\Services\PaymentAttemptGuard::class);
             $pendingOnline = $paymentGuard->unresolved($shipment->id);

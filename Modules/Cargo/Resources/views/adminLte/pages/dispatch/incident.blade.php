@@ -87,6 +87,12 @@
                         @endif
                     </select>
                 </label>
+                @if(\Modules\Cargo\Services\Mobile\RiderFare::find($job->shipment_id)?->reported_at)
+                    <label class="d-block">
+                        <input type="checkbox" name="collection_resolved" value="1">
+                        I reconciled the rider collection and recorded the outcome below (required for returns).
+                    </label>
+                @endif
                 <label class="d-block">Review notes
                     <input class="form-control" name="note" minlength="5" maxlength="300" required>
                 </label>

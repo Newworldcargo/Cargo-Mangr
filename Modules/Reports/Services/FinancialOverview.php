@@ -40,9 +40,14 @@ final class FinancialOverview
             $operators = $this->operators($from, $until);
             $fees = array_sum(array_column($operators, 'netFees'));
             $commissions = array_sum(array_column($operators, 'netCommission'));
-            $contribution = $currencies['ZMW']['net'] + $fees - $commissions;
+            // A direct payment is part of customer gross, but the rider retained it.
+            // NWC's share already appears in the posted float debits.
+            $riderCollections = app()->environment('staging') ? (int) DB::table('local_rider_fares')
+                ->whereNotNull('reported_at')->where('settled_at','>=',$from)->where('settled_at','<',$until)
+                ->sum('amount_minor') : 0;
+            $contribution = $currencies['ZMW']['net'] + $fees - $commissions - $riderCollections;
 
-            return compact('currencies','operators','fees','commissions','contribution','legacy','fallback','missingReceipts');
+            return compact('currencies','operators','fees','commissions','contribution','riderCollections','legacy','fallback','missingReceipts');
         });
     }
 

@@ -45,7 +45,8 @@ final class MatchLocalShipment implements ShouldQueue
         }
         try {
             $matching->checkApproval($request,$actor,$shipment);
-            if (!$shipment->paid) {
+            if (!$shipment->paid && !(DeliveryMatching::riderTrip($shipment,$request->mass_g)
+                && \Modules\Cargo\Services\Mobile\RiderFare::pending($shipment))) {
                 $this->release(30);
                 return;
             }

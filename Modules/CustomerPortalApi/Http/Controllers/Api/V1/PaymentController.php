@@ -41,7 +41,9 @@ class PaymentController extends PortalController
         $shipment = $bill->shipment;
         $summary = app(\Modules\CustomerPortalApi\Services\ShipmentPaymentSummary::class)->forShipment($shipment);
         $hasPayments = \App\Models\ShipmentPaymentReceipt::where('shipment_id', $shipment->id)->whereIn('status', ['active', 'completed'])->where('refunded', false)->exists();
-        $payable = !$shipment->paid && (string) $summary['invoiceId'] === (string) $bill->id
+        $collection = !$shipment->paid && $shipment->booking_source === 'online_booking'
+            && \Modules\Cargo\Services\Mobile\RiderFare::find($shipment->id)?->reported_at;
+        $payable = !$collection && !$shipment->paid && (string) $summary['invoiceId'] === (string) $bill->id
             && in_array($bill->status, ['pending', 'unpaid'], true) && !$hasPayments
             && $summary['remaining']['amountMinor'] > 0 && $summary['paid']['amountMinor'] === 0
             && \Modules\CustomerPortalApi\Services\PaymentAttemptGuard::minorUnits($bill->total) === $summary['remaining']['amountMinor'];
@@ -65,8 +67,8 @@ class PaymentController extends PortalController
             'amount' => ['currency' => $currency, 'amountMinor' => \Modules\CustomerPortalApi\Services\PaymentAttemptGuard::minorUnits($bill->total) ?? 0],
             'methods' => $methods,
             'mobileMoneyNetworks' => in_array('mobile-money', $methods, true) ? array_keys(MobileMoney::NETWORKS) : [],
-            'message' => $methods ? null : (!$ready ? 'Online payments are currently unavailable. Please contact your branch.'
-                : ($shipment->paid ? 'This shipment is already paid.' : 'Please contact your branch to confirm the remaining bill.')),
+            'message' => $methods ? null : ($collection ? 'Confirm your payment to the rider before paying again.' : (!$ready ? 'Online payments are currently unavailable. Please contact your branch.'
+                : ($shipment->paid ? 'This shipment is already paid.' : 'Please contact your branch to confirm the remaining bill.'))),
         ]);
     }
 

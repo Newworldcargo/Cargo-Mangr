@@ -121,8 +121,21 @@ final class OperatorWallet
         $amounts = $this->rules['fee_bps'] || $this->rules['commission_bps']
             ? DB::table('online_booking_requests')->whereIn('shipment_id',$shipments)->where('currency','ZMW')
                 ->where('service','local')->pluck('quoted_amount','shipment_id') : [];
+        $fares = app()->environment('staging') && $this->role === 'agent' && $this->rules['engagement'] === 'external'
+            ? DB::table('local_rider_fares as f')->join('shipments as s','s.id','=','f.shipment_id')
+                ->whereIn('f.shipment_id',$shipments)->whereNull('s.captain_id')->whereNull('f.settled_at')
+                ->get(['f.*','s.paid'])->keyBy('shipment_id') : [];
         $quotes = [];
         foreach ($shipments as $id) {
+            if ($fare = $fares[$id] ?? null) {
+                $hold = $fare->allow_direct && !$fare->paid ? (int)$fare->share_minor : 0;
+                $reason = $state['reasonCode'];
+                if (!$reason && $state['availableMinor'] < $hold + $this->rules['minimum']) $reason = 'FLOAT_REQUIRED';
+                $quotes[$id] = ['termsId'=>(int)$this->terms->id,'currency'=>'ZMW','feeMinor'=>$hold,
+                    'basisMinor'=>(int)$fare->amount_minor,'commissionMinor'=>$fare->amount_minor-$fare->share_minor,
+                    'reasonCode'=>$reason,'platformShareMinor'=>(int)$fare->share_minor];
+                continue;
+            }
             $quotes[$id] = $this->calculate($state, PaymentAttemptGuard::minorUnits($amounts[$id] ?? null));
         }
         return $quotes;

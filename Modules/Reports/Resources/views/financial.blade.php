@@ -40,7 +40,8 @@
             </div>
         @endforeach
     </div>
-    <p class="source-note">Recorded contribution adds operator fees to net ZMW collections and deducts commissions. It excludes other currencies, freight costs, salaries, processing charges and overhead.</p>
+    <p class="source-note">Recorded contribution adds operator fees to net ZMW collections and deducts commissions and amounts collected by riders.
+        @if($report['riderCollections'] ?? 0) Riders collected ZMW {{ number_format($report['riderCollections']/100,2) }} directly. @endif It excludes other currencies, freight costs, salaries, processing charges and overhead.</p>
 
     @foreach($report['currencies'] as $currency => $totals)
         <section class="report-section">

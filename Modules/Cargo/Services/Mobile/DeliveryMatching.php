@@ -274,7 +274,8 @@ final class DeliveryMatching
             && !DB::table('mobile_assignments')->where('shipment_id',$s->id)->exists(),409);
         $b = LocalDeliveryBill::booking($s);
         abort_unless($b && $b->reference === $s->order_id && LocalDeliveryBill::portalDraft($s,$b)
-            && (($awaitPayment && !$s->paid) || LocalDeliveryBill::cleared($s)) && $b->pickup_address === $s->client_address
+            && (($awaitPayment && !$s->paid) || LocalDeliveryBill::cleared($s)
+                || (self::riderTrip($s,$grams) && RiderFare::pending($s))) && $b->pickup_address === $s->client_address
             && $b->destination_address === $s->reciver_address && ($b->payload['service'] ?? '') === 'local'
             && $grams >= max(1, round(1000 * max($b->total_weight, $s->total_weight))) && $grams <= 100000000,409);
         $form = $b->payload['form'] ?? [];
@@ -475,15 +476,16 @@ final class DeliveryMatching
                 DB::table('mobile_match_requests')->where('id',$existing->id)
                     ->update(['active_shipment'=>null,'state'=>'expired','updated_at'=>now()]);
             }
+            $start = $s->paid || (self::riderTrip($s,$grams) && RiderFare::pending($s));
             $id = DB::table('mobile_match_requests')->insertGetId([
                 'shipment_id'=>$s->id,'active_shipment'=>$s->id,'actor_id'=>$actor->id,'mass_g'=>$grams,
-                'fingerprint'=>$fingerprint,'state'=>$s->paid ? 'waiting' : 'awaiting_payment',
+                'fingerprint'=>$fingerprint,'state'=>$start ? 'waiting' : 'awaiting_payment',
                 // The non-null deadline applies only in waiting state. Settlement starts the clock.
-                'expires_at'=>$s->paid ? now()->addMinutes(15) : now(),
+                'expires_at'=>$start ? now()->addMinutes(15) : now(),
                 'created_at'=>now(),'updated_at'=>now(),
             ]);
             // Use the same database transaction as the approval. No customer data in the queue.
-            if ($s->paid) \App\Jobs\MatchLocalShipment::dispatch($id)->onConnection('database')->onQueue('nwc-matching')->beforeCommit();
+            if ($start) \App\Jobs\MatchLocalShipment::dispatch($id)->onConnection('database')->onQueue('nwc-matching')->beforeCommit();
             return $id;
         });
     }

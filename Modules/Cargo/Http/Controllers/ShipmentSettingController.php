@@ -101,6 +101,7 @@ class ShipmentSettingController extends Controller
     public function storeFeesSettings(Request $request)
     {
         foreach ($request->Setting as $key => $value) {
+            if (in_array(strtolower(trim($key)), ['local_rider_payment','local_rider_rate_bps'], true)) continue;
             if (ShipmentSetting::where('key',$key)->count() == 0) {
                 $set = new ShipmentSetting();
                 $set->key = $key;
@@ -120,6 +121,8 @@ class ShipmentSettingController extends Controller
     {
         $request->validate([
             'currency' => ['required', 'string', 'size:3', 'regex:/^[A-Za-z]{3}$/'],
+            'rider_payment' => ['sometimes','in:prepaid,app_arrival,arrival'],
+            'rider_rate' => ['required_with:rider_payment','numeric','min:0','max:100','regex:/^[0-9]{1,3}(?:[.][0-9]{1,2})?$/'],
             'pricing' => ['required', 'array'],
             'pricing.*' => ['nullable', 'numeric', 'min:0'],
             'intercity_routes' => ['nullable', 'array'],
@@ -130,6 +133,11 @@ class ShipmentSettingController extends Controller
 
         $activeBranchIds = Branch::where('is_archived', 0)->pluck('id')->map(fn ($id) => (int) $id)->all();
         $settings = ['mobile_pricing_currency' => strtoupper($request->currency)];
+        if ($request->has('rider_payment')) {
+            abort_unless(\Modules\Cargo\Services\Mobile\RiderFare::canConfigure(),403);
+            $settings['local_rider_payment'] = $request->input('rider_payment');
+            $settings['local_rider_rate_bps'] = (int) round(100 * $request->input('rider_rate'));
+        }
         foreach (['local', 'intercity', 'import'] as $service) {
             $settings['mobile_pricing_' . $service . '_advance_enabled'] = ($service === 'intercity' || $request->boolean('advance_pricing.' . $service)) ? '1' : '0';
         }
@@ -150,9 +158,11 @@ class ShipmentSettingController extends Controller
             }
         }
 
-        foreach ($settings as $key => $value) {
-            ShipmentSetting::updateOrCreate(['key' => $key], ['value' => $value]);
-        }
+        \Illuminate\Support\Facades\DB::transaction(function () use ($settings) {
+            foreach ($settings as $key => $value) {
+                ShipmentSetting::updateOrCreate(['key' => $key], ['value' => $value]);
+            }
+        });
 
         return redirect()->to(route('shipments.settings.fees') . '#mobile-pricing')->with(['message_alert' => __('cargo::messages.saved')]);
     }

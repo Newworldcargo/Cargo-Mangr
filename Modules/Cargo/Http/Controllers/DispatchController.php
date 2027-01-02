@@ -251,6 +251,7 @@ class DispatchController extends Controller
                 $data = $request->validate([
                     'assignment' => 'required|integer|min:1', 'revision' => 'required|integer|min:1|max:2147483647',
                     'version' => 'sometimes|integer|min:0',
+                    'collection_resolved' => 'sometimes|boolean',
                     'decision' => 'required|in:resume,reassign,authorize_return,receive_return,staff_report,witness_tender',
                     'note' => 'required_unless:decision,receive_return|nullable|string|min:5|max:300',
                     'reference' => 'required_if:decision,receive_return,witness_tender|string|max:80',
@@ -268,7 +269,7 @@ class DispatchController extends Controller
                 if ($request->boolean('auto_dispatch', true) && ($grams = DeliveryMatching::defaultLoad($shipment))) {
                     try {
                         app(DeliveryMatching::class)->queue($request->user(), $shipment->id, (int) $shipment->revision, $grams);
-                        $message .= ' The 15-minute search starts when payment is verified.';
+                        $message .= ' The search follows the invoice payment policy.';
                     } catch (\Throwable $error) {
                         if (!$error instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) {
                             report($error);

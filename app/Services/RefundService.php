@@ -19,6 +19,10 @@ class RefundService
                 ->where('active_shipment', $current->id)->lockForUpdate()->first()) {
                 throw new RuntimeException('An active mobile delivery must be resolved by Dispatch before refunding.');
             }
+            if ($current->booking_source === 'online_booking'
+                && \Modules\Cargo\Services\Mobile\RiderFare::find($current->id)?->reported_at) {
+                throw new RuntimeException('Reconcile the direct payment with the collecting rider before recording a refund.');
+            }
             if (!$current->paid) {
                 throw new RuntimeException('Shipment is not eligible for refund.');
             }

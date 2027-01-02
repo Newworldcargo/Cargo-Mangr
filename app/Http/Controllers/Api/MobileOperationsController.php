@@ -7,7 +7,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Modules\Cargo\Entities\{OnlineBookingRequest, Shipment};
-use Modules\Cargo\Services\Mobile\{Conversation, Dispatch, LocationExchange, MatchingConsent, Operator, OperatorWallet, Realtime, ServiceStop, Workboard};
+use Modules\Cargo\Services\Mobile\{Conversation, Dispatch, LocationExchange, MatchingConsent, Operator, OperatorWallet, Realtime, RiderFare, ServiceStop, Workboard};
 use Modules\CustomerPortalApi\Models\StagingCustomerCredential;
 use Modules\CustomerPortalApi\Services\Portal\{PortalBffService, PortalCustomerAccess, StagingDeviceGrant, StagingOtp};
 
@@ -161,8 +161,9 @@ final class MobileOperationsController
         $input = $request->validate(['page' => 'sometimes|integer|min:1|max:10000']);
         $items = $this->board->active($operator)->with('packages')->orderBy('a.position')->orderBy('a.id')
             ->offset((($input['page'] ?? 1) - 1) * 50)->limit(51)->get();
+        $payments = RiderFare::payments($items->pluck('assignment')->all());
         $quotes = (new OperatorWallet($operator))->quotes($items->take(50)->where('state',$role.'_offer')->pluck('id')->all());
-        return $this->response(['items' => $items->take(50)->map(fn ($s) => $this->board->item($operator, $s, $quotes)),
+        return $this->response(['items' => $items->take(50)->map(fn ($s) => $this->board->item($operator, $s, $quotes, $payments)),
             'hasMore' => $items->count() > 50]);
     }
 
@@ -173,7 +174,7 @@ final class MobileOperationsController
         $s = $this->board->active($operator)->where('a.id', $assignment)->firstOrFail();
         abort_if($s->state === $role.'_offer', 409);
         Dispatch::scan($s, $input['reference']);
-        return $this->response($this->board->item($operator, $s));
+        return $this->response($this->board->item($operator, $s, [], RiderFare::payments([$assignment])));
     }
 
     public function incident(Request $request, string $role, int $assignment): JsonResponse
@@ -197,6 +198,9 @@ final class MobileOperationsController
             $operator = Operator::session($request, $role);
             $input = $request->validate(['revision' => 'required|integer|min:1|max:2147483647',
                 'action' => 'required|in:accept,decline,collect,release,receive,present',
+                'collection'=>'sometimes|array:amountMinor,method',
+                'collection.amountMinor'=>'required_with:collection|integer|min:1',
+                'collection.method'=>'required_with:collection|in:cash_payment,airtel,mtn,zamtel',
                 'float'=>'sometimes|array','float.termsId'=>'sometimes|integer|min:1','float.feeMinor'=>'sometimes|integer|min:0',
                 'reference' => 'sometimes|string|max:80', 'counted'=>'sometimes|prohibited_if:action,accept,decline|integer|min:0|max:2147483647']);
             $event = $this->dispatch->act($assignment, $role, $operator->user->id, $operator, $input);
@@ -322,12 +326,23 @@ final class MobileOperationsController
             ->whereColumn('a.shipment_revision', 's.revision')->where('s.status_id', Shipment::RECIVED_STATUS)
             ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mobile_delivery_incidents')->whereColumn('open_assignment', 'a.id'))
             ->where('a.state', 'awaiting_customer')->orderBy('a.id')->get(['a.id', 'a.revision', 's.code', 'a.shipment_id as shipmentId']);
-        // Matching runs only after payment. Do not turn an unapproved booking into a live search.
+        $payments = RiderFare::payments($pending->pluck('id')->all());
+        foreach ($pending as $item) {
+            if (isset($payments[$item->id])) $item->payment = $payments[$item->id];
+        }
+        // Only a staff-approved search can expose an unpaid direct trip.
         $searches = DB::table('mobile_match_requests as m')
             ->join('shipments as s', 's.id', '=', 'm.shipment_id')
             ->join('clients as owner', 'owner.id', '=', 's.client_id')
             ->where('s.client_id', $client->id)->where('owner.user_id', $user->id)
-            ->where('s.paid', true)->where('s.status_id', Shipment::APPROVED_STATUS)
+            ->where(function ($q) {
+                $q->where('s.paid',true);
+                if (app()->environment('staging')) {
+                    $q->orWhereExists(fn ($fare) => $fare->selectRaw('1')->from('local_rider_fares')
+                        ->whereColumn('shipment_id','s.id'));
+                }
+            })
+            ->where('s.status_id', Shipment::APPROVED_STATUS)
             ->whereNull('s.captain_id')->whereNull('s.mission_id')
             ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mobile_assignments as a')
                 ->whereColumn('a.shipment_id', 's.id'))
@@ -417,7 +432,10 @@ final class MobileOperationsController
     {
         return DB::transaction(function () use ($request, $assignment) {
             [$user, $client] = $this->customer($request);
-            $input = $request->validate(['revision' => 'required|integer|min:1|max:2147483647', 'received' => 'accepted']);
+            $input = $request->validate(['revision' => 'required|integer|min:1|max:2147483647', 'received' => 'accepted',
+                'collection'=>'sometimes|array:amountMinor,method',
+                'collection.amountMinor'=>'required_with:collection|integer|min:1',
+                'collection.method'=>'required_with:collection|in:cash_payment,airtel,mtn,zamtel',]);
             abort_unless(DB::table('mobile_assignments')->where('id', $assignment)->where('client_id', $client->id)->exists(), 404);
             $event = $this->dispatch->act($assignment, 'customer', $user->id, null, ['action' => 'confirm'] + $input);
             return $this->response(Workboard::receipt($event));

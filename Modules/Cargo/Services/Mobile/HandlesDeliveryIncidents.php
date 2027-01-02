@@ -183,16 +183,27 @@ trait HandlesDeliveryIncidents
             if ($decision !== 'receive_return') $changes['decision_note'] = $input['note'];
             switch ($decision) {
                 case 'resume':
-                    abort_unless(LocalDeliveryBill::cleared($s), 409, 'Dispatch must verify payment before resuming delivery.');
+                    abort_unless(LocalDeliveryBill::cleared($s) || (self::direct($job) && RiderFare::pending($s)), 409, 'Dispatch must verify payment before resuming delivery.');
                     // Re-present a disputed parcel before inviting another confirmation.
                     if ($next === 'handover') $next = 'collected';
                     if ($next === 'awaiting_customer') $next = 'in_transit';
                     break;
                 case 'reassign':
                     abort_unless($job->state === 'assigned' && !$case->custodian, 409);
+                    if (self::direct($job) && RiderFare::find($s->id)) {
+                        abort_unless(DB::table('local_rider_fares')->where('assignment_id',$job->id)
+                            ->whereNull('reported_at')->whereNull('settled_at')->update([
+                                'assignment_id'=>null,'rider_id'=>null,'external'=>false,'updated_at'=>now(),
+                            ]),409);
+                    }
                     $next = 'released';
                     break;
                 case 'authorize_return':
+                    if (self::direct($job) && RiderFare::find($s->id)?->reported_at) {
+                        abort_unless(!empty($input['collection_resolved']) && mb_strlen($note) >= 5,422,
+                            'Reconcile the reported rider payment and record the outcome before authorizing a return.');
+                        $evidence['evidence_note'] = $note;
+                    }
                     abort_unless($case->custodian, 409);
                     $changes['open_assignment'] = $job->id;
                     $changes['status'] = 'return_authorized';

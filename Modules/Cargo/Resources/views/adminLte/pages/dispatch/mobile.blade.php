@@ -22,7 +22,8 @@
         <div class="card mb-3"><div class="card-body p-4">
             <h4 class="h5">Customer payment</h4>
             @if($bill)
-                <p>{{ $bill->currency }} {{ number_format($bill->total,2) }} · {{ $bill->receipt_number }} · {{ $cleared ? 'Payment verified' : 'Payment verification required' }}</p>
+                <p>{{ $bill->currency }} {{ number_format($bill->total,2) }} · {{ $bill->receipt_number }} · @php($riderFare = \Modules\Cargo\Services\Mobile\RiderFare::find($item->id))
+                {{ $cleared || $riderFare?->settled_at ? 'Payment verified' : ($riderFare?->reported_at ? 'Rider collection awaiting customer confirmation' : ($riderFare ? 'Payment due by delivery' : 'Payment verification required')) }}</p>
             @elseif($canIssue)
                 <form action="{{ route('shipments.dispatch.store',$item->id) }}" method="POST">
                     @csrf
@@ -30,13 +31,13 @@
                         <input class="form-control" type="number" step=".01" min=".01" max="9999999.99" name="price" required
                             @if($booking->quoted_amount > 0) readonly value="{{ $booking->quoted_amount }}" @endif>
                     </label>
-                    <label class="d-block my-3"><input type="checkbox" required name="confirm" value="1"> I checked the booking, route and charge. The customer will pay through Bills.</label>
+                    <label class="d-block my-3"><input type="checkbox" required name="confirm" value="1"> I checked the booking, route and charge. Payment follows the selected delivery policy.</label>
                     <input type="hidden" name="auto_dispatch" value="0">
                     @if($grams = \Modules\Cargo\Services\Mobile\DeliveryMatching::defaultLoad($item))
                         <label class="d-block mb-3">
                             <input type="checkbox" name="auto_dispatch" value="1" checked>
                             Confirm {{ number_format($grams) }} g and search for {{ \Modules\Cargo\Services\Mobile\DeliveryMatching::riderTrip($item,$grams) ? 'a direct rider' : 'a team' }} for 15 minutes.
-                            Offers wait for verified payment.
+                            {{ \Modules\Cargo\Services\Mobile\DeliveryMatching::riderTrip($item,$grams) && \Modules\Cargo\Services\Mobile\RiderFare::policy() !== 'prepaid' ? 'Payment due by delivery.' : 'Payment required before dispatch.' }}
                         </label>
                     @endif
                     <button class="btn btn-primary" name="mobile_action" value="bill">Issue invoice</button>
@@ -76,7 +77,7 @@
                     @if($cleared)<button class="btn btn-primary" name="mobile_action" value="match">Match and send offer</button>@endif
                     <button class="btn btn-outline-primary" name="mobile_action" value="queue_match">Auto-match for 15 minutes</button>
                 </div>
-                <small class="text-muted">Automatic search waits for payment and current operator check-ins. You can cancel before an offer is sent.</small>
+                <small class="text-muted">Search follows the invoice payment policy and requires current check-ins. You can cancel before an offer is sent.</small>
             </div>
         </form>
     @endif
