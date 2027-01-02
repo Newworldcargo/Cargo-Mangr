@@ -53,7 +53,11 @@
         <form class="card mb-3 p-4" action="{{ route('shipments.dispatch.store',$item->id) }}" method="POST">
             @csrf
             <h4 class="h5">Automatic search queued</h4>
-            <p>{{ $search->mass_g }} g · {{ $cleared ? 'Waiting for availability' : 'Waiting for verified payment' }} · Search ends {{ $search->expires_at }} (server time)</p>
+            <p>{{ $search->mass_g }} g · @if($search->state === 'awaiting_payment')
+                {{ $cleared ? 'Payment received. Review dispatch activation.' : 'The 15-minute search starts after verified payment.' }}
+            @else
+                Waiting for availability · Search ends {{ $search->expires_at }} (server time)
+            @endif</p>
             <input type="hidden" name="request_id" value="{{ $search->id }}">
             <div><button class="btn btn-outline-secondary" name="mobile_action" value="cancel_match">Cancel search</button></div>
         </form>

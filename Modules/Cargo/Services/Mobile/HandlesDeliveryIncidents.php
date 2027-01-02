@@ -40,8 +40,8 @@ trait HandlesDeliveryIncidents
         abort_unless(DB::transactionLevel() > 0 && StagingDeviceGrant::enabled(), 404);
         $role = $operator->grant->app;
         $user = $operator->user->id;
-        $job = DB::table('mobile_assignments')->where($role.'_grant', $operator->grant->id)
-            ->where('branch_id', $operator->grant->branch_id)->lockForUpdate()->find($id);
+        $job = DB::table('mobile_assignments')->where(fn ($q) => self::assignedTo($q,$operator->grant))
+            ->lockForUpdate()->find($id);
         abort_unless($job, 404);
         $tender = $input['action'] === 'tender';
         $action = $tender ? 'tender' : 'report_'.$input['issue'];

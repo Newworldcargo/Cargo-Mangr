@@ -388,13 +388,18 @@ class MobileOperationsTest extends TestCase
         }
     }
 
-    private function exerciseMatching(string $screen, string $store, bool $direct): void
+    private function exerciseMatching(string $screen, string $store, bool $direct, bool $pooled): void
     {
         $s = $this->shipment->refresh();
         $body = ['mobile_action'=>'match','mass_g'=>4000,'revision'=>(int)$s->revision];
         $this->postJson($store,$body)->assertForbidden();
         config(['nwc_matching.enabled'=>true,'nwc_matching.automatic'=>true,'nwc_matching.mobile_checkins'=>true,
-            'nwc_matching.hubs'=>[$s->branch_id=>['lat'=>-15.387,'lon'=>28.31] + ($direct ? ['rider_max_g'=>5000] : [])]]);
+            'nwc_matching.hubs'=>[$s->branch_id=>['lat'=>-15.387,'lon'=>28.31] + ($direct ? ['rider_max_g'=>5000] : []) + ($pooled ? ['rider_pool'=>9001] : [])]]);
+        if ($pooled) {
+            $home = Branch::create(['name'=>'Rider base','email'=>'home@example.test','code'=>882,'user_id'=>$this->admin->id]);
+            config(["nwc_matching.hubs.$home->id"=>['lat'=>-15.387,'lon'=>28.31,'rider_max_g'=>5000,'rider_pool'=>9001]]);
+            DB::table('mobile_access_events')->where('user_id',$this->agent->id)->where('app','agent')->update(['branch_id'=>$home->id]);
+        }
         $this->get($screen)->assertOk()->assertSee('Automatic search queued')->assertSee('Check truck availability');
         $preview = ['mobile_action'=>'truck_preview','scenario'=>'customer_customer']+$body;
         $this->postJson($store,['scenario'=>'customer_warehouse']+$preview)->assertUnprocessable();
@@ -481,6 +486,16 @@ class MobileOperationsTest extends TestCase
                 $this->postJson($store,$body)->assertStatus(409);
                 config(["nwc_matching.fleet.$grant.direct"=>true]);
                 $matcher = app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class);
+                if ($pooled) {
+                    $this->assertArrayHasKey('agent_9001',$rows);
+                    config(['mobile_staging.linked_client_id'=>null]);
+                    $this->postJson($store,$body)->assertStatus(409);
+                    config(['mobile_staging.linked_client_id'=>$s->client_id]);
+                    config(["nwc_matching.hubs.$home->id.rider_pool"=>9002]);
+                    $this->assertTrue($matcher->unavailableNow(4000,'scooter',$s->branch_id));
+                    $this->postJson($store,$body)->assertStatus(409);
+                    config(["nwc_matching.hubs.$home->id.rider_pool"=>9001]);
+                }
                 $this->assertFalse($matcher->unavailableNow(4000,'scooter',$s->branch_id));
                 $this->assertTrue($matcher->unavailableNow(5001,'scooter',$s->branch_id));
                 $this->assertTrue($matcher->unavailableNow(4000,'cargo_van',$s->branch_id));
@@ -584,11 +599,9 @@ class MobileOperationsTest extends TestCase
             $waiting = DB::table('mobile_match_requests')->where('active_shipment',$s->id)->sole();
             $queue = app('queue')->connection('database');
             auth()->forgetGuards();
-            foreach (['cancelled','waiting'] as $state) {
-                $queued = $queue->pop('nwc-matching');
-                $this->assertNotNull($queued);
-                $queued->fire();
-            }
+            $queued = $queue->pop('nwc-matching');
+            $this->assertNotNull($queued);
+            $queued->fire();
             $this->actingAs($this->admin);
             (new \App\Jobs\MatchLocalShipment($waiting->id))->handle(app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class));
             $this->assertDatabaseHas('mobile_match_requests',['id'=>$waiting->id,'state'=>'offered']);
@@ -609,13 +622,23 @@ class MobileOperationsTest extends TestCase
 
     public function bookingPricing(): array
     {
-        return ['percentage float decline'=>[false,false,false,true], 'manual override'=>[true,false,true,false,true], 'direct rider'=>[true,false,true,false,false,true], 'automatic team'=>[true,false,true], 'staff price'=>[false], 'signed local quote'=>[true], 'isolated live gateway'=>[false, true], 'missed callback'=>[true, true]];
+        return ['percentage float decline'=>[false,false,false,true], 'manual override'=>[true,false,true,false,true], 'pooled rider'=>[true,false,true,false,false,true,true], 'direct rider'=>[true,false,true,false,false,true], 'automatic team'=>[true,false,true], 'staff price'=>[false], 'signed local quote'=>[true], 'isolated live gateway'=>[false, true], 'missed callback'=>[true, true]];
     }
 
     /** @dataProvider bookingPricing */
-    public function test_native_booking_enters_staff_review_and_dispatch_before_mobile_confirmation(bool $priced, bool $live = false, bool $auto = false, bool $percentageDecline = false, bool $manual = false, bool $direct = false): void
+    public function test_native_booking_enters_staff_review_and_dispatch_before_mobile_confirmation(bool $priced, bool $live = false, bool $auto = false, bool $percentageDecline = false, bool $manual = false, bool $direct = false, bool $pooled = false): void
     {
         if ($auto) $this->action('agent','decline',1)->assertOk();
+        if ($pooled) {
+            $client = Client::where('user_id',$this->customer->id)->sole();
+            $this->customer->forceFill(['role'=>User::ADMIN,'email_verified_at'=>now()])->saveOrFail();
+            DB::table('staging_customer_credentials')->insert(['id'=>$this->customer->id,'client_id'=>$client->id,
+                'email'=>$this->customer->email,'password'=>bcrypt('customer-only')]);
+            config(['mobile_staging.linked_client_id'=>$client->id]);
+            $session = \Modules\CustomerPortalApi\Models\StagingCustomerCredential::resolve($this->customer)->issue();
+            $this->tokens['customer'] = $session['token'];
+            $this->csrf = $session['csrfToken'];
+        }
         if ($priced) {
             \Modules\Cargo\Entities\ShipmentSetting::create(['key'=>'mobile_pricing_local_advance_enabled','value'=>'1']);
             config(['customerportalapi.booking_pricing.services.local.base_fee'=>55,
@@ -695,7 +718,7 @@ class MobileOperationsTest extends TestCase
                     attempts INTEGER, reserved_at INTEGER, available_at INTEGER, created_at INTEGER)');
             }
             config(['nwc_matching.enabled'=>true,'nwc_matching.automatic'=>true,
-                'nwc_matching.hubs'=>[$this->shipment->branch_id=>['lat'=>-15.387,'lon'=>28.31] + ($direct ? ['rider_max_g'=>5000] : [])]]);
+                'nwc_matching.hubs'=>[$this->shipment->branch_id=>['lat'=>-15.387,'lon'=>28.31] + ($direct ? ['rider_max_g'=>5000] : []) + ($pooled ? ['rider_pool'=>9001] : [])]]);
             $hubs = config('nwc_matching.hubs');
             $branch = $this->shipment->branch_id;
             config(['nwc_matching.hubs'=>[$branch=>['lat'=>0,'lon'=>0]]]);
@@ -720,22 +743,23 @@ class MobileOperationsTest extends TestCase
         $this->postJson($store,$issue)->assertUnprocessable();
         $bill = \App\Models\Transxn::sole();
         if ($auto) {
-            $this->assertSame($manual ? 0 : 1, DB::table('jobs')->where('queue','nwc-matching')->count());
+            $this->assertSame($manual ? 0 : 1, DB::table('mobile_match_requests')->where('state','awaiting_payment')->count());
             $queue = ['mobile_action'=>'queue_match','mass_g'=>4000,'revision'=>(int)$this->shipment->fresh()->revision];
             $this->get($screen)->assertOk()->assertSee($manual ? 'Auto-match for 15 minutes' : 'Automatic search queued');
             $this->postJson($store,$queue)->assertRedirect($screen);
             $this->postJson($store,$queue)->assertRedirect($screen);
-            $this->assertSame(1,DB::table('jobs')->where('queue','nwc-matching')->count());
+            $this->assertSame(0,DB::table('jobs')->where('queue','nwc-matching')->count());
             $waiting = DB::table('mobile_match_requests')->sole();
             $matching = app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class);
             $job = new \App\Jobs\MatchLocalShipment($waiting->id);
             $job->handle($matching);
-            $this->assertDatabaseHas('mobile_match_requests',['id'=>$waiting->id,'state'=>'waiting']);
+            $this->assertDatabaseHas('mobile_match_requests',['id'=>$waiting->id,'state'=>'awaiting_payment']);
             $this->get($screen)->assertOk()->assertSee('Cancel search');
             $this->postJson($store,['mobile_action'=>'cancel_match','request_id'=>$waiting->id])->assertRedirect($screen);
             $job->handle($matching);
             $this->assertDatabaseHas('mobile_match_requests',['id'=>$waiting->id,'state'=>'cancelled']);
             $this->postJson($store,$queue)->assertRedirect($screen);
+            if ($pooled) $this->travel(21)->minutes();
             config(['nwc_matching.automatic'=>false]);
         }
         if (!$auto) $this->postJson($store,$offer)->assertStatus(409);
@@ -754,6 +778,13 @@ class MobileOperationsTest extends TestCase
         $this->withToken($this->tokens['customer']);
         $base = '/api/v1/payments/invoices/'.$bill->id;
         $trace = ['id' => $bill->id, 'assignment' => null, 'steps' => []];
+        if ($pooled) {
+            $this->getJson('/api/v1/payments/invoices/999999/checkout')->assertForbidden();
+            $this->postJson('/api/v1/payments/intents',['invoiceId'=>999999])->assertForbidden();
+            $this->withHeader('X-CSRF-Token','invalid')->postJson('/api/v1/payments/intents',['invoiceId'=>$bill->id])->assertStatus(419);
+            $this->withHeader('X-CSRF-Token',$this->csrf);
+            $this->postJson('/api/v1/payments/intents',['invoiceId'=>$bill->id,'method'=>'card'])->assertUnprocessable();
+        }
         $this->getJson($base.'/intent')->assertOk()->assertJsonPath('data', null);
         $trace['checkout'] = $this->getJson($base.'/checkout')->assertOk()
             ->assertJsonPath('data.methods', ['mobile-money'])->json('data');
@@ -790,6 +821,13 @@ class MobileOperationsTest extends TestCase
             $this->artisan('payments:reconcile-mobile --report')->expectsOutput('customer succeeded 1')->assertExitCode(0);
             $this->assertDatabaseCount('staging_live_collections', 1);
             Http::assertSent(fn ($request) => $request->url() === 'https://blz.lipila.io/api/v1/collections/mobile-money');
+        }
+        if ($auto) {
+            $pending = DB::table('mobile_match_requests')->where('active_shipment',$this->shipment->id)->sole();
+            $this->assertSame('waiting',$pending->state);
+            $this->assertGreaterThan(now()->addMinutes(14)->toDateTimeString(),$pending->expires_at);
+            DB::transaction(fn () => \Modules\Cargo\Services\Mobile\DeliveryMatching::paymentConfirmed($this->shipment->fresh()));
+            $this->assertSame(1,DB::table('jobs')->where('queue','nwc-matching')->count());
         }
         $trace['intent'] = $this->getJson($base.'/requests/'.$trace['payment']['idempotencyKey'])
             ->assertOk()->assertJsonPath('data.status', 'succeeded')->json('data');
@@ -837,7 +875,7 @@ class MobileOperationsTest extends TestCase
         $draftQuery->update(['status'=>'submitted']);
         $this->assertTrue($clearance());
         if ($auto) {
-            $this->exerciseMatching($screen,$store,$direct);
+            $this->exerciseMatching($screen,$store,$direct,$pooled);
         } else {
             $this->get($screen)->assertOk()->assertSee('Send mobile offer');
             $this->post($store,$offer)->assertSessionHasNoErrors()->assertRedirect($screen);
@@ -981,12 +1019,19 @@ class MobileOperationsTest extends TestCase
         }
         $trace['evidence'] = $this->getJson('/api/v1/shipments/'.$this->shipment->id.'/proof-of-delivery')
             ->assertOk()->json('data');
-        $trace['proofDocument'] = $this->getJson('/api/v1/shipments/'.$this->shipment->id.'/proof-of-delivery-document')
-            ->assertOk()->json('data');
-        $this->assertStringContainsString($trace['receipts'][0]['receipt'], $trace['proofDocument']['content']);
-        $trace['notices'] = $this->getJson('/api/v1/notifications')->assertOk()->assertJsonCount(2, 'data')->json('data');
-        $trace['read'] = $this->patchJson('/api/v1/notifications/'.$trace['notices'][0]['id'].'/read')->assertOk()->json('data');
-        $this->postJson('/api/v1/notifications/read-all')->assertNoContent();
+        if ($pooled) {
+            // The linked customer session still cannot change the underlying staff account.
+            $this->patchJson('/api/v1/profile',['firstName'=>'Changed'])->assertForbidden();
+            $this->getJson('/api/v1/shipments/'.$this->shipment->id.'/proof-of-delivery-document')->assertForbidden();
+            $this->postJson('/api/v1/notifications/read-all')->assertForbidden();
+        } else {
+            $trace['proofDocument'] = $this->getJson('/api/v1/shipments/'.$this->shipment->id.'/proof-of-delivery-document')
+                ->assertOk()->json('data');
+            $this->assertStringContainsString($trace['receipts'][0]['receipt'], $trace['proofDocument']['content']);
+            $trace['notices'] = $this->getJson('/api/v1/notifications')->assertOk()->assertJsonCount(2, 'data')->json('data');
+            $trace['read'] = $this->patchJson('/api/v1/notifications/'.$trace['notices'][0]['id'].'/read')->assertOk()->json('data');
+            $this->postJson('/api/v1/notifications/read-all')->assertNoContent();
+        }
         if (!$direct && !$live && ($file = getenv('NWC_MOBILE_FIXTURES'))) {
             file_put_contents($file.($priced ? '.signed' : '.manual'), json_encode($trace, JSON_THROW_ON_ERROR));
         }

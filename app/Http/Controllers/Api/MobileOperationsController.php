@@ -339,7 +339,7 @@ final class MobileOperationsController
             ->filter(fn ($row) => \Modules\Cargo\Services\Mobile\DeliveryMatching::enabled((int) $row->branch_id))
             ->map(fn ($row) => [
                 'shipmentId' => (string) $row->shipment_id,
-                'startedAt' => $row->created_at ? \Carbon\Carbon::parse($row->created_at)->getTimestamp() : null,
+                'startedAt' => \Carbon\Carbon::parse($row->expires_at)->subMinutes(15)->getTimestamp(),
                 'stage' => $row->state === 'waiting' && $row->expires_at > now()->toDateTimeString() ? 'matching' : 'timed_out',
                 'expiresAt' => \Carbon\Carbon::parse($row->expires_at)->getTimestamp(),
             ]);

@@ -47,6 +47,24 @@ final class DeliveryMatching
         return true;
     }
 
+    // Go ranks all nearby Agents in a configured service area in a single request.
+    // The local observation retains its actual branch for custody and team checks.
+    private static function engineScope(string $role, int $branch): string
+    {
+        $pool = config('nwc_matching.hubs')[$branch]['rider_pool'] ?? null;
+        return $role.'_'.($role === 'agent' && is_int($pool) && $pool > 0 ? $pool : $branch);
+    }
+
+    public static function serves(int $home, int $pickup, int $grams): bool
+    {
+        if (!self::direct($pickup,$grams)) return false;
+        if ($home === $pickup) return true;
+        $hubs = config('nwc_matching.hubs');
+        $pool = $hubs[$pickup]['rider_pool'] ?? null;
+        return is_int($pool) && $pool > 0 && ($hubs[$home]['rider_pool'] ?? null) === $pool
+            && self::direct($home,$grams);
+    }
+
     // Only dispatch can confirm a match for a route.
     // Do not expose identities, positions or fleet counts in a customer quote.
     public function unavailableNow(int $grams = 1, ?string $vehicle = null, ?int $branch = null): bool
@@ -55,7 +73,11 @@ final class DeliveryMatching
         $hubs = config('nwc_matching.hubs', []);
         if (!$fleet || !$hubs || !is_array($fleet) || !is_array($hubs)) return false;
         $branches = array_filter(array_keys($hubs), fn ($id) => is_int($id) && self::enabled($id));
-        if ($branch) $branches = array_intersect($branches,[$branch]);
+        $rider = in_array($vehicle,[null,'scooter'],true);
+        if ($branch) {
+            $branches = array_filter($branches, fn ($id) => $id === $branch
+                || ($rider && self::serves($id,$branch,$grams)));
+        }
         if (!$branches) return false;
 
         $online = DB::table('mobile_availability as a')
@@ -71,7 +93,7 @@ final class DeliveryMatching
             if (!isset($fleet[$grant->id])) continue;
             $fix = $this->observation($this->opaque('grant:'.$grant->id), $grant->app.'_'.$grant->branch_id, $grams);
             if (!$fix || $fix['revision'] != $grant->revision) continue;
-            if (self::direct($grant->branch_id,$grams) && in_array($vehicle,[null,'scooter'],true)) {
+            if ($rider && self::direct($branch ?: $grant->branch_id,$grams)) {
                 if ($grant->app === 'agent' && ($fleet[$grant->id]['direct'] ?? false) === true) return false;
                 continue;
             }
@@ -192,7 +214,7 @@ final class DeliveryMatching
         $scope = $grant->app.'_'.$grant->branch_id;
         $id = $this->opaque('grant:'.$grant->id);
         $vehicle = $this->opaque('vehicle:'.$f['vehicle']);
-        $result = app(CollectionPlanner::class)->courier($id, $vehicle, $scope, $f['capacity_g'],
+        $result = app(CollectionPlanner::class)->courier($id, $vehicle, self::engineScope($grant->app,$grant->branch_id), $f['capacity_g'],
             $this->point($f['position']), gmdate('Y-m-d\TH:i:s\Z', $f['observed_at']));
         // The engine call is outside locks. Publish Laravel eligibility only if the
         // same grant, device and availability survived it, and never extend the fix.
@@ -329,7 +351,13 @@ final class DeliveryMatching
             $ranked = array_values(array_unique($ids[$role]));
             abort_if(count($ranked) > MatchingTeam::MAX_PER_ROLE,503,'Matching shortlist exceeds review limit. Select a team manually.');
             foreach ($ranked as $id) {
-                $row = $this->observation($id,$role.'_'.$branch,$grams);
+                $scope = $role.'_'.$branch;
+                if ($direct) {
+                    $scope = Cache::get('courier:'.$id)['scope'] ?? '';
+                    if (!preg_match('/^agent_([1-9][0-9]*)$/D',$scope,$match)
+                        || !self::serves((int)$match[1],$branch,$grams)) continue;
+                }
+                $row = $this->observation($id,$scope,$grams);
                 if (!$row) continue;
                 $rows[$role][$id] = $row;
                 $users[] = (int) $row['user'];
@@ -395,7 +423,7 @@ final class DeliveryMatching
         foreach ($rows as $role=>$ranked) {
             foreach ($ranked as $id=>$row) {
                 if (!isset($rows['driver']) && (config('nwc_matching.fleet')[$row['grant']]['direct'] ?? false) !== true) continue;
-                $candidate = $this->eligibleCandidate($id,$row,$role.'_'.$branch,$grams,$shipment->id,
+                $candidate = $this->eligibleCandidate($id,$row,$row['scope'],$grams,$shipment->id,
                     $customer === null ? null : (int) $customer,$vehicles[$row['vehicle']]);
                 if ($candidate) $eligible[$role][] = $candidate;
             }
@@ -440,7 +468,7 @@ final class DeliveryMatching
             $fingerprint = $this->approvalFingerprint($actor,$s,$grams);
             $existing = DB::table('mobile_match_requests')->where('active_shipment',$s->id)->lockForUpdate()->first();
             if ($existing) {
-                if ($existing->expires_at>now()->toDateTimeString()) {
+                if ($existing->state === 'awaiting_payment' || $existing->expires_at>now()->toDateTimeString()) {
                     abort_unless($existing->actor_id==$actor->id && hash_equals($existing->fingerprint,$fingerprint),409);
                     return $existing->id;
                 }
@@ -449,13 +477,29 @@ final class DeliveryMatching
             }
             $id = DB::table('mobile_match_requests')->insertGetId([
                 'shipment_id'=>$s->id,'active_shipment'=>$s->id,'actor_id'=>$actor->id,'mass_g'=>$grams,
-                'fingerprint'=>$fingerprint,'state'=>'waiting','expires_at'=>now()->addMinutes(15),
+                'fingerprint'=>$fingerprint,'state'=>$s->paid ? 'waiting' : 'awaiting_payment',
+                // The non-null deadline applies only in waiting state. Settlement starts the clock.
+                'expires_at'=>$s->paid ? now()->addMinutes(15) : now(),
                 'created_at'=>now(),'updated_at'=>now(),
             ]);
             // Use the same database transaction as the approval. No customer data in the queue.
-            \App\Jobs\MatchLocalShipment::dispatch($id)->onConnection('database')->onQueue('nwc-matching')->beforeCommit();
+            if ($s->paid) \App\Jobs\MatchLocalShipment::dispatch($id)->onConnection('database')->onQueue('nwc-matching')->beforeCommit();
             return $id;
         });
+    }
+
+    /** Called under the settlement shipment lock. Never create approval from a payment. */
+    public static function paymentConfirmed(Shipment $shipment): void
+    {
+        if (!app()->environment('staging') || !$shipment->paid || $shipment->booking_source !== 'online_booking') return;
+        $request = DB::table('mobile_match_requests')->where('active_shipment',$shipment->id)
+            ->where('state','awaiting_payment')->lockForUpdate()->first();
+        if (!$request) return;
+        // The worker rechecks the signed approval, receipt and current permissions before ranking.
+        DB::table('mobile_match_requests')->where('id',$request->id)->update([
+            'state'=>'waiting','expires_at'=>now()->addMinutes(15),'updated_at'=>now(),
+        ]);
+        \App\Jobs\MatchLocalShipment::dispatch($request->id)->onConnection('database')->onQueue('nwc-matching')->beforeCommit();
     }
 
     public function cancel(User $actor, int $shipment, int $id): void
@@ -481,7 +525,7 @@ final class DeliveryMatching
             $round = bin2hex(random_bytes(16));
             $roles = count($points) === 2 ? ['agent'] : ['agent','driver'];
             foreach ($roles as $i=>$role) {
-                $scope = $role.'_'.$branch;
+                $scope = self::engineScope($role,$branch);
                 $ids[$role] = $engine->delivery($scope,$this->opaque("$shipment->id:$revision:$scope:$round"),
                     $points[$i],$points[$i+1],$grams);
                 if (!$ids[$role]) break;

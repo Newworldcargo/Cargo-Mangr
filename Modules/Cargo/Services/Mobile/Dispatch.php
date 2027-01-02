@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Modules\Cargo\Entities\{Client, ClientShipmentLog, Shipment, ShipmentDispatchEntry, ShipmentLog};
 use Modules\Cargo\Services\ShipmentDispatchService;
+use Modules\CustomerPortalApi\Models\StagingCustomerCredential;
 use Modules\CustomerPortalApi\Services\Portal\StagingDeviceGrant;
 use Modules\CustomerPortalApi\Services\Portal\PortalCustomerAccess;
 use Modules\CustomerPortalApi\Services\Portal\StagingOtp;
@@ -47,6 +48,20 @@ final class Dispatch
         };
     }
 
+    // The exact approved grant owns the assignment, even after a pool is disabled.
+    // This exception cannot grant access to branch lists or to two-person jobs.
+    public static function assignedTo($query, object $grant, string $prefix = ''): void
+    {
+        $query->where($prefix.$grant->app.'_grant',$grant->id)
+            ->where(function ($scope) use ($grant,$prefix) {
+                $scope->where($prefix.'branch_id',$grant->branch_id);
+                if ($grant->app === 'agent') {
+                    $scope->orWhere(fn ($direct) => $direct->whereNull($prefix.'driver_grant')
+                        ->whereNull($prefix.'driver_id'));
+                }
+            });
+    }
+
     public static function captainMatches($query, string $table): void
     {
         $query->whereColumn('a.driver_id', "$table.captain_id")
@@ -82,10 +97,12 @@ final class Dispatch
         return DB::transaction(function () use ($shipment, $agent, $driver, $position, $minutes, $actor, $revision, $lastJob, $directGrams) {
             $a = Operator::current($agent, 'agent');
             $d = $driver === null ? null : Operator::current($driver, 'driver');
-            $s = self::eligible(true, !$d)->whereKey($shipment)->where('branch_id', $a->grant->branch_id)
+            $s = self::eligible(true, !$d)->whereKey($shipment)
+                ->when($d,fn ($q) => $q->where('branch_id', $a->grant->branch_id))
                 ->where('captain_id', $d?->grant->profile_id)->lockForUpdate()->firstOrFail();
             if (!$d) {
                 abort_unless($actor && $lastJob === 0 && $directGrams && DeliveryMatching::riderTrip($s,$directGrams)
+                    && DeliveryMatching::serves($a->grant->branch_id,$s->branch_id,$directGrams)
                     && (MatchingConsent::equipment($a)['direct'] ?? false) === true,409);
             }
             abort_unless((!$d || $a->grant->branch_id == $d->grant->branch_id)
@@ -105,7 +122,10 @@ final class Dispatch
             $customer = Client::whereKey($s->client_id)->where('is_archived', 0)->value('user_id');
             abort_if(!$customer || in_array((int) $customer, [$agent, $driver], true), 409);
             $owner = User::find($customer);
-            abort_unless($owner && $owner->verified && StagingOtp::customer($owner)
+            $linked = StagingCustomerCredential::resolve($owner);
+            $canConfirm = $linked && $linked->linked() && $linked->password
+                && $linked->client_id == $s->client_id && StagingOtp::customer($linked);
+            abort_unless($owner && $owner->verified && ($canConfirm || StagingOtp::customer($owner))
                 && app(PortalCustomerAccess::class)->clientFor($owner)?->id == $s->client_id, 409,
                 'The customer must be eligible to confirm receipt.');
             $prior = DB::table('mobile_assignments')->where('active_shipment', $shipment)->lockForUpdate()->first();
@@ -161,7 +181,7 @@ final class Dispatch
         if ($role === 'customer') {
             $query->where('customer_id', $user);
         } else {
-            $query->where($role.'_grant', $operator->grant->id)->where('branch_id', $operator->grant->branch_id);
+            self::assignedTo($query,$operator->grant);
         }
         $job = $query->lockForUpdate()->first();
         abort_unless($job, 404);

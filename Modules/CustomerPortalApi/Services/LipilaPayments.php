@@ -264,6 +264,14 @@ class LipilaPayments
                 'intent_id' => $intent->intent_id, 'amount' => $receipt->amount, 'currency' => $intent->currency,
                 'provider_reference' => $intent->provider_reference,
             ], 'Online payment confirmed by Lipila.');
+            if (app()->environment('staging') && $shipment->booking_source === 'online_booking') {
+                // A dispatch failure must never reverse a verified payment.
+                try {
+                    DB::transaction(fn () => \Modules\Cargo\Services\Mobile\DeliveryMatching::paymentConfirmed($shipment));
+                } catch (\Throwable $error) {
+                    report($error);
+                }
+            }
         });
     }
 

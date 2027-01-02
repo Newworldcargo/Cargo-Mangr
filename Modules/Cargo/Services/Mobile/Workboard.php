@@ -20,8 +20,8 @@ final class Workboard
             ->whereColumn('shipments.client_id', 'a.client_id')->whereColumn('c.user_id', 'a.customer_id')
             ->where('c.is_archived', 0)->whereColumn('shipments.revision', 'a.shipment_revision')
             ->where(fn ($q) => Dispatch::captainMatches($q,'shipments'))
-            ->where('shipments.branch_id', $g->branch_id)->where('a.branch_id', $g->branch_id)
-            ->where('a.'.$g->app.'_grant', $g->id)
+            ->whereColumn('shipments.branch_id','a.branch_id')
+            ->where(fn ($q) => Dispatch::assignedTo($q,$g,'a.'))
             ->where(fn ($q) => $q->whereNull('a.expires_at')->orWhere('a.expires_at', '>', now()))
             ->where(function ($q) {
                 $transit = ['in_transit', 'awaiting_customer'];
@@ -44,7 +44,7 @@ final class Workboard
     {
         $g = $operator->grant;
         return DB::table('mobile_dispatch_events as e')->join('mobile_assignments as a', 'e.assignment_id', '=', 'a.id')
-            ->where('a.'.$g->app.'_grant', $g->id)->where('a.branch_id', $g->branch_id)
+            ->where(fn ($q) => Dispatch::assignedTo($q,$g,'a.'))
             ->when($g->app === 'driver', fn ($q) => $q->where('e.state', '!=', 'agent_offer')->where('e.revision', '>', 1));
     }
 

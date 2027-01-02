@@ -52,7 +52,7 @@ final class Conversation
         } else {
             abort_unless(in_array($role, ['agent','driver'], true) && $access->app === $role
                 && $access->user_id == $user, 403);
-            $scope->where("a.{$role}_grant", $access->id)->where('a.branch_id', $access->branch_id);
+            Dispatch::assignedTo($scope,$access,'a.');
         }
         if (!$assignment) {
             $jobs = $scope->addSelect(['last_message' => DB::table('mobile_messages as m')

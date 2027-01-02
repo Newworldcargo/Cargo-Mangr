@@ -64,7 +64,8 @@ class DispatchController extends Controller
                 ->where('g.branch_id',$item->branch_id)->where('g.granted',true)->where('u.verified',true)
                 ->where('u.id','!=',$item->captain->user_id)->orderBy('u.name')->get(['u.name','u.id']) : [];
             $search = DeliveryMatching::enabled($item->branch_id)
-                ? DB::table('mobile_match_requests')->where('active_shipment',$id)->where('expires_at','>',now())->first() : null;
+                ? DB::table('mobile_match_requests')->where('active_shipment',$id)
+                    ->where(fn ($q) => $q->where('state','awaiting_payment')->orWhere('expires_at','>',now()))->first() : null;
             return response()->view('cargo::adminLte.pages.dispatch.mobile',compact('search','item','booking','bill','canIssue',
                 'chat','threads','incident','ownership','canReviewIncident','canOpenStaffReview','countExpected','witnessActor','cleared','job','count','events','earnings','active','canOffer','agents'))->header('Cache-Control','private, no-store');
         }
@@ -267,7 +268,7 @@ class DispatchController extends Controller
                 if ($request->boolean('auto_dispatch', true) && ($grams = DeliveryMatching::defaultLoad($shipment))) {
                     try {
                         app(DeliveryMatching::class)->queue($request->user(), $shipment->id, (int) $shipment->revision, $grams);
-                        $message .= ' Automatic search queued for 15 minutes. Offers require verified payment.';
+                        $message .= ' The 15-minute search starts when payment is verified.';
                     } catch (\Throwable $error) {
                         if (!$error instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) {
                             report($error);

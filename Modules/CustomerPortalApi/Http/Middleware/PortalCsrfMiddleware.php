@@ -12,10 +12,28 @@ use Modules\CustomerPortalApi\Services\Portal\PortalBffService;
 class PortalCsrfMiddleware
 {
     // Exact customer operations only. Never expose staff profile or account management.
-    private function linkedOperation(Request $request): bool
+    private function linkedOperation(Request $request, StagingCustomerCredential $credential): bool
     {
         $uri = $request->route()->uri();
         if (!str_starts_with($uri, 'api/v1/')) return false;
+        if (str_starts_with($uri,'api/v1/payments/')) {
+            // Only Customer mobile checkout on this linked profile's local booking.
+            $invoice = match ($request->method().' '.substr($uri,7)) {
+                'GET payments/invoices/{invoice}/intent',
+                'GET payments/invoices/{invoice}/checkout',
+                'GET payments/invoices/{invoice}/requests/{requestKey}' => $request->route('invoice'),
+                'POST payments/intents' => $request->input('invoiceId'),
+                'GET payments/intents/{intent}' => \Modules\CustomerPortalApi\Models\PortalPaymentIntent::where(
+                    'intent_id',$request->route('intent'))->where('client_id',$credential->client_id)->value('invoice_id'),
+                default => null,
+            };
+            if ((!is_string($invoice) && !is_int($invoice)) || !ctype_digit((string)$invoice)) return false;
+            return \App\Models\Transxn::whereKey($invoice)->whereHas('shipment', fn ($q) => $q
+                ->where('client_id',$credential->client_id)->where('booking_source','online_booking')
+                ->whereExists(fn ($b) => $b->selectRaw('1')->from('online_booking_requests as b')
+                    ->whereColumn('b.shipment_id','shipments.id')->whereColumn('b.client_id','shipments.client_id')
+                    ->where('b.service','local')->where('b.status','accepted')))->exists();
+        }
         return in_array(substr($uri, 7), match ($request->method()) {
             'GET' => [
                 'profile', 'reference-data', 'shipments', 'shipments/{shipment}', 'shipments/{shipment}/payments',
@@ -46,7 +64,7 @@ class PortalCsrfMiddleware
 
             if (!$exempt && ($credential = StagingCustomerCredential::fromToken($request))) {
                 if (!$request->is('api/v1/session', 'api/v1/auth/logout', 'api/v1/auth/password/change', 'api/v1/auth/password/verify')
-                    && !($credential->device() && $this->linkedOperation($request))) {
+                    && !($credential->device() && $this->linkedOperation($request,$credential))) {
                     return $this->problem($request, 'FORBIDDEN', 'Customer authentication only.', 403);
                 }
                 $provided = (string) $request->header(config('customerportalapi.csrf_header', 'X-CSRF-Token'));
