@@ -103,6 +103,7 @@ def render(source, address):
              r'    ~^staging\.newworldcargo\.com:PUT:/api/v1/files/'+file_id+r'/content$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/files/'+file_id+r'/complete$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/(notifications|notifications/preferences|profile|shipment-drafts|saved-places|recipients|reference-data)(?:\?.*)?$ $nwc_staging_customer_gate;'+'\n'
+             r'    ~^staging\.newworldcargo\.com:GET:/api/v1/shipments/[1-9][0-9]*/payments$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:GET:/api/v1/shipments/[1-9][0-9]*/proof-of-delivery(-document)?$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:PATCH:/api/v1/notifications/[a-fA-F0-9-]+/read$ $nwc_staging_customer_gate;'+'\n'
              r'    ~^staging\.newworldcargo\.com:POST:/api/v1/notifications/read-all$ $nwc_staging_customer_gate;'+'\n'
@@ -320,7 +321,7 @@ def probe():
     checks += [('mobile/'+role+'/current-stop'+suffix,body,401) for role in ROLES
                for suffix,body in [('',None),('/start',{}),('/end',{})]]
     checks += [('mobile/'+role+'/assignments/1/location/reply',{},401) for role in ROLES]
-    checks += [(path,None,401) for path in ('profile','shipments','bookings?per_page=50','invoices',
+    checks += [(path,None,401) for path in ('profile','shipments','shipments/1/payments','bookings?per_page=50','invoices',
               'payments/invoices/1/requests/'+file_id,
               'notifications','mobile/customer/dashboard','mobile/customer/assignments/1/confirmation?revision=7',
               'mobile/driver/deliveries/1')]

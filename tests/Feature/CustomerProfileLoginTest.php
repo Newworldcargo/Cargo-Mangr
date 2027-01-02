@@ -7,6 +7,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Modules\Cargo\Entities\Client;
+use Modules\Cargo\Entities\Shipment;
 use Modules\CustomerPortalApi\Models\StagingCustomerCredential;
 use Modules\CustomerPortalApi\Services\Portal\PortalPasswordChallenge;
 use Modules\CustomerPortalApi\Services\Portal\StagingOtp;
@@ -107,6 +108,20 @@ class CustomerProfileLoginTest extends TestCase
         $other->email = 'second@example.test';
         $other->code = 988;
         $other->save();
+        $shipment = Shipment::create([
+            'client_id'=>$this->client->id, 'code'=>'PAY-SUMMARY', 'status_id'=>Shipment::SAVED_STATUS,
+            'type'=>Shipment::DROPOFF, 'shipping_date'=>now()->toDateString(),
+            'client_phone'=>$this->client->responsible_mobile, 'from_country_id'=>1, 'from_state_id'=>1,
+            'to_country_id'=>1, 'to_state_id'=>1,
+        ]);
+        $path = "/api/v1/shipments/{$shipment->id}/payments";
+        $this->withToken($limited['token'])->getJson($path)->assertForbidden();
+        $this->withToken($session['token'])->getJson($path)->assertOk()->assertJsonStructure(['data'=>['remaining','status']]);
+        $this->postJson($path.'/checkout')->assertForbidden();
+        $shipment->update(['client_id'=>$other->id]);
+        $this->getJson($path)->assertNotFound();
+        $this->assertGuest('web');
+
         DB::table('customer_portal_shipment_drafts')->where('id', $draft->id)->update(['client_id'=>$other->id]);
         $this->getJson('/api/v1/shipment-drafts/'.$draft->id)->assertNotFound();
         $this->deleteJson('/api/v1/shipment-drafts/'.$draft->id)->assertNotFound();

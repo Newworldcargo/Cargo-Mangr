@@ -18,7 +18,8 @@ class PortalCsrfMiddleware
         if (!str_starts_with($uri, 'api/v1/')) return false;
         return in_array(substr($uri, 7), match ($request->method()) {
             'GET' => [
-                'profile', 'reference-data', 'shipments', 'shipments/{shipment}', 'bookings', 'bookings/{booking}',
+                'profile', 'reference-data', 'shipments', 'shipments/{shipment}', 'shipments/{shipment}/payments',
+                'bookings', 'bookings/{booking}',
                 'shipment-drafts', 'shipment-drafts/{draft}', 'shipment-drafts/requests/{key}',
                 'shipment-drafts/{draft}/submission', 'invoices', 'invoices/{invoice}', 'payment-methods',
                 'wallet', 'wallet/transactions', 'notifications', 'notifications/preferences',

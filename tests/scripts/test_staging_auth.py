@@ -186,6 +186,14 @@ class StagingRunnerTest(unittest.TestCase):
         self.assertIsNone(gate('GET', 'mobile/driver/realtime/token'))
         self.assertIsNone(gate('POST', 'mobile/admin/realtime/token'))
         self.assertIsNone(gate('PATCH', 'profile'))
+        summary = 'shipments/42/payments'
+        self.assertEqual('$nwc_staging_customer_gate', gate('GET', summary))
+        self.assertIsNone(gate('GET', summary, 'newworldcargo.com'))
+        for method in ('POST', 'PATCH', 'DELETE'):
+            self.assertIsNone(gate(method, summary))
+        for path in ('shipments/0/payments', 'shipments/abc/payments', summary+'?x=1', summary+'/checkout'):
+            self.assertIsNone(gate('GET', path))
+        self.assertIsNone(gate('POST', summary+'/checkout'))
         lookup = 'payments/invoices/2/requests/' + file_id
         self.assertIsNone(gate('GET', lookup + '?extra=1'))
         self.assertIsNone(gate('GET', lookup[:-1]))
