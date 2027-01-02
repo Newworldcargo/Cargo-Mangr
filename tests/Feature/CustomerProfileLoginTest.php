@@ -149,6 +149,30 @@ class CustomerProfileLoginTest extends TestCase
         $this->assertGuest('web');
     }
 
+    public function test_customer_only_enrollment_is_scoped_and_revocable(): void
+    {
+        $this->owner->forceFill(['email_verified_at'=>null])->save();
+        $before = $this->owner->refresh()->getRawOriginal();
+        $this->enroll();
+        $key = $this->owner->id.':'.$this->client->id;
+        config(['mobile_staging.linked_client_id'=>987654,
+            'mobile_staging.customer_enrollments'=>[$key=>'other@example.test']]);
+        $this->assertNull(StagingCustomerCredential::resolve($this->owner));
+        config(['mobile_staging.customer_enrollments'=>[$key=>$this->owner->email]]);
+        $legacy = new StagingCustomerCredential();
+        $legacy->client_id = 987654;
+        $this->assertTrue($legacy->linked());
+        StagingCustomerCredential::resolve($this->owner)->setCustomerPassword('customer-secret');
+        $this->postJson(self::AUTH.'login', self::LOGIN + ['password'=>'admin-secret'])->assertUnauthorized();
+        $session = $this->login('customer-secret');
+        $this->withToken($session['token'])->getJson('/api/v1/shipments')->assertOk();
+        $this->assertGuest('web');
+        $this->assertSame($before, $this->owner->refresh()->getRawOriginal());
+        config(['mobile_staging.customer_enrollments'=>[]]);
+        $this->getJson('/api/v1/session')->assertUnauthorized();
+        $this->postJson(self::AUTH.'login', self::LOGIN + ['password'=>'customer-secret'])->assertUnauthorized();
+    }
+
     public function test_reset_and_login_never_use_admin_password_or_web_guard(): void
     {
         $this->enroll();

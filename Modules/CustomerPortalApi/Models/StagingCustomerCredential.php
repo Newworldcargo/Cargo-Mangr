@@ -21,8 +21,18 @@ final class StagingCustomerCredential extends Model
 
     public function linked(): bool
     {
-        return (string) config('mobile_staging.linked_client_id') === (string) $this->client_id
-            && (int) $this->client_id > 0;
+        return (int) $this->client_id > 0 && (
+            (string) config('mobile_staging.linked_client_id') === (string) $this->client_id
+            || $this->enrolledForCustomerApp()
+        );
+    }
+
+    private function enrolledForCustomerApp(): bool
+    {
+        $entries = config('mobile_staging.customer_enrollments');
+        $email = is_array($entries) ? ($entries[$this->id.':'.$this->client_id] ?? null) : null;
+        return app()->environment('staging') && is_string($email) && filter_var($email, FILTER_VALIDATE_EMAIL)
+            && strcasecmp($email, (string) $this->email) === 0;
     }
 
     public function device(): ?object
@@ -49,11 +59,16 @@ final class StagingCustomerCredential extends Model
     public static function resolve(?User $owner): ?self
     {
         if (!app()->environment('staging') || !$owner || (int) $owner->role !== User::ADMIN
-            || !$owner->verified || !$owner->email_verified_at) {
+            || !$owner->verified) {
             return null;
         }
         $credential = self::find($owner->id);
         if (!$credential || strcasecmp($credential->email, $owner->email) !== 0) {
+            return null;
+        }
+        // Explicit staging enrollment authorizes this customer identity only.
+        // Never set the administrator's email verification timestamp.
+        if (!$owner->email_verified_at && !$credential->enrolledForCustomerApp()) {
             return null;
         }
         $client = app(PortalCustomerAccess::class)->clientFor($owner);
