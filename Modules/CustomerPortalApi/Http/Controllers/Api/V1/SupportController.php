@@ -3,6 +3,7 @@
 namespace Modules\CustomerPortalApi\Http\Controllers\Api\V1;
 
 use Illuminate\Http\Request;
+use Modules\Cargo\Services\SupportThread;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Modules\CustomerPortalApi\Http\Resources\SupportCaseResource;
@@ -17,7 +18,7 @@ class SupportController extends PortalController
     {
         $user = $this->customerContext->user();
         $cases = SupportCase::where('user_id', $user->id)
-            ->orderByDesc('created_at')
+            ->orderByDesc('updated_at')->orderByDesc('id')
             ->limit(100)
             ->get();
 
@@ -107,7 +108,26 @@ class SupportController extends PortalController
             return $this->problem($request, 'NOT_FOUND', 'Support case not found.', 404);
         }
 
-        return $this->success($request, (new SupportCaseResource($model))->resolve($request));
+        return $this->conversation($request, $model);
+    }
+
+    public function reply(Request $request, $case)
+    {
+        $input = $request->validate([
+            'body'=>['required','string','max:4000'],
+            'lastMessageId'=>['required','integer','min:0'],
+        ]);
+        $model = app(SupportThread::class)->append($this->customerContext->user(), $case,
+            false, $input['body'], $input['lastMessageId']);
+        return $this->conversation($request, $model);
+    }
+
+    private function conversation(Request $request, SupportCase $model)
+    {
+        return $this->success($request, (new SupportCaseResource($model))->resolve($request) + [
+            'messages'=>app(SupportThread::class)->messages($model),
+            'canReply'=>in_array($model->status,['open','in_progress'], true),
+        ]);
     }
 
     public function attachEvidence(Request $request, $case)

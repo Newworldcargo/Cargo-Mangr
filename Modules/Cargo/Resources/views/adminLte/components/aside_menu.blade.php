@@ -7,6 +7,14 @@ $client = 4;
 $driver = 5;
 @endphp
 
+@if ((int) $user_role === $admin)
+<li class="nav-item">
+    <a href="{{ route('cargo.support.inbox') }}" class="nav-link">
+        <i class="fas fa-headset fa-fw"></i><p>Customer support</p>
+    </a>
+</li>
+@endif
+
 @if (!in_array((int) $user_role, [$client, $driver], true) && ($user_role == $admin || auth()->user()->can('view-online-bookings')))
 <li class="nav-item">
     <a href="{{ fr_route('shipments.online-bookings') }}"

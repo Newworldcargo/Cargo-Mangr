@@ -14,6 +14,11 @@
 use Illuminate\Support\Facades\Route;
 use Mcamara\LaravelLocalization\Facades\LaravelLocalization;
 
+Route::middleware('auth')->group(function () {
+    Route::get('admin/customer-support/{ticket?}', 'SupportController@inbox')->whereNumber('ticket')->name('cargo.support.inbox');
+    Route::post('admin/customer-support/{ticket}/reply', 'SupportController@reply')->whereNumber('ticket')->name('cargo.support.reply');
+});
+
 Route::get('/paystack/payment/callback', 'PaystackController@handleGatewayCallback');
 Route::get('/instamojo/payment/pay-success', 'InstamojoController@success')->name('instamojo.success');
 Route::get('/payment/callback', 'PaymentCallbackController@store')->name('callback.success');

@@ -1251,6 +1251,41 @@ class MobileOperationsTest extends TestCase
         $this->reportIssue('agent', 'pickup_failed', 3)->assertForbidden();
     }
 
+    public function test_support_inbox_is_admin_only_and_posts_replies(): void
+    {
+        $case = \Modules\Cargo\Entities\Support::create(['user_id'=>$this->customer->id,'subject'=>'Status','category'=>'general','message'=>'Check it','status'=>'open','priority'=>'normal']);
+        $path = route('cargo.support.reply', $case->id);
+        $this->withSession(['_token'=>'inbox-test']);
+        $body = ['lastMessageId'=>'0','body'=>'Reply from admin', '_token'=>'inbox-test'];
+        $this->actingAs($this->customer,'web')->post($path,$body)->assertForbidden();
+        $this->get(route('cargo.support.inbox'))->assertForbidden();
+        $this->actingAs($this->admin,'web')->post($path,$body)->assertRedirect(route('cargo.support.inbox',$case->id));
+        $this->assertDatabaseHas('support_case_messages',['support_id'=>$case->id,'body'=>$body['body'],'from_support'=>true]);
+        $this->get(route('cargo.support.inbox',$case->id))->assertOk()->assertSee('Reply from admin');
+    }
+
+    public function test_customer_support_replies_are_private_ordered_and_guarded_against_replay(): void
+    {
+        $this->withToken($this->tokens['customer'])->withHeader('X-CSRF-Token', $this->csrf);
+        $url = '/api/v1/support/cases';
+        $id = $this->postJson($url, ['category'=>'customer-support','subject'=>'Order status','detail'=>'Pickup time?'])->assertCreated()->json('data.id');
+        $path = "$url/$id";
+        $this->getJson($path)->assertOk()->assertJsonPath('data.messages', [])->assertJsonPath('data.canReply', true);
+        $body = ['lastMessageId'=>0, 'body'=>'Please check today'];
+        $first = $this->postJson("$path/messages", $body)->assertOk()->assertJsonPath('data.messages.0.sender','customer')->json('data.messages.0.id');
+        $this->postJson("$path/messages",$body)->assertStatus(409);
+        $this->postJson("$path/messages",['body'=>' ','lastMessageId'=>$first])->assertStatus(422);
+        $foreign = \Modules\Cargo\Entities\Support::create(['user_id'=>$this->driver->id,'subject'=>'Private','category'=>'general','message'=>'Private','status'=>'open','priority'=>'normal']);
+        $this->getJson("$url/$foreign->id")->assertNotFound();
+        $this->postJson("$url/$foreign->id/messages",$body)->assertNotFound();
+        app(\Modules\Cargo\Services\SupportThread::class)->append($this->admin,$id,true,'Checking now',$first);
+        $second = $this->getJson($path)->assertOk()->assertJsonPath('data.messages.1.sender','support')
+            ->assertJsonPath('data.messages.1.body','Checking now')->json('data.messages.1.id');
+        \Modules\Cargo\Entities\Support::whereKey($id)->update(['status'=>'resolved']);
+        $this->postJson("$path/messages",['body'=>'Customer follow-up','lastMessageId'=>$second])->assertStatus(409);
+        $this->assertDatabaseCount('support_case_messages',2);
+    }
+
     public function test_incident_customer_support_checks_ownership_and_reuses_identical_active_cases(): void
     {
         $this->withToken($this->tokens['customer'])->withHeader('X-CSRF-Token', $this->csrf);
