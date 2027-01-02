@@ -63,9 +63,14 @@ final class MobileOperationsController
             $input = $request->validate(['revision'=>'required|integer|min:1','consent'=>'required|accepted','foreground'=>'required|accepted','showArea'=>'sometimes|boolean']);
             abort_if(array_diff_key($request->json()->all(),$input)
                 || $input['consent'] !== true || $input['foreground'] !== true,422);
-            return $this->response(MatchingConsent::start($op,(int)$input['revision'], ($input['showArea'] ?? false) === true));
+            $receipt = MatchingConsent::start($op,(int)$input['revision'], ($input['showArea'] ?? false) === true);
+            if ($op->grant->app === 'agent') $receipt['matchingAccuracyMeters'] = self::AGENT_MATCHING_METRES;
+            return $this->response($receipt);
         },3);
     }
+
+    // Only pre-assignment agent discovery can use an indoor network fix.
+    private const AGENT_MATCHING_METRES = 500;
 
     public function matchingCheckIn(Request $request, string $role): JsonResponse
     {
@@ -75,7 +80,7 @@ final class MobileOperationsController
         abort_unless(MatchingConsent::enabled($op),403,'Matching check-in unavailable.');
         $input = $request->validate([
             'latitude'=>'required|numeric|between:-90,90','longitude'=>'required|numeric|between:-180,180',
-            'accuracyMeters'=>'required|numeric|between:0.1,100','capturedAt'=>'required|integer',
+            'accuracyMeters'=>'required|numeric|between:0.1,'.($role === 'agent' ? self::AGENT_MATCHING_METRES : 100),'capturedAt'=>'required|integer',
             'consent'=>'required|accepted','foreground'=>'required|accepted','revision'=>'required|integer|min:1',
             'consentId'=>['required','string','regex:/^[a-f0-9]{32}$/D'],
         ]);

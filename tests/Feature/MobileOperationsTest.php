@@ -360,8 +360,9 @@ class MobileOperationsTest extends TestCase
             $this->send($role,'POST','matching/check-in',['consentId'=>$private]+$fix)->assertOk();
             DB::table('mobile_assignments')->where('id',$this->id)->update(['active_shipment'=>null]);
             $this->assertSame([], $near());
-            $map = $this->send($role,'POST','matching/consent/start',['showArea'=>true]+$start)->assertOk()->json('data.consentId');
-            $this->send($role,'POST','matching/check-in',['consentId'=>$map,'capturedAt'=>time()]+$fix)->assertOk();
+            $map = $this->send($role,'POST','matching/consent/start',['showArea'=>true]+$start)->assertOk()
+                ->assertJsonPath('data.matchingAccuracyMeters',500)->json('data.consentId');
+            $this->send($role,'POST','matching/check-in',['consentId'=>$map,'accuracyMeters'=>500,'capturedAt'=>time()]+$fix)->assertOk();
             DB::table('mobile_assignments')->where('id',$this->id)->update(['active_shipment'=>$this->shipment->id]);
             $this->assertSame([], $near());
             DB::table('mobile_assignments')->where('id',$this->id)->update(['active_shipment'=>null]);
@@ -465,7 +466,7 @@ class MobileOperationsTest extends TestCase
                 $this->send($role,'POST',$path,$frame)->assertUnprocessable();
                 $frame['consentId'] = $consent['consentId'];
                 $frame['capturedAt'] = time();
-                foreach (['consent'=>false,'foreground'=>false,'accuracyMeters'=>150,'capturedAt'=>time()-70,
+                foreach (['consent'=>false,'foreground'=>false,'accuracyMeters'=>($role === 'agent' ? 501 : 101),'capturedAt'=>time()-70,
                     'capacity_g'=>999999,'grant'=>999] as $field=>$value) {
                     $this->send($role,'POST',$path,[$field=>$value]+$frame)->assertUnprocessable();
                 }
