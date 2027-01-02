@@ -1259,7 +1259,8 @@ class MobileOperationsTest extends TestCase
         $this->postJson($url, $body)->assertStatus(422);
         $this->postJson($url, $body + ['shipmentNumber'=>'UNKNOWN'])->assertNotFound();
         $body['shipmentNumber'] = 'BOX-1';
-        $id = $this->postJson($url, $body)->assertCreated()->json('data.id');
+        $id = $this->postJson($url, $body)->assertCreated()->assertJsonPath('data.shipmentNumber', 'BOX-1')->json('data.id');
+        $this->getJson($url)->assertOk()->assertJsonFragment(['shipmentNumber'=>'BOX-1']);
         $this->postJson($url, $body)->assertOk()->assertJsonPath('data.id', $id);
         $this->assertDatabaseCount('supports', 1);
         $this->postJson($url, ['category'=>'general','subject'=>'Help','detail'=>'General question'])->assertCreated();

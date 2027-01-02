@@ -15,6 +15,7 @@ class SupportCaseResource extends JsonResource
             'customerId' => (string) $this->user_id,
             'category' => $this->category,
             'subject' => $this->subject,
+            'shipmentNumber' => $this->shipment_number,
             'detail' => $this->message,
             'status' => $this->status === 'in_progress' ? 'in_review' : $this->status,
             'createdAt' => $this->created_at ? $this->created_at->toIso8601String() : null,
