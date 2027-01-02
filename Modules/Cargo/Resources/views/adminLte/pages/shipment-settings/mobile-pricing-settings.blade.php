@@ -29,11 +29,17 @@
             <div class="row">
                 @foreach(['local' => 'Local Delivery', 'intercity' => 'City-to-City', 'import' => 'International'] as $service => $label)
                     <div class="col-md-4 mb-3">
+                        @if($service === 'intercity')
+                            <input type="hidden" name="advance_pricing[intercity]" value="1">
+                            <strong>City-to-City always shows a price</strong>
+                            <small class="d-block">Set a positive base fee for street addresses. Branch pairs must be enabled below.</small>
+                        @else
                         <input type="hidden" name="advance_pricing[{{ $service }}]" value="0">
                         <div class="custom-control custom-switch">
                             <input type="checkbox" class="custom-control-input" id="advance-pricing-{{ $service }}" name="advance_pricing[{{ $service }}]" value="1" {{ old('advance_pricing.' . $service, $advancePricing[$service] ?? false) ? 'checked' : '' }}>
                             <label class="custom-control-label" for="advance-pricing-{{ $service }}">{{ $label }} advance pricing</label>
                         </div>
+                        @endif
                     </div>
                 @endforeach
                 <div class="form-group col-md-4">

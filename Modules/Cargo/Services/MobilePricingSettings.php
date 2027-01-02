@@ -11,7 +11,8 @@ class MobilePricingSettings
 
     public function advancePricingEnabled(string $service): bool
     {
-        return in_array($service, ['local', 'intercity', 'import'], true)
+        if ($service === 'intercity') return true;
+        return in_array($service, ['local', 'import'], true)
             && $this->value('mobile_pricing_' . $service . '_advance_enabled') === '1';
     }
 
@@ -70,7 +71,23 @@ class MobilePricingSettings
 
         $service = (string) ($input['service'] ?? '');
         if ($service === 'intercity') {
-            $rates['intercity'] = $this->routeRates('intercity', $input, $rates['intercity'] ?? []);
+            $from = $input['pickup']['branchId'] ?? '';
+            $to = $input['destination']['branchId'] ?? '';
+            if ($from !== '' && $to !== '') {
+                $rates['intercity'] = $this->routeRates('intercity', $input, $rates['intercity'] ?? []);
+            } else {
+                // Street addresses use the global tariff. Validate any remaining branch.
+                $branch = $from !== '' ? $from : $to;
+                if ($branch !== '' && (!ctype_digit((string) $branch) ||
+                    !Branch::where('is_archived', 0)->where('id', (int) $branch)->exists())) {
+                    throw new UnsupportedMobilePricingRoute('The selected branch is unavailable.');
+                }
+                foreach (['pickup', 'destination'] as $stop) {
+                    if (!isset($input[$stop]['latitude'], $input[$stop]['longitude'])) {
+                        throw new UnsupportedMobilePricingRoute('Choose both locations on the map.');
+                    }
+                }
+            }
         }
         if ($service === 'import') {
             $internationalLeg = $input;

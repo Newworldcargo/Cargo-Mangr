@@ -115,6 +115,10 @@ class MobileBookingQuoteSigner
         if ((($form['handling'] ?? 'standard') === 'fragile') !== (bool)($request['cargo']['fragile'] ?? false)) {
             throw new InvalidArgumentException('Handling changed.');
         }
+        if (($request['service'] ?? '') === 'intercity' &&
+            ($form['packageType'] ?? 'standard') !== ($request['cargo']['packageType'] ?? 'standard')) {
+            throw new InvalidArgumentException('Packaging changed.');
+        }
         $items = $request['cargo']['items'] ?? [];
         if (!is_array($items) || count($items) !== count($rows)) throw new InvalidArgumentException('Cargo changed.');
         $totalWeight = 0.0; $declaredValue = 0.0;

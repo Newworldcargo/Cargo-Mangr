@@ -71,6 +71,11 @@ class MobileBookingQuoteController extends PortalController
         $input = $validator->validated();
         // Route/vehicle previews may omit rows; populated rows must have honest totals.
         $items = $input['cargo']['items'] ?? [];
+        if ($input['service'] === 'intercity' && (!$items || collect($items)->contains(
+            fn ($row) => ($row['weight'] ?? 0) <= 0
+        ))) {
+            return $this->problem($request, 'VALIDATION_FAILED', 'Choose a size or enter a weight for each parcel.', 422);
+        }
         if ($items) {
             $kg = collect($items)->sum(fn ($row) => $row['quantity'] * ($row['weight'] ?? 0));
             $value = collect($items)->sum(fn ($row) => $row['quantity'] * ($row['amount'] ?? 0));
@@ -137,9 +142,7 @@ class MobileBookingQuoteController extends PortalController
         } catch (RoadRoutingUnavailable $exception) {
             return $this->problem($request,'ROUTE_UNAVAILABLE','We could not verify the road distance. Please try again.',503,[],true);
         } catch (UnsupportedMobilePricingRoute $exception) {
-            // Address-based requests can lack a branch pair. Never reopen a disabled branch lane.
-            $addressRoute = empty($input['pickup']['branchId']) || empty($input['destination']['branchId']);
-            if ($advance && (!$addressRoute || $input['service'] !== 'intercity')) {
+            if ($advance) {
                 return $this->problem($request, 'UNSUPPORTED_ROUTE', $exception->getMessage(), 422, [], false);
             }
             $reviewOnly = $advance;
@@ -148,6 +151,10 @@ class MobileBookingQuoteController extends PortalController
                 return $this->problem($request, 'PRICING_NOT_CONFIGURED', 'Pricing is not available for this service in the current environment.', 503, [], true);
             }
             $reviewOnly = $advance;
+        }
+        if ($input['service'] === 'intercity' && ($reviewOnly || !is_finite($calculation['total']) ||
+            $calculation['total'] <= 0 || $calculation['pricingStatus'] !== 'priced')) {
+            return $this->problem($request, 'PRICING_NOT_CONFIGURED', 'A price is unavailable for this route. Please try again later.', 503, [], true);
         }
         // Display estimates never change the signed amount or invoice.
         if (!$advance && $input['service'] === 'local') {

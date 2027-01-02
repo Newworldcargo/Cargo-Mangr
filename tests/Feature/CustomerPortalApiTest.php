@@ -772,7 +772,7 @@ class CustomerPortalApiTest extends TestCase
     {
         [$customer] = $this->createCustomer('manual-booking@example.test');
         $branch = $this->createBranch();
-        foreach (['local' => 'local_delivery', 'intercity' => 'city_to_city', 'import' => 'international_import'] as $service => $type) {
+        foreach (['local' => 'local_delivery', 'import' => 'international_import'] as $service => $type) {
             $request = ['service' => $service, 'bookingType' => $type,
                 'pickup' => ['city' => 'Lusaka', 'latitude' => -15.3665, 'longitude' => 28.3206],
                 'destination' => ['city' => 'Lusaka', 'latitude' => -15.4162, 'longitude' => 28.3074],
@@ -841,7 +841,7 @@ class CustomerPortalApiTest extends TestCase
             'bookingType' => 'city_to_city',
             'pickup' => ['city' => 'Lusaka', 'branchId' => (string) $origin->id, 'latitude' => -15.3875, 'longitude' => 28.3228],
             'destination' => ['city' => 'Kitwe', 'branchId' => (string) $destination->id, 'latitude' => -12.8024, 'longitude' => 28.2132],
-            'cargo' => ['items' => [], 'totalWeight' => 2, 'fragile' => true, 'packageType' => 'container'],
+            'cargo' => ['items' => [['name'=>'Carton','quantity'=>2,'weight'=>1]], 'totalWeight' => 2, 'fragile' => true, 'packageType' => 'container'],
         ];
         $request = fn (array $body) => $this->actingAs($customer, 'web')
             ->withSession(['_token' => 'test-csrf-token'])
@@ -1061,7 +1061,7 @@ class CustomerPortalApiTest extends TestCase
         $branch = $this->createBranch();
         Package::create(['name' => 'General cargo', 'cost' => 0]);
 
-        foreach (['intercity', 'custom'] as $service) {
+        foreach (['custom'] as $service) {
             list($user, $client) = $this->createCustomer($service . '-booking@example.test');
             $draftResponse = $this->actingAs($user, 'web')
                 ->withSession(['_token' => 'test-csrf-token'])
@@ -1192,6 +1192,25 @@ class CustomerPortalApiTest extends TestCase
         $submit($create($missingBranch))->assertStatus(422);
         $this->assertEquals($baseline,OnlineBookingRequest::where('client_id',$client->id)->count());
         foreach ($fixtures as $service=>$payload) {
+            if ($service === 'intercity') {
+                $submit($create($payload))->assertStatus(422)->assertJsonPath('error.code','QUOTE_REQUIRED');
+                foreach (['base_fee'=>50,'per_kg'=>3,'fragile_fee'=>6,'per_km'=>0,'container_fee'=>15] as $key=>$value) {
+                    ShipmentSetting::updateOrCreate(['key'=>'mobile_pricing_intercity_'.$key],['value'=>(string)$value]);
+                }
+                $payload['form']['handling']='fragile';
+                $payload['form']['packageType']='container';
+                $request=['service'=>'intercity','bookingType'=>'city_to_city','schedule'=>'next_available',
+                    'fulfilment'=>'door_delivery',
+                    'pickup'=>['city'=>'Lusaka','latitude'=>-15.3665,'longitude'=>28.3206],
+                    'destination'=>['city'=>'Kitwe','latitude'=>-12.8024,'longitude'=>28.2132],
+                    'cargo'=>['items'=>$payload['cargoRows'],'totalWeight'=>4,'declaredValue'=>7,'fragile'=>true,'packageType'=>'container']];
+                $empty=$request;
+                unset($empty['cargo']['items'][0]['weight']);
+                $this->postJson('/api/v1/bookings/quote',$empty)->assertStatus(422);
+                $quote=$this->postJson('/api/v1/bookings/quote',$request)->assertCreated()->assertJsonPath('data.total',83);
+                $payload['pricing']=['request'=>$request,'quotePayload'=>$quote->json('data.quotePayload'),
+                    'quoteSignature'=>$quote->json('data.quoteSignature'),'quoteSource'=>'server'];
+            }
             $submit($create($payload))->assertCreated()->assertJsonPath('data.status','pending');
             $booking=OnlineBookingRequest::where('client_id',$client->id)->where('service',$service)->latest('id')->firstOrFail();
             $this->assertEquals(4,(float)$booking->total_weight);

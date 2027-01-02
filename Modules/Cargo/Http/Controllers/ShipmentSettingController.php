@@ -131,7 +131,7 @@ class ShipmentSettingController extends Controller
         $activeBranchIds = Branch::where('is_archived', 0)->pluck('id')->map(fn ($id) => (int) $id)->all();
         $settings = ['mobile_pricing_currency' => strtoupper($request->currency)];
         foreach (['local', 'intercity', 'import'] as $service) {
-            $settings['mobile_pricing_' . $service . '_advance_enabled'] = $request->boolean('advance_pricing.' . $service) ? '1' : '0';
+            $settings['mobile_pricing_' . $service . '_advance_enabled'] = ($service === 'intercity' || $request->boolean('advance_pricing.' . $service)) ? '1' : '0';
         }
         foreach (MobilePricingSettings::GLOBAL_FIELDS as $field => $key) {
             $settings[$key] = $request->input("pricing.{$field}", '');

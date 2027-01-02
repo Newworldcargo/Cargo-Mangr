@@ -225,13 +225,16 @@ class DraftQuoteController extends PortalController
                 if ($service === 'local') {
                     app(MobileBookingQuoteSigner::class)->validateLocalDraft($quote, $payload, $cargoRows);
                 }
+                if ($service === 'intercity' && (!$strict || (int) $quote->amount_minor <= 0)) {
+                    throw new \InvalidArgumentException('Refresh your City-to-City price.');
+                }
                 if ($strict) {
                     app(MobileBookingQuoteSigner::class)->validateVersionedDraft($quote, $payload, $cargoRows);
                 }
                 if (($quote->assumptions['pricingStatus'] ?? '') !== 'priced') {
                     // Only accept a server-issued review request after all signature,
                     // ownership, expiry, service, route and cargo checks above.
-                    if (!$strict || !in_array($service, ['import','intercity'], true) ||
+                    if (!$strict || $service !== 'import' ||
                         ($quote->assumptions['reviewOnly'] ?? false) !== true ||
                         ($quote->assumptions['pricingStatus'] ?? '') !== 'pending_operations_pricing' ||
                         (int) $quote->amount_minor !== 0) {
