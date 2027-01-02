@@ -176,6 +176,7 @@ class FileController extends PortalController
 
         return $disk->response($file->storage_key, $filename, [
             'Content-Type' => $file->content_type,
+            'Cache-Control' => 'private, no-store',
             'Content-Disposition' => 'inline; filename="' . $filename . '"',
         ]);
     }

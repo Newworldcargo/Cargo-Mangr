@@ -72,9 +72,9 @@ class ProfileController extends PortalController
             $client->save();
         });
 
-        $user->setRelation('portalClient', $client->fresh());
+        $updated = $user->fresh()->setRelation('portalClient', $client->fresh());
 
-        return $this->success($request, (new AuthUserResource($user->fresh()))->resolve($request));
+        return $this->success($request, (new AuthUserResource($updated))->resolve($request));
     }
 
     private function firstName($user)

@@ -608,7 +608,13 @@ class CustomerPortalApiTest extends TestCase
             ->assertStatus(202)->assertJsonPath('data.fileId', $fileId);
         $profile = $this->withHeaders($headers)->patchJson('/api/v1/profile', ['avatarFileId' => $fileId]);
         $profile->assertOk();
-        $this->assertStringEndsWith('/api/v1/files/' . $fileId . '/download', $profile->json('data.avatar'));
+        $path = '/api/v1/files/' . $fileId . '/download';
+        $this->assertStringEndsWith($path, $profile->json('data.avatar'));
+        $this->withHeaders($headers)->getJson('/api/v1/profile')->assertOk()
+            ->assertJsonPath('data.avatar', $profile->json('data.avatar'));
+        $download = $this->withHeaders($headers)->get($path)->assertOk()->assertHeader('Content-Type', 'image/png');
+        $this->assertTrue($download->headers->hasCacheControlDirective('no-store'));
+        $this->assertSame($photo, $download->streamedContent());
     }
 
     public function test_mobile_upload_requires_owner_csrf_valid_bytes_and_single_completion(): void

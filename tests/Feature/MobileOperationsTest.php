@@ -2555,7 +2555,8 @@ class MobileOperationsTest extends TestCase
                 ->assertJsonPath('data.method', 'mobile-money')->assertJsonPath('data.provider', 'lipila');
         }
         $this->postJson($path, ['network' => 'Zamtel'] + $input)->assertUnprocessable();
-        $this->getJson('/api/v1/invoices')->assertOk()->assertJsonPath('data.0.confirmedNetwork', 'airtel');
+        $this->getJson('/api/v1/invoices')->assertOk()->assertJsonPath('data.0.confirmedNetwork', 'airtel')
+            ->assertJsonPath('data.0.shipmentCode', $this->shipment->code);
         $this->getJson("/api/v1/invoices/$bill->id")->assertOk()->assertJsonPath('data.paymentMethodLabel', 'Mobile money · Airtel');
         $document = $this->getJson("/api/v1/invoices/$bill->id/receipt-document")->assertOk()
             ->assertJsonPath('data.mimeType', 'text/html;charset=utf-8')->json('data.content');

@@ -20,6 +20,7 @@ class InvoiceResource extends JsonResource
             'customerId' => (string) optional($shipment)->client_id,
             'invoiceNumber' => (string) $this->receipt_number,
             'shipmentId' => optional($shipment)->id ? (string) $shipment->id : null,
+            'shipmentCode' => optional($shipment)->code,
             'shipmentLabel' => optional($shipment)->code,
             'route' => [
                 'origin' => optional($shipment)->getRawOriginal('client_address'),
