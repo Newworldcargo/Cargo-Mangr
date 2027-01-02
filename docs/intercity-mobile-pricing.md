@@ -8,3 +8,13 @@ Before rolling out the customer build, verify the approved tariff in Shipment se
 - Deploy the staging branch with the updated customer client. Earlier clients that omit weights or send a manual City-to-City request will need to update. No migration is required.
 - On the TECNO, use Lusaka to Kitwe if enabled. Compare one 5 kg parcel with two. Verify the difference against the per-kg rate. Toggle fragile and compare the difference with its fee. Select the shipping container and confirm the old weight clears. Enter the loaded weight. Check the price before contacts and again on review. Do not submit a live order.
 - Repeat for door delivery. Test a disabled branch pair and an expired price. Neither should allow confirmation without a fresh signed price.
+
+## Staging checks for all three services
+
+Deploy integration/nwc-production-access to staging and refresh the application's cached configuration using the normal deployment process. No new migration or customer release is required for the onward address fix. Keep the shared mobile currency in ZMW for domestic bookings.
+
+1. Verify the Local Delivery base fee and per-km rate, vehicle fees and route provider. Request a price between two Lusaka pins and change the destination. Check the amount in kwacha changes with the route when the distance rate is positive.
+2. Verify City-to-City as above, including Lusaka to Kitwe in the enabled direction. Require a positive signed amount. A missing rate or disabled lane must not appear as a free delivery.
+3. Verify an enabled international origin to Zambia receiving branch for both air and sea. Check the effective dates, billing service, cargo category, weight or volume units and a valid exchange rate to USD. Where billing rate cards are absent, check the mobile origin and receiving branch rates by method. Do not change the shared domestic currency to force USD.
+4. Compare collection with onward delivery to a valid Lusaka pin and to an intercity street address. Verify the relevant domestic leg is included before conversion. Check the displayed USD price after changing kg or dimensions. An unavailable verified tariff may still use the international quote request flow.
+5. Verify advance pricing is enabled for Local Delivery and International if the amount is intended to be binding at submission. Otherwise their estimates are advisory. End the phone checks at review.

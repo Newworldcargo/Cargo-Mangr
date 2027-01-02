@@ -71,23 +71,7 @@ class MobilePricingSettings
 
         $service = (string) ($input['service'] ?? '');
         if ($service === 'intercity') {
-            $from = $input['pickup']['branchId'] ?? '';
-            $to = $input['destination']['branchId'] ?? '';
-            if ($from !== '' && $to !== '') {
-                $rates['intercity'] = $this->routeRates('intercity', $input, $rates['intercity'] ?? []);
-            } else {
-                // Street addresses use the global tariff. Validate any remaining branch.
-                $branch = $from !== '' ? $from : $to;
-                if ($branch !== '' && (!ctype_digit((string) $branch) ||
-                    !Branch::where('is_archived', 0)->where('id', (int) $branch)->exists())) {
-                    throw new UnsupportedMobilePricingRoute('The selected branch is unavailable.');
-                }
-                foreach (['pickup', 'destination'] as $stop) {
-                    if (!isset($input[$stop]['latitude'], $input[$stop]['longitude'])) {
-                        throw new UnsupportedMobilePricingRoute('Choose both locations on the map.');
-                    }
-                }
-            }
+            $rates['intercity'] = $this->intercityRates($input, $rates['intercity']);
         }
         if ($service === 'import') {
             $internationalLeg = $input;
@@ -95,16 +79,34 @@ class MobilePricingSettings
             $rates['import'] = $this->routeRates('import', $internationalLeg, $rates['import'] ?? []);
 
             if (($input['onwardDelivery'] ?? 'collection') === 'intercity' && isset($input['receivingHub'])) {
-                if (empty($input['destination']['branchId'])) {
-                    throw new \DomainException('An onward street address needs a delivery quote.');
-                }
                 $onwardLeg = $input;
                 $onwardLeg['pickup'] = $input['receivingHub'];
-                $rates['intercity'] = $this->routeRates('intercity', $onwardLeg, $rates['intercity'] ?? []);
+                $rates['intercity'] = $this->intercityRates($onwardLeg, $rates['intercity']);
             }
         }
 
         return $rates;
+    }
+
+    private function intercityRates(array $input, array $fallback): array
+    {
+        $from = $input['pickup']['branchId'] ?? '';
+        $to = $input['destination']['branchId'] ?? '';
+        if ($from !== '' && $to !== '') {
+            return $this->routeRates('intercity', $input, $fallback);
+        }
+        // Street addresses use the global tariff. Validate any remaining branch.
+        $branch = $from !== '' ? $from : $to;
+        if ($branch !== '' && (!ctype_digit((string) $branch) ||
+            !Branch::where('is_archived', 0)->where('id', (int) $branch)->exists())) {
+            throw new UnsupportedMobilePricingRoute('The selected branch is unavailable.');
+        }
+        foreach (['pickup', 'destination'] as $stop) {
+            if (!isset($input[$stop]['latitude'], $input[$stop]['longitude'])) {
+                throw new UnsupportedMobilePricingRoute('Choose both locations on the map.');
+            }
+        }
+        return $fallback;
     }
 
     public function routeValues(string $service, int $originId, int $destinationId, ?string $mode = null): array

@@ -1148,6 +1148,37 @@ class CustomerPortalApiTest extends TestCase
         $setting('mobile_pricing_currency','ZMW');
         DB::table('currency_exchange_rates')->updateOrInsert(['from_currency'=>'ZMW','to_currency'=>'USD'],['exchange_rate'=>0.04]);
         $post()->assertJsonPath('data.total',0)->assertJsonPath('data.breakdown.estimatedTotal',1.2);
+        $setting('mobile_pricing_intercity_base_fee','50');
+        $setting('mobile_pricing_intercity_per_kg','5');
+        $setting('mobile_pricing_intercity_per_km','0');
+        $door = $input;
+        $door['receivingHub'] += ['latitude'=>-15.3875,'longitude'=>28.3228];
+        $door['destination'] = ['city'=>'Kitwe','latitude'=>-12.8024,'longitude'=>28.2132];
+        $door['onwardDelivery'] = 'intercity';
+        // Freight 30 + domestic base 50 + 4 kg x 5 = 100 ZMW at the fixture rate.
+        $this->postJson('/api/v1/bookings/quote',$door)->assertCreated()
+            ->assertJsonPath('data.currency','USD')->assertJsonPath('data.breakdown.estimatedTotal',4);
+        $toggle->update(['value'=>'1']);
+        $this->postJson('/api/v1/bookings/quote',$door)->assertCreated()
+            ->assertJsonPath('data.total',4)->assertJsonPath('data.breakdown.pricingStatus','priced');
+        $setting('mobile_pricing_local_base_fee','20');
+        $setting('mobile_pricing_local_per_km','0');
+        $setting('mobile_pricing_local_per_kg','0');
+        $localDoor = $door;
+        $localDoor['onwardDelivery'] = 'local';
+        $localDoor['destination'] = ['city'=>'Lusaka','latitude'=>-15.4162,'longitude'=>28.3074];
+        $this->postJson('/api/v1/bookings/quote',$localDoor)->assertCreated()
+            ->assertJsonPath('data.total',2)->assertJsonPath('data.currency','USD');
+        foreach (['enabled'=>1,'base_fee'=>20,'per_kg'=>5] as $field=>$value) {
+            $setting($pricing->routeKey('import',$origin->id,$branch->id,$field,'sea'),(string)$value);
+        }
+        $sea = $door;
+        $sea['transportMode'] = 'sea';
+        $this->postJson('/api/v1/bookings/quote',$sea)->assertCreated()
+            ->assertJsonPath('data.total',4.4)->assertJsonPath('data.currency','USD');
+        $door['destination']['latitude']=0;
+        $this->postJson('/api/v1/bookings/quote',$door)->assertCreated()
+            ->assertJsonPath('data.total',0)->assertJsonPath('data.breakdown.pricingStatus','pending_operations_pricing');
         $setting('mobile_pricing_currency','USD');
         $toggle->update(['value'=>'1']);
         $post()->assertJsonPath('data.total',30)->assertJsonPath('data.breakdown.pricingStatus','priced');

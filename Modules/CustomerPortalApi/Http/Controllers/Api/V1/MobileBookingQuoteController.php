@@ -105,6 +105,12 @@ class MobileBookingQuoteController extends PortalController
                 'estimatedDurationMinutes'=>null, 'pricingStatus'=>'pending_operations_pricing', 'breakdown'=>[]];
         $reviewOnly = false;
         try {
+            if ($input['service'] === 'import' && ($input['onwardDelivery'] ?? 'collection') !== 'collection') {
+                // Both tariff-backed and legacy routes need a verifiable domestic leg.
+                app(\Modules\CustomerPortalApi\Services\BookingServiceArea::class)->validate(
+                    $input['onwardDelivery'], $input['receivingHub'] ?? [], $input['destination']
+                );
+            }
             $road = null;
             if ($advance && $input['service'] === 'local') {
                 $items = $input['cargo']['items'] ?? [];
