@@ -1219,12 +1219,12 @@ class CustomerPortalApiTest extends TestCase
         $booking->update(['status'=>'approved']);
         $this->postJson("$path/cancel")->assertStatus(409);
         $booking->update(['status'=>'pending']);
-        $this->postJson("$path/cancel")->assertOk()->assertJsonPath('data.status','cancelled')->assertJsonPath('data.revision',2);
+        $this->postJson("$path/cancel")->assertOk()->assertJsonPath('data.status','cancelled')->assertJsonPath('data.revision',2)->assertJsonPath('data.cancellationFeeMinor',0);
         $this->postJson("$path/cancel")->assertStatus(409);
         $url = "$path/cancellation-feedback";
         $this->postJson($url,['reasons'=>['unknown']])->assertStatus(422);
-        $this->postJson($url,['reasons'=>['delay']])->assertOk();
-        $this->postJson($url,['reasons'=>['delay']])->assertOk();
+        $this->postJson($url,['reasons'=>['delay','courier_requested','no_progress','courier_conduct']])->assertOk();
+        $this->postJson($url,['reasons'=>['delay','courier_requested','no_progress','courier_conduct']])->assertOk();
         $this->postJson($url,['comment'=>'changed'])->assertStatus(409);
         $this->actingAs($other,'web')->postJson($url,['comment'=>'changed'])->assertStatus(404);
     }

@@ -58,7 +58,7 @@ class ShipmentController extends PortalController
         $client = $this->customerContext->requireClient();
         $data = $request->validate([
             'reasons'=>['required_without:comment','array','max:8'],
-            'reasons.*'=>['string','distinct','in:plans_changed,wrong_address,another_option,delay,price,vehicle,contact,other'],
+            'reasons.*'=>['string','distinct','in:plans_changed,wrong_address,another_option,delay,price,vehicle,contact,other,courier_requested,courier_conduct,no_progress'],
             'comment'=>['nullable','string','max:500'],
         ]);
         return DB::transaction(function () use ($client, $booking, $request, $data) {

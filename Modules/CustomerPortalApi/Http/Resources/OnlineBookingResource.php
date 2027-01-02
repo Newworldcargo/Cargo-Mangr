@@ -56,6 +56,8 @@ class OnlineBookingResource extends JsonResource
                 'current' => true,
             ]],
             'allowedActions' => $canCancel ? ['report_issue','cancel'] : ['report_issue'],
+            // An unconverted local request has no cancellation charge.
+            'cancellationFeeMinor' => $cancelled && !$this->shipment_id && $this->service === 'local' ? 0 : null,
             'revision' => $cancelled ? 2 : 1,
             'updatedAt' => optional($this->updated_at)->toIso8601String(),
         ];
