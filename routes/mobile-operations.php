@@ -12,6 +12,7 @@ Route::prefix('v1/mobile')->middleware('throttle:90,1,mobile-operations')->group
         ->middleware('throttle:20,1,mobile-conversation');
     Route::post('customer/assignments/{assignment}/location/{operation}', 'Api\MobileOperationsController@customerLocation')
         ->where(['assignment' => '[1-9][0-9]{0,17}', 'operation' => 'request|read']);
+    Route::post('customer/nearby-areas', 'Api\MobileOperationsController@nearbyAreas');
     Route::get('customer/dashboard', 'Api\MobileOperationsController@customerDashboard');
     Route::get('customer/assignments/{assignment}/confirmation', 'Api\MobileOperationsController@confirmation')
         ->where('assignment', '[1-9][0-9]{0,17}');

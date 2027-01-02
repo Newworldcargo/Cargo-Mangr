@@ -60,10 +60,10 @@ final class MobileOperationsController
                 return $this->response(MatchingConsent::end($op,$input['consentId']));
             }
             abort_if(\Illuminate\Support\Facades\RateLimiter::hit('matching-start:'.$op->grant->id,60) > 12,429);
-            $input = $request->validate(['revision'=>'required|integer|min:1','consent'=>'required|accepted','foreground'=>'required|accepted']);
+            $input = $request->validate(['revision'=>'required|integer|min:1','consent'=>'required|accepted','foreground'=>'required|accepted','showArea'=>'sometimes|boolean']);
             abort_if(array_diff_key($request->json()->all(),$input)
                 || $input['consent'] !== true || $input['foreground'] !== true,422);
-            return $this->response(MatchingConsent::start($op,(int)$input['revision']));
+            return $this->response(MatchingConsent::start($op,(int)$input['revision'], ($input['showArea'] ?? false) === true));
         },3);
     }
 
@@ -258,6 +258,16 @@ final class MobileOperationsController
     public function locationReply(Request $request, string $role, int $assignment, LocationExchange $exchange): JsonResponse
     {
         return $this->response($exchange->reply($request, $assignment, Operator::session($request, $role)));
+    }
+
+    public function nearbyAreas(Request $request): JsonResponse
+    {
+        [$user] = $this->customer($request);
+        abort_if(\Illuminate\Support\Facades\RateLimiter::hit('nearby-areas:'.$user->id,60) > 12,429);
+        $point = $request->validate(['latitude'=>'required|numeric|between:-90,90','longitude'=>'required|numeric|between:-180,180']);
+        $areas = app(\Modules\Cargo\Services\Mobile\DeliveryMatching::class)
+            ->nearbyAreas($user->id, (float)$point['latitude'], (float)$point['longitude']);
+        return $this->response(['areas'=>$areas, 'serverTime'=>time()])->header('Cache-Control','private, no-store');
     }
 
     public function customerDashboard(Request $request): JsonResponse

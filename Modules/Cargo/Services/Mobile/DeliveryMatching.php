@@ -68,6 +68,43 @@ final class DeliveryMatching
         return $grams > 0 && $grams <= 100000000 ? $grams : null;
     }
 
+    /** One marker per roughly 1 km cell. Never return operator IDs or fleet counts. */
+    public function nearbyAreas(int $customer, float $lat, float $lon): array
+    {
+        if (config('nwc_matching.mobile_checkins') !== true ||
+            !app(BookingServiceArea::class)->contains('local',$lat,$lon)) return [];
+        $areas = [];
+        $fleet = config('nwc_matching.fleet', []);
+        $grants = DB::table('mobile_access_events')->whereIn('id',array_keys($fleet))
+            ->where('app','agent')->where('granted',true)->where('user_id','!=',$customer)->get();
+        foreach ($grants as $grant) {
+            if (!self::enabled($grant->branch_id)) continue;
+            $row = $this->observation($this->opaque('grant:'.$grant->id),'agent_'.$grant->branch_id,1);
+            if (empty($row['area']) || empty($row['device'])) continue;
+            [$y,$x] = $row['area'];
+            $distance = hypot(($y-round($lat,2))*111, ($x-round($lon,2))*107);
+            if ($distance > 5) continue;
+            try {
+                $op = Operator::current($grant->user_id,'agent');
+            } catch (HttpExceptionInterface $e) {
+                if (in_array($e->getStatusCode(),[403,404],true)) continue;
+                throw $e;
+            }
+            $status = $op->availability();
+            if ($op->grant->id != $grant->id || !$status['available'] || $status['revision'] !== $row['revision']
+                || !$this->deviceCurrent($op,$row['device'])
+                || !(MatchingConsent::active($op,$row['device'],$row['consentId'],$row['revision'],$row['until']-60)['showArea'] ?? false)) continue;
+            $vehicle = $fleet[$grant->id]['vehicle'];
+            $aliases = array_keys(array_filter($fleet,fn($item)=>($item['vehicle'] ?? null) === $vehicle));
+            $ids = DB::table('mobile_access_events')->where('user_id',$grant->user_id)->orWhereIn('id',$aliases)->select('id');
+            if (DB::table('mobile_assignments')->whereNotNull('active_shipment')
+                ->where(fn($q)=>$q->whereIn('agent_grant',$ids)->orWhereIn('driver_grant',$ids))->exists()) continue;
+            $areas[$y.','.$x] = ['latitude'=>$y,'longitude'=>$x,'expiresAt'=>min(time()+20,$row['until'])];
+        }
+        ksort($areas);
+        return array_slice(array_values($areas),0,16);
+    }
+
     private function opaque(string $value): string
     {
         return hash_hmac('sha256', $value, config('app.key'));
@@ -130,7 +167,13 @@ final class DeliveryMatching
             } else {
                 abort_if(config('nwc_matching.mobile_checkins') === true,403);
             }
-            abort_unless(Cache::put('courier:'.$id, ['grant'=>$grant->id, 'user'=>$grant->user_id, 'scope'=>$scope,
+            // Only an explicit, device-bound map opt-in creates a coarse cell.
+            $area = null;
+            if ($deviceHash && $grant->app === 'agent' &&
+                (MatchingConsent::active($operator,$deviceHash,$consentId,$current['revision'],(int)$f['observed_at'])['showArea'] ?? false)) {
+                $area = [round((float)$f['position']['lat'],2),round((float)$f['position']['lon'],2)];
+            }
+            abort_unless(Cache::put('courier:'.$id, ['area'=>$area] + ['grant'=>$grant->id, 'user'=>$grant->user_id, 'scope'=>$scope,
                 'revision'=>$current['revision'], 'vehicle'=>$vehicle, 'until'=>$until,
                 'capacity'=>$f['capacity_g'], 'device'=>$deviceHash, 'consentId'=>$consentId], max(1,$until-time())),503,'Matching eligibility unavailable.');
         },3);

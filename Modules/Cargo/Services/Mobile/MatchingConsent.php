@@ -43,7 +43,7 @@ final class MatchingConsent
     }
 
     /** Caller holds the operator identity lock. Start is consent, NOT an observation. */
-    public static function start(Operator $operator, int $revision): array
+    public static function start(Operator $operator, int $revision, bool $showArea = false): array
     {
         abort_unless(self::enabled($operator),403,'Matching check-in unavailable.');
         $available = $operator->availability();
@@ -53,7 +53,7 @@ final class MatchingConsent
         // A fresh explicit start on the same device supersedes its old lease.
         $now = time();
         $row = ['id'=>bin2hex(random_bytes(16)),'device'=>$operator->deviceHash,'revision'=>$revision,
-            'startedAt'=>$now,'until'=>$now+self::TTL];
+            'showArea'=>$showArea && $operator->grant->app === 'agent', 'startedAt'=>$now,'until'=>$now+self::TTL];
         abort_unless(Cache::put(self::key($operator),$row,self::TTL),503,'Matching consent unavailable.');
         return ['consentId'=>$row['id'],'expiresAt'=>$row['until'],'serverTime'=>$now,'revision'=>$revision];
     }
