@@ -1199,6 +1199,36 @@ class CustomerPortalApiTest extends TestCase
         $this->assertEquals(0,OnlineBookingRequest::where('client_id',$otherClient->id)->count());
     }
 
+    public function test_local_booking_cancellation_is_owned_conditional_and_feedback_is_optional()
+    {
+        [$user,$client] = $this->createCustomer('cancel@example.test');
+        [$other] = $this->createCustomer('foreign@example.test');
+        $booking = OnlineBookingRequest::create([
+            'reference'=>'TEST-CANCEL', 'client_id'=>$client->id, 'branch_id'=>$this->createBranch()->id,
+            'service'=>'local', 'status'=>'pending', 'pickup_address'=>'A', 'destination_address'=>'B',
+            'recipient_name'=>'Test', 'recipient_phone'=>'12345', 'payload'=>[], 'submitted_at'=>now(),
+        ]);
+        $path = "/api/v1/bookings/{$booking->id}";
+        $this->actingAs($other,'web')->withSession(['_token'=>'test-csrf-token'])->withHeader('X-CSRF-Token','test-csrf-token');
+        $this->getJson($path)->assertStatus(404);
+        $this->postJson("$path/cancel")->assertStatus(404);
+        $this->actingAs($user,'web')->getJson($path)->assertOk()->assertJsonPath('data.deliveryDetails.recipient.phone','12345')
+            ->assertJsonFragment(['allowedActions'=>['report_issue','cancel']]);
+        $this->postJson("$path/cancel")->assertStatus(409);
+        $this->withHeader('If-Match','1');
+        $booking->update(['status'=>'approved']);
+        $this->postJson("$path/cancel")->assertStatus(409);
+        $booking->update(['status'=>'pending']);
+        $this->postJson("$path/cancel")->assertOk()->assertJsonPath('data.status','cancelled')->assertJsonPath('data.revision',2);
+        $this->postJson("$path/cancel")->assertStatus(409);
+        $url = "$path/cancellation-feedback";
+        $this->postJson($url,['reasons'=>['unknown']])->assertStatus(422);
+        $this->postJson($url,['reasons'=>['delay']])->assertOk();
+        $this->postJson($url,['reasons'=>['delay']])->assertOk();
+        $this->postJson($url,['comment'=>'changed'])->assertStatus(409);
+        $this->actingAs($other,'web')->postJson($url,['comment'=>'changed'])->assertStatus(404);
+    }
+
     private function createCustomer($email)
     {
         $user = User::create([

@@ -13,6 +13,13 @@ class OnlineBookingResource extends JsonResource
         $statusLabel = $this->status === 'accepted' ? 'Booking accepted'
             : ($this->status === 'rejected' ? 'Booking declined' : 'Awaiting review');
 
+        $cancelled = $this->status === 'cancelled';
+        $canCancel = $this->service === 'local' && $this->status === 'pending' && !$this->shipment_id;
+        if ($cancelled) {
+            $status = 'cancelled';
+            $statusLabel = 'Cancelled by you';
+        }
+
         return [
             'id' => 'booking-' . $this->id,
             'bookingId' => (string) $this->id,
@@ -33,7 +40,13 @@ class OnlineBookingResource extends JsonResource
                 'amountMinor' => (int) round(((float) $this->quoted_amount) * 100),
             ],
             'progress' => 0,
-            'events' => [[
+            'events' => $cancelled ? [[
+                'id' => 'booking-cancelled-' . $this->id,
+                'label' => $statusLabel, 'detail' => 'This request has been cancelled.',
+                'occurredAt' => optional($this->processed_at)->toIso8601String(),
+                'displayTime' => optional($this->processed_at)->format('M j, Y g:i A'),
+                'complete' => true, 'current' => true,
+            ]] : [[
                 'id' => 'booking-submitted-' . $this->id,
                 'label' => 'Booking request received',
                 'detail' => 'New World Cargo will review this request before creating a shipment.',
@@ -42,8 +55,8 @@ class OnlineBookingResource extends JsonResource
                 'complete' => true,
                 'current' => true,
             ]],
-            'allowedActions' => ['report_issue'],
-            'revision' => 1,
+            'allowedActions' => $canCancel ? ['report_issue','cancel'] : ['report_issue'],
+            'revision' => $cancelled ? 2 : 1,
             'updatedAt' => optional($this->updated_at)->toIso8601String(),
         ];
     }

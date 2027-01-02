@@ -30,7 +30,7 @@ class OnlineBookingController extends Controller
         $this->authorizeView();
         $validated = $request->validate([
             'category' => ['nullable', Rule::in(['all', 'local', 'intercity', 'international_air', 'international_sea'])],
-            'status' => ['nullable', Rule::in(['all', 'pending', 'accepted', 'rejected'])],
+            'status' => ['nullable', Rule::in(['all', 'pending', 'accepted', 'rejected', 'cancelled'])],
             'search' => ['nullable', 'string', 'max:100'],
             'page' => ['nullable', 'integer', 'min:1', 'max:100000'],
         ]);
@@ -120,13 +120,15 @@ class OnlineBookingController extends Controller
         $data = $request->validate(['reason' => ['required', 'string', 'max:1000']]);
         $payload = $onlineBooking->payload;
         $payload['review'] = ['rejectionReason' => $data['reason']];
-        $onlineBooking->update([
+        $changed = OnlineBookingRequest::whereKey($onlineBooking->id)
+            ->where('status','pending')->whereNull('shipment_id')->update([
             'status' => 'rejected',
-            'payload' => $payload,
+            'payload' => json_encode($payload, JSON_THROW_ON_ERROR),
             'processed_by' => auth()->id(),
             'processed_at' => now(),
         ]);
 
+        abort_unless($changed, 409, 'This booking is no longer pending.');
         return response()->json(['message' => 'Booking rejected and retained in booking history.']);
     }
 

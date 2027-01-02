@@ -141,6 +141,8 @@ Route::middleware([PortalAuthenticate::class, 'throttle:customer-portal'])->grou
     Route::get('shipment-drafts', [DraftQuoteController::class, 'drafts']);
     Route::get('bookings', [ShipmentController::class, 'bookings']);
     Route::get('bookings/{booking}', [ShipmentController::class, 'booking'])->whereNumber('booking');
+    Route::post('bookings/{booking}/cancel', [ShipmentController::class, 'cancelBooking'])->whereNumber('booking');
+    Route::post('bookings/{booking}/cancellation-feedback', [ShipmentController::class, 'cancellationFeedback'])->whereNumber('booking');
     Route::post('shipment-drafts', [DraftQuoteController::class, 'createDraft']);
     Route::get('shipment-drafts/requests/{key}', [DraftQuoteController::class, 'submissionByKey'])->whereUuid('key');
     Route::get('shipment-drafts/{draft}/submission', [DraftQuoteController::class, 'submissionByDraft'])->whereNumber('draft');

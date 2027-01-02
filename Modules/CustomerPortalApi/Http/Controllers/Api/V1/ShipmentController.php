@@ -3,6 +3,7 @@
 namespace Modules\CustomerPortalApi\Http\Controllers\Api\V1;
 
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Modules\Cargo\Entities\Shipment;
 use Modules\Cargo\Entities\OnlineBookingRequest;
 use Modules\CustomerPortalApi\Http\Resources\OnlineBookingResource;
@@ -33,7 +34,49 @@ class ShipmentController extends PortalController
         $model = OnlineBookingRequest::where('client_id', $client->id)->with('shipment:id,code')->find($booking);
         if (!$model) return $this->problem($request, 'NOT_FOUND', 'Booking not found.', 404);
 
-        return $this->success($request, (new OnlineBookingResource($model))->resolve($request) + $this->routePoints($model));
+        return $this->success($request, (new OnlineBookingResource($model))->resolve($request) + $this->routePoints($model) + $this->deliveryDetails($model));
+    }
+
+    public function cancelBooking(Request $request, $booking)
+    {
+        $client = $this->customerContext->requireClient();
+        return DB::transaction(function () use ($client, $booking, $request) {
+            // Conversion takes the same row lock. Never cancel a linked shipment here.
+            $model = OnlineBookingRequest::where('client_id', $client->id)->where('service', 'local')
+                ->lockForUpdate()->find($booking);
+            if (!$model) return $this->problem($request, 'NOT_FOUND', 'Booking not found.', 404);
+            if ($model->status !== 'pending' || $model->shipment_id || trim((string)$request->header('If-Match'), '"') !== '1') {
+                return $this->problem($request, 'REVISION_CONFLICT', 'Booking changed. Refresh before continuing.', 409);
+            }
+            $model->update(['status'=>'cancelled', 'processed_at'=>now()]);
+            return $this->success($request, (new OnlineBookingResource($model))->resolve($request));
+        }, 3);
+    }
+
+    public function cancellationFeedback(Request $request, $booking)
+    {
+        $client = $this->customerContext->requireClient();
+        $data = $request->validate([
+            'reasons'=>['required_without:comment','array','max:8'],
+            'reasons.*'=>['string','distinct','in:plans_changed,wrong_address,another_option,delay,price,vehicle,contact,other'],
+            'comment'=>['nullable','string','max:500'],
+        ]);
+        return DB::transaction(function () use ($client, $booking, $request, $data) {
+            $model = OnlineBookingRequest::where('client_id', $client->id)->where('service','local')
+                ->lockForUpdate()->find($booking);
+            if (!$model) return $this->problem($request, 'NOT_FOUND', 'Booking not found.', 404);
+            $payload = $model->payload;
+            if ($model->status !== 'cancelled' || $model->shipment_id) {
+                return $this->problem($request, 'INVALID_STATE_TRANSITION', 'This booking is not cancelled.', 409);
+            }
+            $feedback = ['reasons'=>array_values($data['reasons'] ?? []), 'comment'=>trim($data['comment'] ?? '')];
+            if (isset($payload['cancellationFeedback']) && $payload['cancellationFeedback'] != $feedback) {
+                return $this->problem($request, 'REVISION_CONFLICT', 'Feedback was already received.', 409);
+            }
+            $payload['cancellationFeedback'] = $feedback;
+            $model->update(['payload'=>$payload]);
+            return $this->success($request, ['received'=>true]);
+        }, 3);
     }
 
     public function index(Request $request)
@@ -106,7 +149,23 @@ class ShipmentController extends PortalController
 
         $booking = OnlineBookingRequest::where('client_id', $client->id)->where('service', 'local')
             ->where('shipment_id', $model->id)->first();
-        return $this->success($request, (new ShipmentResource($model))->resolve($request) + $this->routePoints($booking));
+        return $this->success($request, (new ShipmentResource($model))->resolve($request) + $this->routePoints($booking) + $this->deliveryDetails($booking));
+    }
+
+    // Only owned detail reads include stop contacts. Never return the raw draft.
+    private function deliveryDetails(?OnlineBookingRequest $booking): array
+    {
+        if (!$booking || $booking->service !== 'local') return [];
+        $form = $booking->payload['form'] ?? [];
+        return ['deliveryDetails'=>[
+            'sender'=>['name'=>$booking->sender_name, 'phone'=>$booking->sender_phone],
+            'recipient'=>['name'=>$booking->recipient_name, 'phone'=>$booking->recipient_phone],
+            'vehicle'=>$form['vehicleType'] ?? null,
+            'schedule'=>$booking->schedule,
+            'scheduledAt'=>$booking->schedule === 'scheduled' ? ($form['scheduledAt'] ?? null) : null,
+            'quoteMinor'=>(int) round((float)$booking->quoted_amount * 100),
+            'currency'=>$booking->currency,
+        ]];
     }
 
     private function routePoints(?OnlineBookingRequest $booking): array
