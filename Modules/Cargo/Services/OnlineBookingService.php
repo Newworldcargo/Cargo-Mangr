@@ -113,7 +113,7 @@ class OnlineBookingService
                 'instructions' => $form['instructions'] ?? null,
                 'total_weight' => $versioned ? $weight : ($weight > 0 ? $weight : max(1, count($cargoRows))),
                 'quoted_amount' => $amount,
-                'currency' => strtoupper((string) ($quote?->currency ?: config('customerportalapi.booking_pricing.currency', 'ZMW'))),
+                'currency' => strtoupper((string) ($quote?->currency ?: ($service === 'import' ? 'USD' : config('customerportalapi.booking_pricing.currency', 'ZMW')))),
                 'payload' => array_merge($payload, ['cargoRows' => $cargoRows]),
                 'submitted_at' => now(),
             ]);

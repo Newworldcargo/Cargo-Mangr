@@ -52,7 +52,7 @@ final class ShippingTariff
         ];
     }
 
-    private function exchangeRate(string $from, string $to): float
+    public function exchangeRate(string $from, string $to): float
     {
         if ($from === $to) return 1.0;
         $direct = DB::table('currency_exchange_rates')->where('from_currency',$from)->where('to_currency',$to)->value('exchange_rate');

@@ -78,6 +78,9 @@ class MobilePricingSettings
             $rates['import'] = $this->routeRates('import', $internationalLeg, $rates['import'] ?? []);
 
             if (($input['onwardDelivery'] ?? 'collection') === 'intercity' && isset($input['receivingHub'])) {
+                if (empty($input['destination']['branchId'])) {
+                    throw new \DomainException('An onward street address needs a delivery quote.');
+                }
                 $onwardLeg = $input;
                 $onwardLeg['pickup'] = $input['receivingHub'];
                 $rates['intercity'] = $this->routeRates('intercity', $onwardLeg, $rates['intercity'] ?? []);

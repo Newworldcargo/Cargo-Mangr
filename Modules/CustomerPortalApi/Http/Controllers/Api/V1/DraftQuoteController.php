@@ -229,7 +229,14 @@ class DraftQuoteController extends PortalController
                     app(MobileBookingQuoteSigner::class)->validateVersionedDraft($quote, $payload, $cargoRows);
                 }
                 if (($quote->assumptions['pricingStatus'] ?? '') !== 'priced') {
-                    throw new \InvalidArgumentException('A priced quote is required.');
+                    // Only accept a server-issued review request after all signature,
+                    // ownership, expiry, service, route and cargo checks above.
+                    if (!$strict || !in_array($service, ['import','intercity'], true) ||
+                        ($quote->assumptions['reviewOnly'] ?? false) !== true ||
+                        ($quote->assumptions['pricingStatus'] ?? '') !== 'pending_operations_pricing' ||
+                        (int) $quote->amount_minor !== 0) {
+                        throw new \InvalidArgumentException('A priced quote is required.');
+                    }
                 }
             } catch (\InvalidArgumentException $exception) {
                 return $this->problem($request, 'QUOTE_REQUIRED', 'Refresh your price before submitting this booking.', 422, [], true);

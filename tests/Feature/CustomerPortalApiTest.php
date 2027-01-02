@@ -1120,6 +1120,49 @@ class CustomerPortalApiTest extends TestCase
         $this->assertSame(0, OnlineBookingRequest::where('client_id', $client->id)->count());
     }
 
+    public function test_import_estimate_and_signed_review_request_remain_separate_from_payment()
+    {
+        [$user, $client] = $this->createCustomer('import-preview@example.test');
+        $branch = $this->createBranch();
+        $branch->update(['country_id'=>Country::where('iso2','ZM')->value('id')]);
+        $china = Country::create(['name'=>'China','iso2'=>'CN','iso3'=>'CHN','latitude'=>0,'longitude'=>0,'covered'=>1]);
+        $origin = Branch::create(['code'=>19,'user_id'=>$branch->user_id,'name'=>'Fixture origin',
+            'email'=>'booking-origin@example.test','address'=>'China','country_id'=>$china->id,'is_archived'=>0]);
+        $fixtures = json_decode(file_get_contents(base_path('tests/fixtures/mobile-booking-v1.json')),true,512,JSON_THROW_ON_ERROR);
+        $fixtures['import']['form']['pickupBranchId']=(string)$origin->id;
+        $fixtures['import']['form']['destinationBranchId']=(string)$branch->id;
+        $payload=$fixtures['import'];
+        $input=$payload['pricing']['request'];
+        $input['pickup']['branchId']=(string)$origin->id;
+        $input['destination']['branchId']=$input['receivingHub']['branchId']=(string)$branch->id;
+        $pricing=app(MobilePricingSettings::class);
+        $setting=fn ($key,$value)=>ShipmentSetting::updateOrCreate(['key'=>$key],['value'=>$value]);
+        $setting('mobile_pricing_currency','USD');
+        $toggle=$setting('mobile_pricing_import_advance_enabled','0');
+        foreach (['enabled'=>1,'base_fee'=>10,'per_kg'=>5] as $field=>$value) {
+            $setting($pricing->routeKey('import',$origin->id,$branch->id,$field,'air'),(string)$value);
+        }
+        $this->actingAs($user,'web')->withSession(['_token'=>'price-csrf'])->withHeader('X-CSRF-Token','price-csrf');
+        $post=fn()=>$this->postJson('/api/v1/bookings/quote',$input)->assertCreated()->assertJsonPath('data.currency','USD');
+        $post()->assertJsonPath('data.total',0)->assertJsonPath('data.breakdown.estimatedTotal',30);
+        $setting('mobile_pricing_currency','ZMW');
+        DB::table('currency_exchange_rates')->updateOrInsert(['from_currency'=>'ZMW','to_currency'=>'USD'],['exchange_rate'=>0.04]);
+        $post()->assertJsonPath('data.total',0)->assertJsonPath('data.breakdown.estimatedTotal',1.2);
+        $setting('mobile_pricing_currency','USD');
+        $toggle->update(['value'=>'1']);
+        $post()->assertJsonPath('data.total',30)->assertJsonPath('data.breakdown.pricingStatus','priced');
+        $setting($pricing->routeKey('import',$origin->id,$branch->id,'base_fee','air'),'0');
+        $pending=$post()->assertJsonPath('data.total',0)->assertJsonPath('data.breakdown.pricingStatus','pending_operations_pricing');
+        $payload['pricing']=['request'=>$input,'quoteSource'=>'server','quotePayload'=>$pending->json('data.quotePayload'),
+            'quoteSignature'=>$pending->json('data.quoteSignature')];
+        $id=$this->postJson('/api/v1/shipment-drafts',['payload'=>$payload])->assertCreated()->json('data.id');
+        $this->postJson('/api/v1/shipment-drafts/'.$id.'/submit')->assertCreated()->assertJsonPath('data.status','pending');
+        $booking=OnlineBookingRequest::where('client_id',$client->id)->where('service','import')->firstOrFail();
+        $this->assertSame('USD',$booking->currency);
+        $this->assertEquals(0,$booking->quoted_amount);
+        $this->assertNull($booking->shipment_id);
+    }
+
     public function test_versioned_mobile_booking_validation_preserves_drafts_and_rejects_invalid_submissions()
     {
         [$user, $client] = $this->createCustomer('booking-validation@example.test');

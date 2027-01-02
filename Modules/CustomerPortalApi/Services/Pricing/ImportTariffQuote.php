@@ -30,7 +30,7 @@ final class ImportTariffQuote
         if ($category==='general' && isset($input['cargo']['totalVolume'])) {
             foreach($matching as $candidate) {
                 $c=json_decode($candidate->configuration,true);
-                if ($c['category']==='small_parcels' && $c['effective_from']<=now()->toDateString() &&
+                if ($c['active'] && $c['booking_enabled'] && $c['category']==='small_parcels' && $c['effective_from']<=now()->toDateString() &&
                     (empty($c['effective_until']) || $c['effective_until']>=now()->toDateString()) &&
                     (float)$input['cargo']['totalVolume']>0 && (float)$input['cargo']['totalVolume']<(float)$c['volume_below']) {
                     $category='small_parcels';

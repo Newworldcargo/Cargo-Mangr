@@ -12,6 +12,8 @@ use Modules\Cargo\Services\MobilePricingSettings;
 use Modules\Cargo\Services\UnsupportedMobilePricingRoute;
 use Modules\CustomerPortalApi\Models\PortalQuote;
 use Modules\CustomerPortalApi\Services\Pricing\MobileBookingQuoteCalculator;
+use Modules\CustomerPortalApi\Services\Pricing\ImportQuoteCurrency;
+use Modules\Billing\Services\ShippingTariff;
 use Modules\CustomerPortalApi\Services\Pricing\MobileBookingQuoteSigner;
 
 class MobileBookingQuoteController extends PortalController
@@ -91,6 +93,12 @@ class MobileBookingQuoteController extends PortalController
 
         $client = $this->customerContext->requireClient();
         $advance = $pricingSettings->advancePricingEnabled($input['service']);
+        $defaultCurrency = strtoupper((string) (ShipmentSetting::getVal('mobile_pricing_currency') ?: config('customerportalapi.booking_pricing.currency', 'ZMW')));
+        $currency = $input['service'] === 'import' ? 'USD' : $defaultCurrency;
+        $preview = null;
+        $calculation = ['total'=>0, 'distanceKm'=>$input['distanceKm'] ?? null,
+                'estimatedDurationMinutes'=>null, 'pricingStatus'=>'pending_operations_pricing', 'breakdown'=>[]];
+        $reviewOnly = false;
         try {
             $road = null;
             if ($advance && $input['service'] === 'local') {
@@ -112,30 +120,36 @@ class MobileBookingQuoteController extends PortalController
                     $road = $routing->local($input['pickup'],$input['destination']);
                 }
             }
-            $calculation = $advance
-                ? (app(\Modules\CustomerPortalApi\Services\Pricing\ImportTariffQuote::class)->calculate($input,$this->pricingRates())
-                    ?? $calculator->calculate($input, $pricingSettings->ratesFor($input,$this->pricingRates()), $road))
-                : ['total' => 0, 'distanceKm' => $input['distanceKm'] ?? null,
-                    'estimatedDurationMinutes' => null, 'pricingStatus' => 'pending_operations_pricing', 'breakdown' => []];
+            if ($advance || in_array($input['service'], ['import', 'intercity'], true)) {
+                $estimate = app(\Modules\CustomerPortalApi\Services\Pricing\ImportTariffQuote::class)->calculate($input,$this->pricingRates())
+                    ?? $calculator->calculate($input, $pricingSettings->ratesFor($input,$this->pricingRates()), $road);
+                if ($input['service'] === 'import') {
+                    $source = strtoupper($estimate['currency'] ?? $defaultCurrency);
+                    $rate = app(ShippingTariff::class)->exchangeRate($source, 'USD');
+                    $estimate = ImportQuoteCurrency::inUsd($estimate, $source, $rate);
+                }
+                if ($advance) {
+                    $calculation = $estimate;
+                } elseif (is_finite($estimate['total']) && $estimate['total'] > 0) {
+                    $preview = $estimate['total'];
+                }
+            }
         } catch (RoadRoutingUnavailable $exception) {
             return $this->problem($request,'ROUTE_UNAVAILABLE','We could not verify the road distance. Please try again.',503,[],true);
         } catch (UnsupportedMobilePricingRoute $exception) {
-            return $this->problem($request, 'UNSUPPORTED_ROUTE', $exception->getMessage(), 422, [], false);
-        } catch (InvalidArgumentException $exception) {
-            return $this->problem($request, 'PRICING_NOT_CONFIGURED', 'Pricing is not available for this service in the current environment.', 503, [], true);
-        } catch (\DomainException | \Illuminate\Validation\ValidationException $exception) {
-            $calculation=['total'=>0,'distanceKm'=>null,'estimatedDurationMinutes'=>null,
-                'pricingStatus'=>'pending_operations_pricing','breakdown'=>[]];
+            // Address-based requests can lack a branch pair. Never reopen a disabled branch lane.
+            $addressRoute = empty($input['pickup']['branchId']) || empty($input['destination']['branchId']);
+            if ($advance && (!$addressRoute || $input['service'] !== 'intercity')) {
+                return $this->problem($request, 'UNSUPPORTED_ROUTE', $exception->getMessage(), 422, [], false);
+            }
+            $reviewOnly = $advance;
+        } catch (InvalidArgumentException | \DomainException | \Illuminate\Validation\ValidationException $exception) {
+            if ($advance && $input['service'] === 'local') {
+                return $this->problem($request, 'PRICING_NOT_CONFIGURED', 'Pricing is not available for this service in the current environment.', 503, [], true);
+            }
+            $reviewOnly = $advance;
         }
-
-        $currency = $calculation['currency'] ?? strtoupper((string) (ShipmentSetting::getVal('mobile_pricing_currency') ?: config('customerportalapi.booking_pricing.currency', 'ZMW')));
-        if ($input['service']==='import' && $calculation['pricingStatus']==='pending_operations_pricing') {
-            $hub=$input['receivingHub']??$input['destination'];
-            $branch=\Modules\Cargo\Entities\Branch::where('is_archived',0)->find($hub['branchId']??0);
-            if ($branch) $currency=app(\Modules\Cargo\Services\BranchAccessService::class)->currencyFor(null,$branch,true);
-        }
-        // A preview never changes the signed total, draft acceptance or invoice.
-        $preview = null;
+        // Display estimates never change the signed amount or invoice.
         if (!$advance && $input['service'] === 'local') {
             try {
                 $rates = $pricingSettings->ratesFor($input, $this->pricingRates());
@@ -167,7 +181,7 @@ class MobileBookingQuoteController extends PortalController
             'snapshot' => ['request' => $input, 'calculation' => $calculation],
             'currency' => $currency,
             'amount_minor' => max(0, (int) round($calculation['total'] * 100)),
-            'assumptions' => ['pricingStatus' => $calculation['pricingStatus']],
+            'assumptions' => ['pricingStatus' => $calculation['pricingStatus'], 'reviewOnly' => $reviewOnly],
             'status' => 'active',
             'expires_at' => $expiresAt,
             'revision' => 1,

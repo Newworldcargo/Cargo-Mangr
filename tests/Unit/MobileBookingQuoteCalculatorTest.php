@@ -81,4 +81,15 @@ class MobileBookingQuoteCalculatorTest extends TestCase
             $signer->sign(['route' => ['from' => 'Roma', 'to' => 'Lusaka'], 'total' => 100])
         );
     }
+
+    public function test_import_conversion_reconciles_the_last_cent_and_rejects_missing_fx(): void
+    {
+        $input=['total'=>25.00,'breakdown'=>[['amount'=>12.50],['amount'=>12.50]]];
+        $result=\Modules\CustomerPortalApi\Services\Pricing\ImportQuoteCurrency::inUsd($input,'ZMW',0.041);
+        $this->assertEquals(1.03,$result['total']);
+        $this->assertEquals(1.03,array_sum(array_column($result['breakdown'],'amount')));
+        $this->assertSame('USD',$result['currency']);
+        $this->expectException(\DomainException::class);
+        \Modules\CustomerPortalApi\Services\Pricing\ImportQuoteCurrency::inUsd($input,'ZMW',0);
+    }
 }
