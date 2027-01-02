@@ -119,10 +119,13 @@ class ShipmentController extends PortalController
         }
 
         $paginator = $query->cursorPaginate($perPage);
-        $linked = OnlineBookingRequest::where('client_id', $client->id)->where('service', 'local')
+        $linked = OnlineBookingRequest::where('client_id', $client->id)->whereIn('service', ['local', 'intercity'])
             ->whereIn('shipment_id', collect($paginator->items())->pluck('id'))->get()->keyBy('shipment_id');
         $data = collect($paginator->items())->map(function ($shipment) use ($request, $linked) {
-            return (new ShipmentResource($shipment))->resolve($request) + $this->routePoints($linked->get($shipment->id));
+            $booking = $linked->get($shipment->id);
+            $data = (new ShipmentResource($shipment))->resolve($request);
+            if ($booking) $data['service'] = $booking->service;
+            return $data + $this->routePoints($booking);
         })->values()->all();
 
         return $this->success($request, $data, 200, [
@@ -147,9 +150,11 @@ class ShipmentController extends PortalController
             return $this->problem($request, 'NOT_FOUND', 'Shipment not found.', 404);
         }
 
-        $booking = OnlineBookingRequest::where('client_id', $client->id)->where('service', 'local')
+        $booking = OnlineBookingRequest::where('client_id', $client->id)->whereIn('service', ['local', 'intercity'])
             ->where('shipment_id', $model->id)->first();
-        return $this->success($request, (new ShipmentResource($model))->resolve($request) + $this->routePoints($booking) + $this->deliveryDetails($booking));
+        $data = (new ShipmentResource($model))->resolve($request);
+        if ($booking) $data['service'] = $booking->service;
+        return $this->success($request, $data + $this->routePoints($booking) + $this->deliveryDetails($booking));
     }
 
     // Only owned detail reads include stop contacts. Never return the raw draft.
@@ -170,7 +175,7 @@ class ShipmentController extends PortalController
 
     private function routePoints(?OnlineBookingRequest $booking): array
     {
-        if (!$booking || $booking->service !== 'local') return [];
+        if (!$booking || !in_array($booking->service, ['local', 'intercity'], true)) return [];
         $form = $booking->payload['form'] ?? [];
         $points = [];
         foreach (['pickup', 'destination'] as $key) {

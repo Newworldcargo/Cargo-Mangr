@@ -1244,6 +1244,12 @@ class CustomerPortalApiTest extends TestCase
             }
             $submit($create($payload))->assertCreated()->assertJsonPath('data.status','pending');
             $booking=OnlineBookingRequest::where('client_id',$client->id)->where('service',$service)->latest('id')->firstOrFail();
+            if ($service === 'intercity') {
+                $response=$this->getJson('/api/v1/bookings/'.$booking->id)->assertOk()
+                    ->assertJsonPath('data.routePoints.pickup.latitude',-15.3665)
+                    ->assertJsonPath('data.routePoints.destination.longitude',28.2132);
+                $this->assertArrayNotHasKey('deliveryDetails',$response->json('data'));
+            }
             $this->assertEquals(4,(float)$booking->total_weight);
             $this->assertNull($booking->shipment_id);
         }
